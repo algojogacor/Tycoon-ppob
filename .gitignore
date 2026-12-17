@@ -1,0 +1,8 @@
+﻿*.rbxl
+*.rbxlx
+*.rbxm
+.tmp/
+__pycache__/
+*.apk
+build.rbxl
+*.bak
