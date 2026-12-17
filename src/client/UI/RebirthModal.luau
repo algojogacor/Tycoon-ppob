@@ -233,6 +233,7 @@ function RebirthModal.init(parentGui: ScreenGui)
 	card.Parent = root
 	Theme.addCorner(card, 14)
 	Theme.addStroke(card, Theme.Colors.Gold, 2.2)
+	Theme.attachModalScale(card, { baseWidth = 748, baseHeight = 412, posScaleY = 0.54 })
 	cardFrame = card
 
 	-- Header Hijau Zamrud Gelap + Aksen Emas

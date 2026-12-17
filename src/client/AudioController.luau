@@ -31,6 +31,8 @@ local KEY_ALIASES: { [string]: string } = {
 	pc_lag = "sfx_pc_lag",
 	pc_ding = "sfx_pc_ding",
 	ui_click = "sfx_ui_click",
+	seasonal_event = "sfx_vip_spawn",
+	boost_start = "sfx_upgrade_buy",
 }
 
 -- Role yang otomatis men-duck bgm_loket_chill saat berbunyi

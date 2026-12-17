@@ -23,8 +23,14 @@ local R15_SIT_ANIM_ID = "rbxassetid://2506281703"
 local R15_SWING_ANIM_ID = "rbxassetid://522635514"
 
 local CAMERA_CULL_RADIUS = 280.0
+local CROWD_AMBIENT_CULL_RADIUS = 180.0
 local DISTANT_LOD_INTERVAL = 0.25
 local CHAT_TURN_INTERVAL = 4.5
+local CROWD_THROTTLE_MIN_RIGS = 12
+local FAR_CUSTOMER_THROTTLE_DIST = 115.0
+local FAR_CUSTOMER_STEP_INTERVAL = 0.10 -- ~10 Hz saat > 12 rig aktif & jarak > 115 stud
+local WALK_MICRO_BOB_AMP = 0.08
+local WALK_MICRO_BOB_FREQ = 9.5
 
 type RigAnimBundle = {
 	idleTrack: AnimationTrack?,
@@ -123,6 +129,9 @@ type ActiveVisual = {
 	nameLabel: TextLabel,
 	patienceFill: Frame,
 	lastState: string,
+	lastStepAt: number,
+	nextThrottledStepAt: number,
+	bobPhase: number,
 }
 
 local RALLY_SHOT_PATTERN: { number } = { -0.88, 0.78, -0.56, 0.94, -0.96, 0.48, 0.85, -0.70 }
@@ -136,6 +145,12 @@ type EmployeeVisual = {
 
 local activeVisuals: { [string]: ActiveVisual } = {}
 local employeeVisuals: { [string]: EmployeeVisual } = {}
+local activeVisualCount = 0
+local employeeVisualCount = 0
+local visualSpawnSeq = 0
+local lastReportedTotalRigs = -1
+local lastReportedCrowdThrottle = false
+local lastReportedFarThrottled = -1
 local rigPools: { [string]: { Model } } = {}
 local rigAnims: { [Model]: RigAnimBundle } = {}
 local worldContainer: Folder? = nil
@@ -409,7 +424,19 @@ local function resolveTargetCFrame(data: ClientState.ClientCustomer, hipOffset: 
 		end
 		local spot = cFolder and cFolder:FindFirstChild("CustomerSpot")
 		if spot and spot:IsA("BasePart") then
-			return getFloorAlignedCFrame(spot, hipOffset)
+			local aligned = getFloorAlignedCFrame(spot, hipOffset)
+			local targetLookAnchor = cFolder and (cFolder:FindFirstChild("EmployeeSpot") or cFolder:FindFirstChild("InteractPart"))
+			if targetLookAnchor and targetLookAnchor:IsA("BasePart") then
+				local toCashier = Vector3.new(
+					targetLookAnchor.Position.X - spot.Position.X,
+					0,
+					targetLookAnchor.Position.Z - spot.Position.Z
+				)
+				if toCashier.Magnitude > 0.1 then
+					return CFrame.lookAt(aligned.Position, aligned.Position + toCashier.Unit)
+				end
+			end
+			return aligned
 		end
 	end
 
@@ -719,6 +746,8 @@ local function upsertVisual(data: ClientState.ClientCustomer)
 
 		local animBundle = prepareRigAnimator(rig, false)
 		local bb, card, badge, nameLbl, fill = attachOverheadBillboard(rig)
+		local now = os.clock()
+		visualSpawnSeq += 1
 		vis = {
 			id = data.id,
 			plotIndex = data.plotIndex,
@@ -737,8 +766,12 @@ local function upsertVisual(data: ClientState.ClientCustomer)
 			nameLabel = nameLbl,
 			patienceFill = fill,
 			lastState = "",
+			lastStepAt = now,
+			nextThrottledStepAt = now + ((visualSpawnSeq % 5) * 0.02),
+			bobPhase = (visualSpawnSeq % 12) * 0.55,
 		}
 		activeVisuals[data.id] = vis
+		activeVisualCount += 1
 		setRigMotionState(vis, true)
 	else
 		vis.data = data
@@ -747,6 +780,8 @@ local function upsertVisual(data: ClientState.ClientCustomer)
 			if (vis.targetCFrame.Position - targetCf.Position).Magnitude > 0.25 then
 				vis.targetCFrame = targetCf
 				vis.isMoving = true
+				vis.lastStepAt = os.clock()
+				vis.nextThrottledStepAt = 0
 				setRigMotionState(vis, true)
 			else
 				vis.targetCFrame = targetCf
@@ -766,6 +801,7 @@ local function removeVisual(id: string)
 		return
 	end
 	activeVisuals[id] = nil
+	activeVisualCount = math.max(0, activeVisualCount - 1)
 	releaseRig(vis.archetypeId, vis.rig)
 end
 
@@ -1657,6 +1693,7 @@ local function destroyEmployeeVisual(key: string)
 		return
 	end
 	employeeVisuals[key] = nil
+	employeeVisualCount = math.max(0, employeeVisualCount - 1)
 	if ev.anim.idleTrack and ev.anim.idleTrack.IsPlaying then
 		ev.anim.idleTrack:Stop(0)
 	end
@@ -1686,11 +1723,11 @@ local function syncEmployeeVisuals()
 				local count = if myPlotIdx == idx
 					then (if os.clock() < rebirthCleanupUntil then myHired else math.max(myHired, attrHired))
 					else attrHired
-				for _, cIdx in ipairs({ 2, 3 }) do
+				for _, cIdx in ipairs({ 1, 2, 3 }) do
 					local cFolder = findCounterFolderInPlot(plot, cIdx)
 					local hasEmpAttr = cFolder ~= nil and cFolder:GetAttribute("HasEmployee") == true
 					local allowAttr = not (myPlotIdx == idx and os.clock() < rebirthCleanupUntil and myHired == 0)
-					if (allowAttr and hasEmpAttr) or count >= (cIdx - 1) then
+					if (allowAttr and hasEmpAttr) or (cIdx >= 2 and count >= (cIdx - 1)) then
 						desired[tostring(idx) .. "_" .. tostring(cIdx)] = { plotIndex = idx, counterIndex = cIdx }
 					end
 				end
@@ -1746,6 +1783,9 @@ local function syncEmployeeVisuals()
 
 		local floorY = empSpot.Position.Y - empSpot.Size.Y * 0.5
 		local rootPos = Vector3.new(empSpot.Position.X, floorY + hip, empSpot.Position.Z)
+		if spec.counterIndex == 1 and spec.plotIndex == myPlotIdx then
+			rootPos += empSpot.CFrame.RightVector * 1.9
+		end
 		local lookDir = empSpot.CFrame.LookVector
 		if custSpot and custSpot:IsA("BasePart") then
 			local delta = Vector3.new(custSpot.Position.X - empSpot.Position.X, 0, custSpot.Position.Z - empSpot.Position.Z)
@@ -1777,6 +1817,7 @@ local function syncEmployeeVisuals()
 			plotIndex = spec.plotIndex,
 			counterIndex = spec.counterIndex,
 		}
+		employeeVisualCount += 1
 	end
 end
 
@@ -1880,45 +1921,103 @@ function CustomerVisualController.init()
 	renderConn = RunService.RenderStepped:Connect(function(dt: number)
 		local now = os.clock()
 		local clampedDt = math.min(dt, 0.1)
+		local cam = Workspace.CurrentCamera
+		local camPos = if cam then cam.CFrame.Position else Vector3.zero
 
-		-- 1. Update pelanggan antrean PPOB (100% dipertahankan utuh)
+		local totalPoolRigs = activeVisualCount + employeeVisualCount
+		local crowdThrottleActive = totalPoolRigs > CROWD_THROTTLE_MIN_RIGS
+		local farThrottledCount = 0
+
+		-- 1. Update pelanggan antrean PPOB (60 FPS penuh di dekat kamera; saat > 12 rig di ClientCustomerPool,
+		--    NPC pada jarak > 115 stud di-throttle ke ~10 Hz tanpa micro-bob sambil tetap snap PivotTo akurat saat berhenti)
 		for _, vis in pairs(activeVisuals) do
-			updatePatienceVisual(vis, now)
+			local currPos = vis.currentCFrame.Position
+			local distToCam = (currPos - camPos).Magnitude
+			local isFarThrottled = crowdThrottleActive and distToCam > FAR_CUSTOMER_THROTTLE_DIST
 
-			if vis.isMoving then
-				local currPos = vis.currentCFrame.Position
-				local destPos = vis.targetCFrame.Position
-				local delta = destPos - currPos
-				local dist = delta.Magnitude
-				local step = speed * clampedDt
+			if isFarThrottled then
+				farThrottledCount += 1
+				if now < vis.nextThrottledStepAt then
+					continue
+				end
+				local stepDt = math.clamp(now - vis.lastStepAt, 0.01, 0.35)
+				vis.lastStepAt = now
+				vis.nextThrottledStepAt = now + FAR_CUSTOMER_STEP_INTERVAL
 
-				if dist <= step + 0.05 then
-					vis.currentCFrame = vis.targetCFrame
-					vis.isMoving = false
-					vis.rig:PivotTo(vis.currentCFrame)
-					setRigMotionState(vis, false)
-				else
-					local nextPos = currPos + delta.Unit * step
-					local flatDir = Vector3.new(delta.X, 0, delta.Z)
-					local facingCf = if flatDir.Magnitude > 0.01
-						then CFrame.lookAt(nextPos, nextPos + flatDir.Unit)
-						else CFrame.new(nextPos)
-					vis.currentCFrame = facingCf
-					vis.rig:PivotTo(facingCf)
+				updatePatienceVisual(vis, now)
+
+				if vis.isMoving then
+					local destPos = vis.targetCFrame.Position
+					local delta = destPos - currPos
+					local dist = delta.Magnitude
+					local step = speed * stepDt
+
+					if dist <= step + 0.05 then
+						vis.currentCFrame = vis.targetCFrame
+						vis.isMoving = false
+						vis.rig:PivotTo(vis.currentCFrame)
+						setRigMotionState(vis, false)
+					else
+						local nextPos = currPos + delta.Unit * step
+						local flatDir = Vector3.new(delta.X, 0, delta.Z)
+						local facingCf = if flatDir.Magnitude > 0.01
+							then CFrame.lookAt(nextPos, nextPos + flatDir.Unit)
+							else CFrame.new(nextPos)
+						vis.currentCFrame = facingCf
+						vis.rig:PivotTo(facingCf)
+					end
+				end
+			else
+				vis.lastStepAt = now
+				updatePatienceVisual(vis, now)
+
+				if vis.isMoving then
+					local destPos = vis.targetCFrame.Position
+					local delta = destPos - currPos
+					local dist = delta.Magnitude
+					local step = speed * clampedDt
+
+					if dist <= step + 0.05 then
+						vis.currentCFrame = vis.targetCFrame
+						vis.isMoving = false
+						vis.rig:PivotTo(vis.currentCFrame)
+						setRigMotionState(vis, false)
+					else
+						local nextPos = currPos + delta.Unit * step
+						local flatDir = Vector3.new(delta.X, 0, delta.Z)
+						local facingCf = if flatDir.Magnitude > 0.01
+							then CFrame.lookAt(nextPos, nextPos + flatDir.Unit)
+							else CFrame.new(nextPos)
+						vis.currentCFrame = facingCf
+						local bobY = math.abs(math.sin(now * WALK_MICRO_BOB_FREQ + vis.bobPhase)) * WALK_MICRO_BOB_AMP
+						vis.rig:PivotTo(facingCf * CFrame.new(0, bobY, 0))
+					end
 				end
 			end
 		end
 
-		-- 2. Update 54 warga ambient dengan camera distance culling <= 280 studs (60 FPS halus di mobile)
-		local cam = Workspace.CurrentCamera
-		local camPos = if cam then cam.CFrame.Position else Vector3.zero
+		if worldContainer and (
+			totalPoolRigs ~= lastReportedTotalRigs
+			or crowdThrottleActive ~= lastReportedCrowdThrottle
+			or farThrottledCount ~= lastReportedFarThrottled
+		) then
+			lastReportedTotalRigs = totalPoolRigs
+			lastReportedCrowdThrottle = crowdThrottleActive
+			lastReportedFarThrottled = farThrottledCount
+			worldContainer:SetAttribute("ActiveRigCount", totalPoolRigs)
+			worldContainer:SetAttribute("CrowdThrottleActive", crowdThrottleActive)
+			worldContainer:SetAttribute("FarThrottledCount", farThrottledCount)
+		end
+
+		-- 2. Update 54 warga ambient dengan camera distance culling (diperketat 180 stud saat 6 plot penuh)
+		local ambientCullDist = if crowdThrottleActive then CROWD_AMBIENT_CULL_RADIUS else CAMERA_CULL_RADIUS
 
 		for _, w in ipairs(ambientWalkers) do
 			if not w.rig.Parent then
 				continue
 			end
 			local distToCam = (w.pos - camPos).Magnitude
-			if distToCam <= CAMERA_CULL_RADIUS then
+			if distToCam <= ambientCullDist then
 				w.lastStepAt = now
 				stepAmbientWalker(w, now, clampedDt, true)
 			elseif now >= w.nextDistantStepAt then
@@ -1933,7 +2032,7 @@ function CustomerVisualController.init()
 		for _, court in pairs(ambientRallyCourts) do
 			local courtCenter = Vector3.new(court.centerX, court.courtY, court.netZ)
 			local distToCam = (courtCenter - camPos).Magnitude
-			if distToCam <= CAMERA_CULL_RADIUS then
+			if distToCam <= ambientCullDist then
 				stepRallyCourt(court, now, clampedDt, true)
 			elseif now >= court.nextDistantStepAt then
 				court.nextDistantStepAt = now + DISTANT_LOD_INTERVAL
@@ -1944,6 +2043,29 @@ function CustomerVisualController.init()
 		-- 4. Update percakapan warga bergantian & micro chat bubble (MaxDistance = 20)
 		stepChatGroups(now, camPos)
 	end)
+end
+
+function CustomerVisualController.getPerformanceStats(): {
+	activeCustomerRigs: number,
+	activeEmployeeRigs: number,
+	totalPoolRigs: number,
+	crowdThrottleActive: boolean,
+	farThrottledCount: number,
+	throttleMinRigs: number,
+	throttleDistStuds: number,
+	throttleIntervalSec: number,
+}
+	local totalRigs = activeVisualCount + employeeVisualCount
+	return {
+		activeCustomerRigs = activeVisualCount,
+		activeEmployeeRigs = employeeVisualCount,
+		totalPoolRigs = totalRigs,
+		crowdThrottleActive = totalRigs > CROWD_THROTTLE_MIN_RIGS,
+		farThrottledCount = math.max(0, lastReportedFarThrottled),
+		throttleMinRigs = CROWD_THROTTLE_MIN_RIGS,
+		throttleDistStuds = FAR_CUSTOMER_THROTTLE_DIST,
+		throttleIntervalSec = FAR_CUSTOMER_STEP_INTERVAL,
+	}
 end
 
 function CustomerVisualController.destroy()
@@ -1958,6 +2080,11 @@ function CustomerVisualController.destroy()
 	for key in pairs(employeeVisuals) do
 		destroyEmployeeVisual(key)
 	end
+	activeVisualCount = 0
+	employeeVisualCount = 0
+	lastReportedTotalRigs = -1
+	lastReportedCrowdThrottle = false
+	lastReportedFarThrottled = -1
 	for _, pool in pairs(rigPools) do
 		for _, pooledRig in ipairs(pool) do
 			rigAnims[pooledRig] = nil

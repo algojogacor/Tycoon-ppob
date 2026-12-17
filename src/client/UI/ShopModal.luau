@@ -1,11 +1,11 @@
 --!strict
 -- ShopModal.luau
--- Menu Toko & Upgrade 4 Tab bersih untuk Milestone 2:
+-- Menu Toko & Upgrade 4 Tab bersih untuk Milestone 4:
 --   1. Peralatan (PC, Printer, Laci Kas, QRIS, Router, Stabilizer)
 --   2. Kenyamanan & Lahan (Papan Nama, Pendingin/AC, Kursi Tunggu, Perluasan Lahan, Loket Tambahan)
 --   3. Karyawan (Rekrut Kasir R15, Pelatihan Karyawan)
---   4. Toko VIP [Draft] (Read-only dari MonetizationConfig dengan label [Draft] jelas & aman)
--- Responsif HP kecil hingga Desktop, pure Frame ringan (mobile-safe), cek prerequisite visual.
+--   4. Sultan (Draft) (5 GamePass & 5 DeveloperProduct dari MonetizationConfig, MODE DRAFT ID=0, ✓ AKTIF, tanpa prompt Robux)
+-- Responsif HP kecil (568x320) hingga Desktop 1080p dengan ModalResponsiveScale, pure Frame ringan, cek prerequisite visual.
 
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -33,7 +33,21 @@ local TABS: { TabSpec } = {
 	{ id = "peralatan", label = "Peralatan" },
 	{ id = "kenyamanan", label = "Kenyamanan & Lahan" },
 	{ id = "karyawan", label = "Karyawan" },
-	{ id = "vip", label = "Toko VIP [Draft]", isVip = true },
+	{ id = "vip", label = "Sultan (Draft)", isVip = true },
+}
+
+local TAB_ALIASES: { [string]: TabId } = {
+	peralatan = "peralatan",
+	alat = "peralatan",
+	kenyamanan = "kenyamanan",
+	lahan = "kenyamanan",
+	fasilitas = "kenyamanan",
+	karyawan = "karyawan",
+	pegawai = "karyawan",
+	vip = "vip",
+	sultan = "vip",
+	draft = "vip",
+	sultan_draft = "vip",
 }
 
 -- Urutan tampil yang terstruktur & mudah dipindai pemain di tiap tab
@@ -109,6 +123,10 @@ end
 
 function ShopModal.isVisible(): boolean
 	return isOpen and cardFrame ~= nil and cardFrame.Visible
+end
+
+function ShopModal.getActiveTab(): TabId
+	return activeTab
 end
 
 local function isUpgradeDef(entry: any): boolean
@@ -509,26 +527,28 @@ local function renderUpgradeCards(tabId: TabId, state: ClientState.SyncedState)
 	end
 end
 
-local function renderVipDraftCards()
+local function renderVipDraftCards(state: ClientState.SyncedState)
 	if not contentScroll then
 		return
 	end
 	local orderIdx = 0
+	local ownedPasses = state.ownedPasses or {}
 
-	local function buildDraftCard(kindLabel: string, itemKey: string, item: any, descText: string)
+	local function buildDraftCard(kindLabel: string, isGamePass: boolean, itemKey: string, item: any, descText: string)
 		orderIdx += 1
 		local priceRobux = tonumber(item.draftPriceRobux) or 0
 		local title = tostring(item.displayName or itemKey)
+		local isOwned = isGamePass and (ownedPasses[itemKey] == true or ClientState.hasPass(itemKey))
 
 		local card = Instance.new("Frame")
 		card.Name = "VipDraft_" .. itemKey
 		card.Size = UDim2.fromOffset(420, 148)
-		card.BackgroundColor3 = Theme.Colors.GoldSoft
+		card.BackgroundColor3 = if isOwned then Theme.Colors.PrimarySoft else Theme.Colors.GoldSoft
 		card.BorderSizePixel = 0
 		card.LayoutOrder = orderIdx
 		card.Parent = contentScroll
 		Theme.addCorner(card, 12)
-		Theme.addStroke(card, Theme.Colors.Gold, 1.8)
+		Theme.addStroke(card, if isOwned then Theme.Colors.Primary else Theme.Colors.Gold, if isOwned then 2.2 else 1.8)
 		Theme.addPadding(card, 10, 10, 12, 12)
 
 		local topRow = Instance.new("Frame")
@@ -537,9 +557,10 @@ local function renderVipDraftCards()
 		topRow.Parent = card
 
 		local titleLbl = Instance.new("TextLabel")
-		titleLbl.Size = UDim2.new(1, -118, 1, 0)
+		titleLbl.Size = UDim2.new(1, -132, 1, 0)
 		titleLbl.BackgroundTransparency = 1
 		titleLbl.AutoLocalize = false
+		titleLbl.RichText = false
 		titleLbl.Text = title
 		titleLbl.TextColor3 = Theme.Colors.TextMain
 		titleLbl.Font = Theme.Fonts.Heading
@@ -549,24 +570,65 @@ local function renderVipDraftCards()
 		titleLbl.Parent = topRow
 
 		local draftBadge = Instance.new("TextLabel")
-		draftBadge.Size = UDim2.fromOffset(112, 22)
+		draftBadge.Name = "DraftModeBadge"
+		draftBadge.Size = UDim2.fromOffset(126, 22)
 		draftBadge.Position = UDim2.new(1, 0, 0, 0)
 		draftBadge.AnchorPoint = Vector2.new(1, 0)
 		draftBadge.BackgroundColor3 = Theme.Colors.Gold
-		draftBadge.Text = kindLabel .. " [Draft]"
+		draftBadge.AutoLocalize = false
+		draftBadge.RichText = false
+		draftBadge.Text = "MODE DRAFT (ID=0)"
 		draftBadge.TextColor3 = Theme.Colors.TextMain
 		draftBadge.Font = Theme.Fonts.Heading
 		draftBadge.TextSize = 10
 		draftBadge.Parent = topRow
 		Theme.addCorner(draftBadge, 6)
 
+		-- Baris tipe item & badge ✓ AKTIF untuk GamePass yang dimiliki di state.ownedPasses
+		local metaRow = Instance.new("Frame")
+		metaRow.Size = UDim2.new(1, 0, 0, 18)
+		metaRow.Position = UDim2.new(0, 0, 0, 24)
+		metaRow.BackgroundTransparency = 1
+		metaRow.Parent = card
+
+		local kindLbl = Instance.new("TextLabel")
+		kindLbl.Size = UDim2.new(1, if isOwned then -82 else 0, 1, 0)
+		kindLbl.BackgroundTransparency = 1
+		kindLbl.AutoLocalize = false
+		kindLbl.RichText = false
+		kindLbl.Text = string.format("%s  •  Harga Draft: R$ %d", kindLabel, priceRobux)
+		kindLbl.TextColor3 = if isOwned then Theme.Colors.PrimaryDark else Theme.Colors.TextMuted
+		kindLbl.Font = Theme.Fonts.SemiBold
+		kindLbl.TextSize = 11
+		kindLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		kindLbl.TextXAlignment = Enum.TextXAlignment.Left
+		kindLbl.Parent = metaRow
+
+		if isOwned then
+			local activeBadge = Instance.new("TextLabel")
+			activeBadge.Name = "OwnedPassBadge"
+			activeBadge.Size = UDim2.fromOffset(76, 18)
+			activeBadge.Position = UDim2.new(1, 0, 0, 0)
+			activeBadge.AnchorPoint = Vector2.new(1, 0)
+			activeBadge.BackgroundColor3 = Theme.Colors.Primary
+			activeBadge.AutoLocalize = false
+			activeBadge.RichText = false
+			activeBadge.Text = "✓ AKTIF"
+			activeBadge.TextColor3 = Theme.Colors.TextInverse
+			activeBadge.Font = Theme.Fonts.Heading
+			activeBadge.TextSize = 11
+			activeBadge.Parent = metaRow
+			Theme.addCorner(activeBadge, 5)
+		end
+
 		local descLbl = Instance.new("TextLabel")
-		descLbl.Size = UDim2.new(1, 0, 0, 52)
-		descLbl.Position = UDim2.new(0, 0, 0, 28)
+		descLbl.Size = UDim2.new(1, 0, 0, 38)
+		descLbl.Position = UDim2.new(0, 0, 0, 44)
 		descLbl.BackgroundTransparency = 1
 		descLbl.AutoLocalize = false
+		descLbl.RichText = false
 		descLbl.Text = descText
-		descLbl.TextColor3 = Theme.Colors.GoldText
+		descLbl.TextColor3 = if isOwned then Theme.Colors.PrimaryDark else Theme.Colors.GoldText
 		descLbl.Font = Theme.Fonts.Body
 		descLbl.TextSize = 12
 		descLbl.TextWrapped = true
@@ -574,30 +636,28 @@ local function renderVipDraftCards()
 		descLbl.TextYAlignment = Enum.TextYAlignment.Top
 		descLbl.Parent = card
 
+		local btnText = if isOwned
+			then string.format("✓ AKTIF  •  R$ %d (Mode Draft)", priceRobux)
+			else string.format("R$ %d  •  Uji Mode Draft", priceRobux)
 		local btn = Theme.createButton({
 			Name = "DraftBuy_" .. itemKey,
-			Text = string.format("R$ %d  •  [Draft — Belum Aktif]", priceRobux),
+			Text = btnText,
 			Size = UDim2.new(1, 0, 0, 40),
 			Position = UDim2.new(0, 0, 1, 0),
 			AnchorPoint = Vector2.new(0, 1),
-			BgColor = Theme.Colors.Gold,
-			TextColor = Theme.Colors.TextMain,
+			BgColor = if isOwned then Theme.Colors.Primary else Theme.Colors.Gold,
+			TextColor = if isOwned then Theme.Colors.TextInverse else Theme.Colors.TextMain,
 			Font = Theme.Fonts.Heading,
 			TextSize = 13,
 			Radius = 9,
 			Parent = card,
 		})
 		btn.AutoLocalize = false
+		btn.RichText = false
 		btn.MouseButton1Click:Connect(function()
 			AudioController.play("sfx_ui_click")
-			local notice = string.format(
-				"[Draft] %s (R$%d) masih berstatus pratinjau — transaksi Robux belum diaktifkan.",
-				title,
-				priceRobux
-			)
-			if onDraftNoticeCallback then
-				onDraftNoticeCallback(notice)
-			end
+			-- Konvensi M4: kirim "draft:<itemKey>" ke server via RequestBuyUpgrade (tanpa prompt Robux sisi client)
+			ClientState.requestDraftItem(itemKey)
 		end)
 	end
 
@@ -607,12 +667,12 @@ local function renderVipDraftCards()
 		local item = (MonetizationConfig.GamePasses :: any)[key]
 		if typeof(item) == "table" then
 			seenPass[key] = true
-			buildDraftCard("PASS", key, item, tostring(item.description or "Keuntungan permanen VIP Loket."))
+			buildDraftCard("GAME PASS", true, key, item, tostring(item.description or "Keuntungan permanen VIP Loket."))
 		end
 	end
 	for key, item in pairs(MonetizationConfig.GamePasses :: any) do
 		if not seenPass[key] and typeof(item) == "table" then
-			buildDraftCard("PASS", key, item, tostring(item.description or "Keuntungan permanen VIP Loket."))
+			buildDraftCard("GAME PASS", true, key, item, tostring(item.description or "Keuntungan permanen VIP Loket."))
 		end
 	end
 
@@ -636,12 +696,12 @@ local function renderVipDraftCards()
 		local item = (MonetizationConfig.DeveloperProducts :: any)[key]
 		if typeof(item) == "table" then
 			seenProd[key] = true
-			buildDraftCard("PRODUK", key, item, describeDevProduct(item))
+			buildDraftCard("PRODUK ROBUX", false, key, item, describeDevProduct(item))
 		end
 	end
 	for key, item in pairs(MonetizationConfig.DeveloperProducts :: any) do
 		if not seenProd[key] and typeof(item) == "table" then
-			buildDraftCard("PRODUK", key, item, describeDevProduct(item))
+			buildDraftCard("PRODUK ROBUX", false, key, item, describeDevProduct(item))
 		end
 	end
 end
@@ -689,18 +749,21 @@ local function refreshView(resetScroll: boolean?)
 
 	clearScrollCards()
 	if activeTab == "vip" then
-		renderVipDraftCards()
+		renderVipDraftCards(state)
 	else
 		renderUpgradeCards(activeTab, state)
 	end
 end
 
-function ShopModal.open(defaultTab: TabId?)
+function ShopModal.open(defaultTab: string?)
 	if not cardFrame then
 		return
 	end
-	if defaultTab then
-		activeTab = defaultTab
+	if typeof(defaultTab) == "string" and defaultTab ~= "" then
+		local mapped = TAB_ALIASES[string.lower(defaultTab)]
+		if mapped then
+			activeTab = mapped
+		end
 	end
 	windowToken += 1
 	local myToken = windowToken
@@ -782,6 +845,7 @@ function ShopModal.init(parentGui: ScreenGui)
 	card.Parent = root
 	Theme.addCorner(card, 14)
 	Theme.addStroke(card, Theme.Colors.Primary, 2)
+	Theme.attachModalScale(card, { baseWidth = 920, baseHeight = 468, posScaleY = 0.54 })
 	cardFrame = card
 
 	-- Header hijau loket + aksen emas
@@ -953,7 +1017,8 @@ function ShopModal.init(parentGui: ScreenGui)
 	vipBannerText.Size = UDim2.fromScale(1, 1)
 	vipBannerText.BackgroundTransparency = 1
 	vipBannerText.AutoLocalize = false
-	vipBannerText.Text = "MODE DRAFT [Read-Only] — Harga Robux di tab ini masih rancangan & belum mengaktifkan pembelian."
+	vipBannerText.RichText = false
+	vipBannerText.Text = "MODE DRAFT (ID=0) — Harga Robux di tab Sultan masih rancangan uji coba dan tidak memotong Robux."
 	vipBannerText.TextColor3 = Theme.Colors.GoldText
 	vipBannerText.Font = Theme.Fonts.SemiBold
 	vipBannerText.TextSize = 12

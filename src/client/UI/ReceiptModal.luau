@@ -202,6 +202,7 @@ function ReceiptModal.init(parentGui: ScreenGui)
 	card.Parent = root
 	Theme.addCorner(card, 14)
 	Theme.addStroke(card, Theme.Colors.BorderStrong, 2)
+	Theme.attachModalScale(card, { baseWidth = 940, baseHeight = 256, isBottomDrawer = true })
 	drawer = card
 
 	local header = Instance.new("Frame")

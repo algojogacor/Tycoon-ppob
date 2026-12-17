@@ -494,7 +494,7 @@ local function buildGenericQRStandee(parent: Instance)
 
 	local locName = Instance.new("TextLabel")
 	locName.Name = "QRLoketName"
-	locName.Size = UDim2.new(1, 0, 0, 20)
+	locName.Size = UDim2.new(1, 0, 0, 24)
 	locName.Position = UDim2.new(0, 0, 1, 0)
 	locName.AnchorPoint = Vector2.new(0, 1)
 	locName.BackgroundTransparency = 1
@@ -503,7 +503,7 @@ local function buildGenericQRStandee(parent: Instance)
 	locName.Text = "LOKET PPOB"
 	locName.TextColor3 = Theme.Colors.TextMain
 	locName.Font = Theme.Fonts.Heading
-	locName.TextSize = 12
+	locName.TextSize = 14
 	locName.TextTruncate = Enum.TextTruncate.AtEnd
 	locName.Parent = standee
 	qrisLoketLabel = locName
@@ -526,6 +526,7 @@ function PaymentModal.init(parentGui: ScreenGui)
 	card.Parent = root
 	Theme.addCorner(card, 14)
 	Theme.addStroke(card, Theme.Colors.BorderStrong, 2)
+	Theme.attachModalScale(card, { baseWidth = 940, baseHeight = 256, isBottomDrawer = true })
 	drawer = card
 
 	local header = Instance.new("Frame")

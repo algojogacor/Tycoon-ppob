@@ -1014,16 +1014,16 @@ local function renderWargaTab(state: ClientState.SyncedState)
 	local goldCount = ClientState.getGoldenReceiptCount()
 	local bonusPct = ClientState.getGoldenReceiptBonusPercent()
 
-	-- Banner Koleksi Struk Emas (58px)
+	-- Banner Koleksi Struk Emas (54px agar 2 baris CustomerpediaScroll muat penuh tanpa potongan kaki)
 	local banner = Instance.new("Frame")
 	banner.Name = "GoldenReceiptBanner"
-	banner.Size = UDim2.new(1, 0, 0, 58)
+	banner.Size = UDim2.new(1, 0, 0, 54)
 	banner.BackgroundColor3 = Theme.Colors.GoldSoft
 	banner.BorderSizePixel = 0
 	banner.Parent = contentHost
 	Theme.addCorner(banner, 12)
 	Theme.addStroke(banner, Theme.Colors.Gold, 1.8)
-	Theme.addPadding(banner, 8, 8, 14, 12)
+	Theme.addPadding(banner, 6, 6, 14, 12)
 
 	local bTitle = Instance.new("TextLabel")
 	bTitle.Size = UDim2.new(1, -196, 0, 20)
@@ -1040,7 +1040,7 @@ local function renderWargaTab(state: ClientState.SyncedState)
 
 	local bSub = Instance.new("TextLabel")
 	bSub.Size = UDim2.new(1, -196, 0, 18)
-	bSub.Position = UDim2.new(0, 0, 0, 22)
+	bSub.Position = UDim2.new(0, 0, 0, 21)
 	bSub.BackgroundTransparency = 1
 	bSub.AutoLocalize = false
 	bSub.RichText = false
@@ -1053,7 +1053,7 @@ local function renderWargaTab(state: ClientState.SyncedState)
 	bSub.Parent = banner
 
 	local bonusPill = Instance.new("Frame")
-	bonusPill.Size = UDim2.fromOffset(182, 38)
+	bonusPill.Size = UDim2.fromOffset(182, 36)
 	bonusPill.Position = UDim2.new(1, 0, 0.5, 0)
 	bonusPill.AnchorPoint = Vector2.new(1, 0.5)
 	bonusPill.BackgroundColor3 = Theme.Colors.Gold
@@ -1072,11 +1072,11 @@ local function renderWargaTab(state: ClientState.SyncedState)
 	bonusLbl.TextSize = 12
 	bonusLbl.Parent = bonusPill
 
-	-- Grid 2 Kolom Buku Warga (VerticalAlignment = Top)
+	-- Grid 2 Kolom Buku Warga kompak (CellSize.Y = 122px -> 2 baris tampil penuh tanpa potong teks kaki)
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "CustomerpediaScroll"
-	scroll.Size = UDim2.new(1, 0, 1, -66)
-	scroll.Position = UDim2.new(0, 0, 0, 66)
+	scroll.Size = UDim2.new(1, 0, 1, -60)
+	scroll.Position = UDim2.new(0, 0, 0, 60)
 	scroll.BackgroundTransparency = 1
 	scroll.BorderSizePixel = 0
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
@@ -1088,8 +1088,8 @@ local function renderWargaTab(state: ClientState.SyncedState)
 	Theme.addPadding(scroll, 2, 10, 2, 6)
 
 	local grid = Instance.new("UIGridLayout")
-	grid.CellSize = UDim2.new(0.488, 0, 0, 134)
-	grid.CellPadding = UDim2.new(0.022, 0, 0, 10)
+	grid.CellSize = UDim2.new(0.488, 0, 0, 122)
+	grid.CellPadding = UDim2.new(0.022, 0, 0, 8)
 	grid.HorizontalAlignment = Enum.HorizontalAlignment.Left
 	grid.VerticalAlignment = Enum.VerticalAlignment.Top
 	grid.SortOrder = Enum.SortOrder.LayoutOrder
@@ -1147,18 +1147,18 @@ local function renderWargaTab(state: ClientState.SyncedState)
 		card.Parent = scroll
 		Theme.addCorner(card, 12)
 		Theme.addStroke(card, if isGolden then Theme.Colors.Gold elseif isMet then Theme.Colors.Border else Theme.Colors.BorderStrong, if isGolden then 2.2 else 1.3)
-		Theme.addPadding(card, 10, 10, 10, 10)
+		Theme.addPadding(card, 8, 8, 10, 10)
 
 		local iconColor = if typeof(arch.accentColor) == "Color3" then (arch.accentColor :: Color3) else visMeta.color
 
 		-- Ikon / Warna khas archetype di kiri atas
 		local iconBox = Instance.new("Frame")
 		iconBox.Name = "ArchetypeIcon"
-		iconBox.Size = UDim2.fromOffset(42, 42)
+		iconBox.Size = UDim2.fromOffset(38, 38)
 		iconBox.BackgroundColor3 = if isMet then iconColor else Theme.Colors.BorderStrong
 		iconBox.BorderSizePixel = 0
 		iconBox.Parent = card
-		Theme.addCorner(iconBox, 10)
+		Theme.addCorner(iconBox, 9)
 		if isGolden then
 			Theme.addStroke(iconBox, Theme.Colors.Gold, 2)
 		end
@@ -1171,13 +1171,13 @@ local function renderWargaTab(state: ClientState.SyncedState)
 		monoLbl.Text = visMeta.monogram
 		monoLbl.TextColor3 = Theme.Colors.TextInverse
 		monoLbl.Font = Theme.Fonts.Heading
-		monoLbl.TextSize = 16
+		monoLbl.TextSize = 15
 		monoLbl.Parent = iconBox
 
 		-- Nama archetype + badge ★ STRUK EMAS
 		local titleLbl = Instance.new("TextLabel")
-		titleLbl.Size = UDim2.new(1, -162, 0, 20)
-		titleLbl.Position = UDim2.new(0, 52, 0, 0)
+		titleLbl.Size = UDim2.new(1, -156, 0, 19)
+		titleLbl.Position = UDim2.new(0, 46, 0, 0)
 		titleLbl.BackgroundTransparency = 1
 		titleLbl.AutoLocalize = false
 		titleLbl.RichText = false
@@ -1191,7 +1191,7 @@ local function renderWargaTab(state: ClientState.SyncedState)
 
 		local badgeLbl = Instance.new("TextLabel")
 		badgeLbl.Name = "GoldenBadge"
-		badgeLbl.Size = UDim2.fromOffset(104, 22)
+		badgeLbl.Size = UDim2.fromOffset(104, 20)
 		badgeLbl.Position = UDim2.new(1, 0, 0, 0)
 		badgeLbl.AnchorPoint = Vector2.new(1, 0)
 		badgeLbl.AutoLocalize = false
@@ -1219,8 +1219,8 @@ local function renderWargaTab(state: ClientState.SyncedState)
 			then table.concat(arch.displayNames, ", ")
 			else ""
 		local subNameLbl = Instance.new("TextLabel")
-		subNameLbl.Size = UDim2.new(1, -52, 0, 18)
-		subNameLbl.Position = UDim2.new(0, 52, 0, 22)
+		subNameLbl.Size = UDim2.new(1, -46, 0, 16)
+		subNameLbl.Position = UDim2.new(0, 46, 0, 20)
 		subNameLbl.BackgroundTransparency = 1
 		subNameLbl.AutoLocalize = false
 		subNameLbl.RichText = false
@@ -1234,23 +1234,24 @@ local function renderWargaTab(state: ClientState.SyncedState)
 
 		-- Lore kampung
 		local loreLbl = Instance.new("TextLabel")
-		loreLbl.Size = UDim2.new(1, 0, 0, 40)
-		loreLbl.Position = UDim2.new(0, 0, 0, 48)
+		loreLbl.Size = UDim2.new(1, 0, 0, 42)
+		loreLbl.Position = UDim2.new(0, 0, 0, 42)
 		loreLbl.BackgroundTransparency = 1
 		loreLbl.AutoLocalize = false
 		loreLbl.RichText = false
 		loreLbl.Text = loreText
 		loreLbl.TextColor3 = if isMet then Theme.Colors.TextMain else Theme.Colors.TextMuted
 		loreLbl.Font = Theme.Fonts.Body
-		loreLbl.TextSize = 12
+		loreLbl.TextSize = 11
 		loreLbl.TextWrapped = true
+		loreLbl.TextTruncate = Enum.TextTruncate.AtEnd
 		loreLbl.TextXAlignment = Enum.TextXAlignment.Left
 		loreLbl.TextYAlignment = Enum.TextYAlignment.Top
 		loreLbl.Parent = card
 
 		-- Kaki kartu: jumlah dilayani + gelar Struk Emas
 		local footRow = Instance.new("Frame")
-		footRow.Size = UDim2.new(1, 0, 0, 20)
+		footRow.Size = UDim2.new(1, 0, 0, 18)
 		footRow.Position = UDim2.new(0, 0, 1, 0)
 		footRow.AnchorPoint = Vector2.new(0, 1)
 		footRow.BackgroundTransparency = 1
@@ -1730,6 +1731,7 @@ function QuestModal.init(parentGui: ScreenGui)
 	card.Parent = root
 	Theme.addCorner(card, 14)
 	Theme.addStroke(card, Theme.Colors.Primary, 2)
+	Theme.attachModalScale(card, { baseWidth = 848, baseHeight = 436, posScaleY = 0.54 })
 	cardFrame = card
 
 	-- Header hijau loket + aksen emas hangat

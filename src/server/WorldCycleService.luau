@@ -447,6 +447,10 @@ function WorldCycleService.getClockTime(): number
 	return currentClockTime
 end
 
+function WorldCycleService.getDayIndex(): number
+	return currentDayIndex
+end
+
 function WorldCycleService.getPhaseName(): string
 	return getPhaseNameForHour(currentClockTime)
 end

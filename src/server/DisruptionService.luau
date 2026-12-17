@@ -13,6 +13,8 @@ local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
 
 local PlotService = require(script.Parent.PlotService)
 local EconomyService = require(script.Parent.EconomyService)
+local EventService = require(script.Parent.EventService)
+local AnalyticsService = require(script.Parent.AnalyticsService)
 
 local DisruptionService = {}
 
@@ -35,7 +37,7 @@ export type ActiveDisruptionInfo = {
 
 type PlotDisruptionState = {
 	plotIndex: number,
-	owner: Player,
+	owner: any,
 	active: { [string]: ActiveDisruptionInfo }, -- key = DisruptionKind
 	lastResolvedAt: number,
 	lastAmbientRollAt: number,
@@ -96,10 +98,18 @@ local cachedExternalConfig: any? = nil
 local externalConfigChecked = false
 
 local plotStates: { [number]: PlotDisruptionState } = {}
-local lastFixTapAt: { [Player]: number } = {}
-local fixedListeners: { (Player, number, DisruptionKind, number) -> () } = {}
-local changedListeners: { (Player, number) -> () } = {}
+local lastFixTapAt: { [any]: number } = {}
+local fixedListeners: { (any, number, DisruptionKind, number) -> () } = {}
+local changedListeners: { (any, number) -> () } = {}
 local rng = Random.new()
+
+local function isRealPlayer(p: any): boolean
+	return typeof(p) == "Instance" and p:IsA("Player")
+end
+
+local function isSyntheticOwner(p: any): boolean
+	return typeof(p) == "table" and p.IsSynthetic == true
+end
 
 local function getExternalConfig(): any?
 	if externalConfigChecked then
@@ -149,8 +159,11 @@ local function getSpecForKind(kind: DisruptionKind): {
 	}
 end
 
-local function fireFX(player: Player?, kind: string, plotIndex: number, counterIndex: number, payload: { [string]: any }?)
+local function fireFX(player: any?, kind: string, plotIndex: number, counterIndex: number, payload: { [string]: any }?)
 	if not remotesFolder then
+		return
+	end
+	if player ~= nil and not isRealPlayer(player) then
 		return
 	end
 	local fxRemote = remotesFolder:FindFirstChild(RemotesContract.ServerToClient.FXTrigger)
@@ -164,13 +177,16 @@ local function fireFX(player: Player?, kind: string, plotIndex: number, counterI
 		payload = payload or {},
 	}
 	if player then
-		fxRemote:FireClient(player, packet)
+		fxRemote:FireClient(player :: Player, packet)
 	else
 		fxRemote:FireAllClients(packet)
 	end
 end
 
-local function notifyChanged(player: Player, plotIndex: number)
+local function notifyChanged(player: any, plotIndex: number)
+	if not isRealPlayer(player) then
+		return
+	end
 	for _, cb in ipairs(changedListeners) do
 		task.spawn(cb, player, plotIndex)
 	end
@@ -536,12 +552,33 @@ function DisruptionService.triggerDisruption(plotIndex: number, rawKind: string,
 		tapsRequired = info.tapsRequired,
 		hasCat = hasCat,
 	})
+	AnalyticsService.logCustom(pState.owner, "disruption_triggered", 1, {
+		kind = kind,
+		plotIndex = plotIndex,
+		counterIndex = cIdx,
+	})
 	EconomyService.sendToast(pState.owner, "warn", spec.toastStart)
 	notifyChanged(pState.owner, plotIndex)
+
+	-- Pemulihan otomatis untuk plot sintetis (uji stres 6 plot) agar tidak membeku permanen
+	if isSyntheticOwner(pState.owner) then
+		local capturedStarted = info.startedAt
+		task.delay(8.0, function()
+			local curPlot = plotStates[plotIndex]
+			local curInfo = curPlot and curPlot.active[kind]
+			if curPlot and curInfo and curInfo.startedAt == capturedStarted and curPlot.owner.Parent then
+				curPlot.active[kind] = nil
+				curPlot.lastResolvedAt = os.clock()
+				clearVisualsForDisruption(plotIndex, kind, cIdx)
+				fireFX(nil, "disruption_fixed", plotIndex, cIdx, { kind = kind, autoRecovered = true })
+			end
+		end)
+	end
+
 	return true
 end
 
-function DisruptionService.rollPCDisruption(player: Player, plotIndex: number, counterIndex: number): boolean
+function DisruptionService.rollPCDisruption(player: any, plotIndex: number, counterIndex: number): boolean
 	if not DisruptionService.canTriggerForPlayer(player, plotIndex) then
 		return false
 	end
@@ -556,14 +593,15 @@ function DisruptionService.rollPCDisruption(player: Player, plotIndex: number, c
 	local pcLevel = tonumber((data.upgrades :: any).pc_level) or 1
 	local pcCfg = (UpgradesConfig :: any).pc_level
 	local pcTier = pcCfg and pcCfg.tiers and (pcCfg.tiers[pcLevel] or pcCfg.tiers[1])
-	local chance = if pcTier and typeof(pcTier.lagChance) == "number" then pcTier.lagChance else getSpecForKind("PC_STALLED").baseChance
+	local baseChance = if pcTier and typeof(pcTier.lagChance) == "number" then pcTier.lagChance else getSpecForKind("PC_STALLED").baseChance
+	local chance = math.clamp(baseChance * EventService.getDisruptionRateMult(), 0, 0.95)
 	if rng:NextNumber() < chance then
 		return DisruptionService.triggerDisruption(plotIndex, "PC_STALLED", counterIndex)
 	end
 	return false
 end
 
-function DisruptionService.rollPrinterDisruption(player: Player, plotIndex: number, counterIndex: number): boolean
+function DisruptionService.rollPrinterDisruption(player: any, plotIndex: number, counterIndex: number): boolean
 	if not DisruptionService.canTriggerForPlayer(player, plotIndex) then
 		return false
 	end
@@ -578,7 +616,8 @@ function DisruptionService.rollPrinterDisruption(player: Player, plotIndex: numb
 	local prLevel = tonumber((data.upgrades :: any).printer_level) or 1
 	local prCfg = (UpgradesConfig :: any).printer_level
 	local prTier = prCfg and prCfg.tiers and (prCfg.tiers[prLevel] or prCfg.tiers[1])
-	local chance = if prTier and typeof(prTier.jamChance) == "number" then prTier.jamChance else getSpecForKind("PRINTER_JAMMED").baseChance
+	local baseChance = if prTier and typeof(prTier.jamChance) == "number" then prTier.jamChance else getSpecForKind("PRINTER_JAMMED").baseChance
+	local chance = math.clamp(baseChance * EventService.getDisruptionRateMult(), 0, 0.95)
 	if rng:NextNumber() < chance then
 		return DisruptionService.triggerDisruption(plotIndex, "PRINTER_JAMMED", counterIndex)
 	end
@@ -628,6 +667,11 @@ local function resolveDisruptionInternal(player: Player, plotIndex: number, kind
 	local spec = getSpecForKind(kind)
 	fireFX(nil, "disruption_fixed", plotIndex, cIdx, {
 		kind = kind,
+	})
+	AnalyticsService.logCustom(player, "disruption_fixed", 1, {
+		kind = kind,
+		plotIndex = plotIndex,
+		counterIndex = cIdx,
 	})
 	EconomyService.sendToast(player, "success", spec.toastFixed)
 	notifyChanged(player, plotIndex)
@@ -783,16 +827,18 @@ local function stepAmbientDisruptions()
 		local ext = getExternalConfig()
 		local upg = data.upgrades :: any
 
+		local eventDisruptMult = EventService.getDisruptionRateMult()
+
 		-- 1. Cek peluang ROUTER_DOWN (dimitigasi router_backup via DisruptionsConfig.getEffectiveChance)
 		local routerChance: number
 		if ext and typeof(ext.getEffectiveChance) == "function" then
-			routerChance = ext.getEffectiveChance("ROUTER_DOWN", upg) * 0.55
+			routerChance = ext.getEffectiveChance("ROUTER_DOWN", upg) * 0.55 * eventDisruptMult
 		else
 			local hasRouterBackup = (tonumber(upg.router_backup) or 0) >= 1
-			routerChance = getSpecForKind("ROUTER_DOWN").baseChance * 0.55 * (if hasRouterBackup then 0.35 else 1.0)
+			routerChance = getSpecForKind("ROUTER_DOWN").baseChance * 0.55 * (if hasRouterBackup then 0.35 else 1.0) * eventDisruptMult
 		end
 
-		if rng:NextNumber() < routerChance then
+		if rng:NextNumber() < math.clamp(routerChance, 0, 0.95) then
 			DisruptionService.triggerDisruption(plotIndex, "ROUTER_DOWN", 1)
 			continue
 		end
@@ -800,18 +846,18 @@ local function stepAmbientDisruptions()
 		-- 2. Cek peluang MCB_JEGLEK (dimitigasi stabilizer_listrik via DisruptionsConfig.getEffectiveChance)
 		local mcbChance: number
 		if ext and typeof(ext.getEffectiveChance) == "function" then
-			mcbChance = ext.getEffectiveChance("MCB_JEGLEK", upg) * 0.45
+			mcbChance = ext.getEffectiveChance("MCB_JEGLEK", upg) * 0.45 * eventDisruptMult
 		else
 			local hasStabilizer = (tonumber(upg.stabilizer_listrik) or 0) >= 1
-			mcbChance = getSpecForKind("MCB_JEGLEK").baseChance * 0.45 * (if hasStabilizer then 0.30 else 1.0)
+			mcbChance = getSpecForKind("MCB_JEGLEK").baseChance * 0.45 * (if hasStabilizer then 0.30 else 1.0) * eventDisruptMult
 		end
-		if rng:NextNumber() < mcbChance then
+		if rng:NextNumber() < math.clamp(mcbChance, 0, 0.95) then
 			DisruptionService.triggerDisruption(plotIndex, "MCB_JEGLEK", 1)
 		end
 	end
 end
 
-function DisruptionService.registerPlot(plotIndex: number, owner: Player)
+function DisruptionService.registerPlot(plotIndex: number, owner: any)
 	if plotStates[plotIndex] and plotStates[plotIndex].owner == owner then
 		return
 	end

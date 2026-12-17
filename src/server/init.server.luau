@@ -1,9 +1,9 @@
 --!strict
 -- init.server.luau
--- Bootstrap terurut sisi Server untuk Tycoon Loket PPOB (Milestone 3 + v1.1 Retention).
--- Menginisialisasi DataService + QuestService + ke-7 service M2 berurutan (zero-cycle DAG),
+-- Bootstrap terurut sisi Server untuk Tycoon Loket PPOB (Milestone 4: Polish, Monetization Draft, Seasonal Events & 6-Plot Stress).
+-- Menginisialisasi AnalyticsService, DataService, EventService, MonetizationService, QuestService + seluruh service M2 berurutan (zero-cycle DAG),
 -- menyambungkan onRebirthReset, mengelola satu pintu lifecycle PlayerAdded/PlayerRemoving,
--- dan menyediakan Studio-Only QA Test Bridge (_StudioTestBridge & _StudioQARemote) untuk verifikasi M3.
+-- dan menyediakan Studio-Only QA Test Bridge (_StudioTestBridge & _StudioQARemote) untuk verifikasi M3 & M4.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -17,10 +17,13 @@ local TransactionsConfig = require(ReplicatedStorage.Shared.Config.TransactionsC
 local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
 
 local DataTemplate = require(script.DataTemplate)
+local AnalyticsService = require(script.AnalyticsService)
 local DataService = require(script.DataService)
 local DevFallbackBuilder = require(script.DevFallbackBuilder)
 local PlotService = require(script.PlotService)
 local WorldCycleService = require(script.WorldCycleService)
+local EventService = require(script.EventService)
+local MonetizationService = require(script.MonetizationService)
 local EconomyService = require(script.EconomyService)
 local QuestService = require(script.QuestService)
 local DisruptionService = require(script.DisruptionService)
@@ -63,11 +66,14 @@ local remotesFolder = setupRemotes()
 -- 2. Fallback greybox terisolasi (nonaktif di produksi; hanya aktif di Studio jika peta asli belum ada)
 DevFallbackBuilder.ensureDevWorldIfNeeded()
 
--- 3. Inisialisasi DataService, QuestService, dan seluruh service server secara berurutan (zero-cycle DAG)
+-- 3. Inisialisasi AnalyticsService, DataService, EventService, MonetizationService, QuestService, dan seluruh service server secara berurutan (zero-cycle DAG)
+AnalyticsService.init()
 DataService.init()
 DataService.bindToClose()
 PlotService.init()
 WorldCycleService.init(remotesFolder)
+EventService.init(remotesFolder)
+MonetizationService.init(remotesFolder)
 EconomyService.init(remotesFolder)
 QuestService.init(remotesFolder)
 DisruptionService.init(remotesFolder)
@@ -140,14 +146,19 @@ local function onPlayerAdded(player: Player)
 	initializedPlayers[player] = true
 
 	local data = EconomyService.initPlayer(player)
+	MonetizationService.initPlayer(player)
 	QuestService.ensureDailyQuests(player)
 	local plotIndex = PlotService.assignPlot(player, data.upgrades)
 	if plotIndex then
 		PlotService.setPlotCustomLoketName(plotIndex, data.loketName)
 		registerPlotServices(plotIndex, player)
 	end
+	AnalyticsService.logCustom(player, "player_session_start", 1, {
+		plotIndex = plotIndex or 0,
+		rebirthCount = data.rebirthCount,
+	})
 
-	-- Sinkronisasi state awal lengkap (termasuk metadata M2 + M3) & snapshot antrean aktif
+	-- Sinkronisasi state awal lengkap (termasuk metadata M2 + M3 + M4) & snapshot antrean aktif
 	task.defer(function()
 		if not player.Parent or not initializedPlayers[player] then
 			return
@@ -168,6 +179,8 @@ local function onPlayerRemoving(player: Player)
 	end
 	initializedPlayers[player] = nil
 
+	AnalyticsService.logCustom(player, "player_session_end", 1)
+
 	local plotIndex = PlotService.getPlayerPlotIndex(player)
 	if plotIndex then
 		unregisterPlotServices(plotIndex)
@@ -175,7 +188,9 @@ local function onPlayerRemoving(player: Player)
 	TransactionService.cleanupPlayer(player)
 	QuestService.cleanupPlayer(player)
 	PlotService.releasePlot(player)
+	MonetizationService.cleanupPlayer(player)
 	EconomyService.cleanupPlayer(player)
+	AnalyticsService.cleanupPlayer(player)
 end
 
 Players.PlayerAdded:Connect(onPlayerAdded)
@@ -268,6 +283,9 @@ if RunService:IsStudio() then
 			end
 		end
 
+		local receiptsAny: any = (data :: any).processedReceipts
+		local processedReceiptsCount = if typeof(receiptsAny) == "table" then #receiptsAny else 0
+
 		return {
 			plotIndex = plotIndex or 0,
 			loketName = data.loketName,
@@ -281,6 +299,8 @@ if RunService:IsStudio() then
 			redeemedCount = redeemedCount,
 			storyClaimedCount = storyClaimedCount,
 			dailyClaimedCount = dailyClaimedCount,
+			boostExpiresAt = data.boostExpiresAt or 0,
+			processedReceiptsCount = processedReceiptsCount,
 			drawerSig = table.concat(drawerSigParts, ","),
 			upgSig = table.concat(upgSigParts, ","),
 			musicMuted = data.settings.musicMuted,
@@ -299,9 +319,15 @@ if RunService:IsStudio() then
 		arg3: any,
 		arg4: any
 	): (any, any)
+		local hasExplicitPlayer = typeof(rawPlayer) == "Instance" and rawPlayer:IsA("Player")
+		local pArg1 = if hasExplicitPlayer then arg1 else rawPlayer
+		local pArg2 = if hasExplicitPlayer then arg2 else arg1
+		local pArg3 = if hasExplicitPlayer then arg3 else arg2
+		local pArg4 = if hasExplicitPlayer then arg4 else arg3
+
 		if action == "setClockTime" then
-			local targetClock = if typeof(rawPlayer) == "number" then rawPlayer else tonumber(arg1)
-			local targetDay = if typeof(rawPlayer) == "number" then tonumber(arg1) else tonumber(arg2)
+			local targetClock = tonumber(pArg1)
+			local targetDay = tonumber(pArg2)
 			if not targetClock then
 				return false, "clockTime harus berupa angka"
 			end
@@ -313,6 +339,72 @@ if RunService:IsStudio() then
 				end
 			end
 			return true, WorldCycleService.getSyncMetadata()
+
+		elseif action == "setActiveEvent" then
+			if typeof(pArg1) ~= "string" or pArg1 == "" then
+				return false, "eventId harus berupa string"
+			end
+			local durOpt = if pArg2 ~= nil then tonumber(pArg2) else nil
+			local okEv, evPayload = EventService.setActiveEventForTest(pArg1, durOpt)
+			if not okEv or not evPayload then
+				return false, "eventId tidak dikenali: " .. tostring(pArg1)
+			end
+			for _, pl in ipairs(Players:GetPlayers()) do
+				local pIdx = PlotService.getPlayerPlotIndex(pl)
+				if pIdx then
+					TransactionService.syncPlayerState(pl, pIdx)
+				end
+			end
+			local evOut: { [string]: any } = table.clone(evPayload :: any)
+			evOut.commissionMult = EventService.getCommissionMult()
+			return true, evOut
+
+		elseif action == "clearActiveEvent" then
+			local okClear = EventService.clearActiveEventForTest()
+			for _, pl in ipairs(Players:GetPlayers()) do
+				local pIdx = PlotService.getPlayerPlotIndex(pl)
+				if pIdx then
+					TransactionService.syncPlayerState(pl, pIdx)
+				end
+			end
+			return okClear, nil
+
+		elseif action == "getActiveEvent" then
+			local curEv = EventService.getActiveEvent()
+			local mults = {
+				billTrafficMult = EventService.getBillTrafficMult(),
+				ewalletMult = EventService.getEwalletMult(),
+				disruptionRateMult = EventService.getDisruptionRateMult(),
+				tipMult = EventService.getTipMult(),
+				commissionMult = EventService.getCommissionMult(),
+			}
+			if curEv then
+				local evOut: { [string]: any } = table.clone(curEv :: any)
+				evOut.commissionMult = mults.commissionMult
+				return evOut, mults
+			end
+			return nil, mults
+
+		elseif action == "getAnalyticsEvents" then
+			local events = AnalyticsService.getRecentEventsForTest()
+			return events, #events
+
+		elseif action == "clearAnalyticsEvents" then
+			AnalyticsService.clearEventsForTest()
+			return true, 0
+
+		elseif action == "teardownSyntheticPlots" then
+			local cleaned = PlotService.teardownAllSyntheticPlotsForTest()
+			for _, pl in ipairs(Players:GetPlayers()) do
+				local pIdx = PlotService.getPlayerPlotIndex(pl)
+				if pIdx then
+					TransactionService.syncPlayerState(pl, pIdx)
+				end
+			end
+			return true, {
+				cleanedCount = cleaned,
+				remainingEmployees = EmployeeService.getActiveEmployeeCount(),
+			}
 		end
 
 		local player = resolveTargetPlayer(rawPlayer)
@@ -416,6 +508,20 @@ if RunService:IsStudio() then
 				goldenReceiptBonusMult = meta.goldenReceiptBonusMult,
 				offlineEarningsLast = data.offlineEarningsLast or 0,
 				boostExpiresAt = data.boostExpiresAt or 0,
+				boostRemainingSec = MonetizationService.getBoostRemainingSec(player),
+				ownedPasses = MonetizationService.getOwnedPasses(player),
+				activeEvent = EventService.getActiveEvent(),
+				effectiveEmployeeCap = EconomyService.getEffectiveEmployeeCap(player),
+				effectiveEmployeeCount = EconomyService.getEffectiveEmployeeCount(player),
+				vipArchetypeWeight = CustomerService.getArchetypeWeightForTest(player, "vip_juragan"),
+				processedReceipts = if typeof((data :: any).processedReceipts) == "table"
+					then table.clone((data :: any).processedReceipts)
+					else {},
+				pcProcessSec = ({ TransactionService.getEffectiveProcessDurations(player) })[1],
+				printProcessSec = ({ TransactionService.getEffectiveProcessDurations(player) })[2],
+				isVipLoket = if plotIndex and PlotService.getPlotModel(plotIndex)
+					then PlotService.getPlotModel(plotIndex):GetAttribute("IsVIPLoket") == true
+					else false,
 				queueCount = if plotIndex then CustomerService.getQueueCount(plotIndex) else 0,
 				counterCustomers = counterCustomers,
 			}, nil
@@ -1069,12 +1175,24 @@ if RunService:IsStudio() then
 				mutations = mutations,
 			}
 
-		elseif action == "resetM3StateForQA" then
+		elseif action == "resetM3StateForQA" or action == "resetM4StateForQA" then
 			local data = EconomyService.getPlayerData(player)
 			if not data then
 				return false, "data pemain belum siap"
 			end
-			local opts: { [string]: any } = if typeof(arg1) == "table" then arg1 else {}
+			local opts: { [string]: any } = if typeof(pArg1) == "table" then pArg1 else {}
+
+			if opts.keepSyntheticPlots ~= true then
+				PlotService.teardownAllSyntheticPlotsForTest()
+			end
+			if opts.keepEvent ~= true then
+				EventService.clearActiveEventForTest()
+			end
+			if opts.keepPasses ~= true then
+				for _, passKey in ipairs({ "x2_komisi", "auto_collect", "vip_loket", "extra_employee", "fast_process_2x" }) do
+					MonetizationService.setDraftPassForTest(player, passKey, false)
+				end
+			end
 
 			-- Pastikan pemain berada di Plot_1 untuk konsistensi QA & screenshot
 			local curPlot = PlotService.getPlayerPlotIndex(player)
@@ -1109,6 +1227,9 @@ if RunService:IsStudio() then
 			data.rebirthCount = if typeof(opts.rebirthCount) == "number" then math.max(0, math.floor(opts.rebirthCount)) else 0
 			data.tutorialsCompleted = if typeof(opts.tutorialsCompleted) == "number" then math.max(0, math.floor(opts.tutorialsCompleted)) else 3
 			data.totalCustomersServed = data.tutorialsCompleted
+			data.boostExpiresAt = 0
+			dataAny.processedReceipts = {}
+			dataAny.processedReceiptIds = {}
 
 			QuestService.ensureDailyQuests(player)
 			EconomyService.setPlayerMeta(player, {
@@ -1143,6 +1264,263 @@ if RunService:IsStudio() then
 				cash = data.cash,
 				reputation = data.reputation,
 				rebirthCount = data.rebirthCount,
+			}
+
+		-- =====================================================================
+		-- AKSI QA MILESTONE 4 (MONETISASI DRAFT, RECEIPT IDEMPOTEN, 6-PLOT STRESS)
+		-- =====================================================================
+		elseif action == "setDraftPass" then
+			if typeof(pArg1) ~= "string" or pArg1 == "" then
+				return false, "passKey harus berupa string"
+			end
+			local nextOwned = if pArg2 == nil then true else (pArg2 == true)
+			local okPass = MonetizationService.setDraftPassForTest(player, pArg1, nextOwned)
+			if not okPass then
+				return false, "passKey tidak dikenali: " .. tostring(pArg1)
+			end
+			local plotIndex = PlotService.getPlayerPlotIndex(player)
+			if plotIndex then
+				EmployeeService.syncPlotEmployees(plotIndex, player)
+				CustomerService.onUpgradesChanged(plotIndex)
+			end
+			TransactionService.syncPlayerState(player, plotIndex)
+			return true, MonetizationService.getOwnedPasses(player)
+
+		elseif action == "setBoostRemaining" then
+			local data = EconomyService.getPlayerData(player)
+			local sec = tonumber(pArg1)
+			if not data or not sec or sec ~= sec then
+				return false, "seconds harus berupa angka valid"
+			end
+			local cleanSec = math.max(0, math.floor(sec))
+			data.boostExpiresAt = if cleanSec > 0 then (os.time() + cleanSec) else 0
+			TransactionService.syncPlayerState(player, PlotService.getPlayerPlotIndex(player))
+			return true, MonetizationService.getBoostRemainingSec(player)
+
+		elseif action == "triggerDraftPrompt" then
+			if typeof(pArg1) ~= "string" or pArg1 == "" then
+				return false, "itemKey harus berupa string"
+			end
+			local viaRemote = (pArg2 == true)
+			if viaRemote then
+				local payloadKey = if string.sub(pArg1, 1, 6) == "draft:" then pArg1 else ("draft:" .. pArg1)
+				local okDisp, errDisp = TransactionService.dispatchRemoteForTest(
+					RemotesContract.ClientToServer.RequestBuyUpgrade,
+					player,
+					true,
+					payloadKey
+				)
+				return okDisp, errDisp
+			end
+			local okDraft, draftMsg = MonetizationService.handleDraftAction(player, pArg1)
+			return okDraft, draftMsg
+
+		elseif action == "simulateProcessReceipt" then
+			local receiptInfo: { [string]: any }
+			if typeof(pArg1) == "table" then
+				receiptInfo = table.clone(pArg1)
+				if receiptInfo.PlayerId == nil then
+					receiptInfo.PlayerId = player.UserId
+				end
+				if receiptInfo.player == nil then
+					receiptInfo.player = player
+				end
+			elseif typeof(pArg1) == "string" and pArg1 ~= "" then
+				local purchaseId = if typeof(pArg2) == "string" and pArg2 ~= ""
+					then pArg2
+					elseif typeof(pArg2) == "number" then tostring(math.floor(pArg2))
+					else ("qa_receipt_" .. pArg1 .. "_" .. tostring(math.floor(os.clock() * 1000)))
+				receiptInfo = {
+					PlayerId = player.UserId,
+					player = player,
+					ProductId = 0,
+					productKey = pArg1,
+					PurchaseId = purchaseId,
+				}
+			else
+				return false, "argumen simulateProcessReceipt tidak valid"
+			end
+
+			local decision = MonetizationService.simulateProcessReceiptForTest(receiptInfo)
+			local data = EconomyService.getPlayerData(player)
+			local receiptsAny: any = if data then (data :: any).processedReceipts else nil
+			local receiptsList: { string } = if typeof(receiptsAny) == "table" then receiptsAny else {}
+			local rawPid = tostring(receiptInfo.PurchaseId or "")
+			local granted = (decision == Enum.ProductPurchaseDecision.PurchaseGranted)
+			return granted, {
+				decision = decision.Name,
+				granted = granted,
+				cash = if data then data.cash else 0,
+				lifetimeCommission = if data then data.lifetimeCommission else 0,
+				boostRemainingSec = MonetizationService.getBoostRemainingSec(player),
+				processedReceiptsCount = #receiptsList,
+				purchaseIdRecorded = (rawPid ~= "" and table.find(receiptsList, rawPid) ~= nil),
+			}
+
+		elseif action == "activateSyntheticPlots" then
+			local opts: { [string]: any } = if typeof(pArg1) == "table" then pArg1 else {}
+			local syntheticNames: { [number]: string } = {
+				[1] = "Loket Mandiri Jaya",
+				[2] = "Loket Sumber Rejeki",
+				[3] = "Kios Pulsa Rakyat",
+				[4] = "Loket Amanah",
+				[5] = "PPOB Sahabat Warga",
+				[6] = "Loket Berkah",
+			}
+			local nonFraudArchetypes: { string } = {
+				"ibu_token",
+				"bapak_tagihan",
+				"karyawan_qris",
+				"pedagang_pasar",
+				"mahasiswa_skripsi",
+				"nenek_santai",
+			}
+
+			local activated: { { [string]: any } } = {}
+			local initialCustCount = if typeof(opts.initialCustomers) == "number"
+				then math.clamp(math.floor(opts.initialCustomers), 1, 6)
+				else 4
+			local useExtraEmp = (opts.extraEmployee ~= false)
+			local fastEquip = (opts.fastEquip ~= false)
+
+			for idx = 1, 6 do
+				local curOwner = PlotService.getPlotOwner(idx)
+				local isHumanPlot = typeof(curOwner) == "Instance" and curOwner:IsA("Player")
+				if not isHumanPlot then
+					local presetTier = ((idx - 1) % 2) + 1 -- variasikan cabang Lv.1 (2 meja) & Lv.2 (3 meja)
+					local counterLv = presetTier + 1
+					local hireLv = presetTier
+					local plotOpts: { [string]: any } = {
+						loketName = syntheticNames[idx] or ("Loket Warga " .. tostring(idx)),
+						displayName = "Juragan " .. PlotService.getPlotGangName(idx),
+						cash = 180000 + idx * 15000,
+						reputation = 35 + idx * 4,
+						tutorialsCompleted = 8,
+						vipLoket = (idx % 2 == 0),
+						autoCollect = (opts.autoCollect ~= false),
+						extraEmployee = useExtraEmp,
+						initialCustomers = 0, -- kita spawn terstruktur di bawah agar non-fraud & langsung aktif di meja!
+						upgrades = {
+							plot_expand = presetTier,
+							counter_unlock = counterLv,
+							hire_kasir = hireLv,
+							sign_level = math.clamp(1 + presetTier, 2, 4),
+							pc_level = if fastEquip then 5 else math.clamp(2 + presetTier, 2, 5),
+							printer_level = if fastEquip then 5 else math.clamp(2 + presetTier, 2, 5),
+							ac_level = math.clamp(presetTier + 1, 1, 3),
+							seating_level = math.clamp(presetTier + 1, 2, 3),
+							drawer_level = 3,
+							qris_unlock = 1,
+							router_backup = idx % 2,
+							stabilizer_listrik = (idx + 1) % 2,
+						},
+					}
+					local okAct, infoAct = PlotService.activateSyntheticPlotForTest(idx, plotOpts)
+					if okAct and typeof(infoAct) == "table" then
+						local spawnedForPlot = 0
+						for cNum = 1, initialCustCount do
+							local archId = nonFraudArchetypes[((idx + cNum - 2) % #nonFraudArchetypes) + 1]
+							local targetCIdx: number? = if cNum <= counterLv then cNum else nil
+							local cPayload = CustomerService.spawnTestCustomer(idx, {
+								archetypeId = archId,
+								counterIndex = targetCIdx,
+								immediate = (targetCIdx ~= nil),
+								replaceCounter = false,
+								pauseAutoSpawnSec = if opts.pauseAutoSpawnSec then tonumber(opts.pauseAutoSpawnSec) else 4.0,
+							})
+							if cPayload then
+								spawnedForPlot += 1
+							end
+						end
+						infoAct.spawnedCustomers = spawnedForPlot
+						infoAct.activeEmployees = EmployeeService.getActiveEmployeeCount(idx)
+						table.insert(activated, infoAct)
+					end
+				end
+			end
+
+			if opts.withDisruptions == true then
+				if PlotService.getPlotOwner(3) ~= player then
+					DisruptionService.triggerDisruption(3, "ROUTER_DOWN", 1)
+				end
+				if PlotService.getPlotOwner(4) ~= player then
+					DisruptionService.triggerDisruption(4, "PRINTER_JAMMED", 3)
+				end
+			end
+
+			for _, pl in ipairs(Players:GetPlayers()) do
+				CustomerService.sendSnapshotToPlayer(pl)
+			end
+
+			return true, {
+				activatedCount = #activated,
+				plots = activated,
+				totalActiveEmployees = EmployeeService.getActiveEmployeeCount(),
+			}
+
+		elseif action == "getSixPlotsStatus" then
+			local plotsReport: { [string]: any } = {}
+			local activePlotCount = 0
+			local totalCustomersAll = 0
+			local totalEmployeesAll = 0
+
+			for idx = 1, 6 do
+				local plotModel = PlotService.getPlotModel(idx)
+				local owner = PlotService.getPlotOwner(idx)
+				local ownerUserId = if plotModel then (tonumber(plotModel:GetAttribute("OwnerUserId")) or 0) else 0
+				local isSynth = if plotModel then (plotModel:GetAttribute("IsSyntheticOwner") == true) else false
+				local ownerData = if owner then EconomyService.getPlayerData(owner) else nil
+				local qCount = CustomerService.getQueueCount(idx)
+				local cCustCount = 0
+				local counterAttrEmployees = 0
+				for cIdx = 1, 3 do
+					if CustomerService.getCounterCustomer(idx, cIdx) ~= nil then
+						cCustCount += 1
+					end
+					local cFolder = PlotService.getCounterFolder(idx, cIdx)
+					if cFolder and cFolder:GetAttribute("HasEmployee") == true then
+						counterAttrEmployees += 1
+					end
+				end
+				local empCount = EmployeeService.getActiveEmployeeCount(idx)
+				local trayCash = EmployeeService.getTotalTrayCash(idx)
+				local disruptions = DisruptionService.getActiveDisruptions(idx)
+				local disruptCount = 0
+				for _ in pairs(disruptions) do
+					disruptCount += 1
+				end
+
+				if ownerUserId ~= 0 then
+					activePlotCount += 1
+				end
+				local plotTotalCust = qCount + cCustCount
+				totalCustomersAll += plotTotalCust
+				totalEmployeesAll += empCount
+
+				plotsReport[tostring(idx)] = {
+					plotIndex = idx,
+					ownerUserId = ownerUserId,
+					isSynthetic = isSynth,
+					loketName = PlotService.getPlotCustomLoketName(idx),
+					gangName = PlotService.getPlotGangName(idx),
+					cash = if ownerData then ownerData.cash else 0,
+					lifetimeCommission = if ownerData then ownerData.lifetimeCommission else 0,
+					reputation = if ownerData then ownerData.reputation else 0,
+					trayCash = trayCash,
+					queueCount = qCount,
+					counterCustomerCount = cCustCount,
+					totalCustomers = plotTotalCust,
+					activeEmployees = empCount,
+					counterAttrEmployees = counterAttrEmployees,
+					disruptionCount = disruptCount,
+				}
+			end
+
+			return true, {
+				activePlotCount = activePlotCount,
+				totalCustomersAll = totalCustomersAll,
+				totalEmployeesAll = totalEmployeesAll,
+				plots = plotsReport,
 			}
 		end
 

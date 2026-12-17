@@ -1,11 +1,11 @@
 --!strict
 -- HUDController.luau
--- HUD DOM-style mobile-first Milestone 3 sesuai roblox-loket-art & roblox-ui:
+-- HUD DOM-style mobile-first Milestone 4 sesuai roblox-loket-art & roblox-ui:
 -- - Top-Left: StatsCard (Nama Loket + Gang, Saldo Komisi, Reputasi & Multiplier Rebirth)
--- - Top-Center: Pill Jam Kampung + Ticker "Info Warga Hari Ini" (diperlebar 262px / 518px total) + Badge BUKA/ISTIRAHAT,
---               Objective Pill, Disruption Alert Banner, dan Offline Earnings Welcome Banner non-intrusif
--- - Top-Right: Tombol Audio (SFX & Musik) kompak ramah sentuh (>= 44px)
--- - Left Dock: Layani Loket 1, Toko & Upgrade, Misi & Warga (dengan titik klaim), Rebirth, Nama Loket, & Komisi Pegawai.
+-- - Top-Center: TopInfoStrip (Jam Kampung + SurgeTickerPill 340px bebas elipsis + Badge BUKA/ISTIRAHAT
+--               + sub-row Event Musiman & 2x Komisi Boost MM:SS), Objective Pill, Disruption Banner, Offline Banner
+-- - Top-Right: Tombol Audio (SFX & Musik) + ToastStack otomatis kanan-atas pada ponsel kecil (<800x420) / modal aktif
+-- - Left Dock: Layani Loket 1, Toko & Upgrade, Misi & Warga, Rebirth, Nama Loket, & Komisi Pegawai.
 
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
@@ -38,6 +38,23 @@ local surgePill: Frame? = nil
 local surgeLabel: TextLabel? = nil
 local restBadge: Frame? = nil
 local restBadgeLabel: TextLabel? = nil
+local eventBoostRow: Frame? = nil
+local seasonalEventPill: Frame? = nil
+local seasonalEventStroke: UIStroke? = nil
+local seasonalEventLabel: TextLabel? = nil
+local boostPill: Frame? = nil
+local boostLabel: TextLabel? = nil
+local hudRootRef: Frame? = nil
+local lastAnnouncedEventId: string? = nil
+local wasBoostActive = false
+
+local TOP_STRIP_BASE_WIDTH = 576
+local CLOCK_PILL_WIDTH = 156
+local REST_BADGE_WIDTH = 70
+local ROW_GAP_PX = 5
+local currentStripWidth = TOP_STRIP_BASE_WIDTH
+local currentCenterScaleX = 0.5
+local currentCenterOffsetX = 0
 
 local objectiveFrame: Frame? = nil
 local objectiveLabel: TextLabel? = nil
@@ -131,23 +148,126 @@ local function isAnyCenterModalOpen(): boolean
 	return isShopModalOpen or isExchangeModalOpen or isNameModalOpen or isQuestModalOpen or isRebirthModalOpen
 end
 
+local function isSmallPhoneViewport(): boolean
+	local cam = Workspace.CurrentCamera
+	if cam and cam.ViewportSize.X > 10 and cam.ViewportSize.Y > 10 then
+		if cam.ViewportSize.Y < 420 or cam.ViewportSize.X < 800 then
+			return true
+		end
+	end
+	if screenGui and screenGui.AbsoluteSize.X > 10 and screenGui.AbsoluteSize.Y > 10 then
+		if screenGui.AbsoluteSize.Y < 420 or screenGui.AbsoluteSize.X < 800 then
+			return true
+		end
+	end
+	return false
+end
+
+local function hasEventOrBoostSubRow(): boolean
+	local hasEvent = seasonalEventPill ~= nil and seasonalEventPill.Visible
+	local hasBoost = boostPill ~= nil and boostPill.Visible
+	return hasEvent or hasBoost
+end
+
+local function computeTopCenterMetrics(): (number, number, number)
+	local virtualW = 1280
+	if hudRootRef and hudRootRef.AbsoluteSize.X > 10 then
+		local scaleObj = hudRootRef:FindFirstChild("ResponsiveScale")
+		local curScale = if scaleObj and scaleObj:IsA("UIScale") and scaleObj.Scale > 0.05 then scaleObj.Scale else 1
+		virtualW = hudRootRef.AbsoluteSize.X / curScale
+	end
+
+	local leftBound = virtualW * 0.014 + 264 + 8
+	local rightBound = virtualW * 0.986 - 198 - 8
+	local availGap = math.max(360, rightBound - leftBound)
+	local stripW = math.clamp(math.floor(availGap), 360, TOP_STRIP_BASE_WIDTH)
+
+	local halfW = stripW * 0.5
+	local defaultCenter = virtualW * 0.5
+	local offsetX = 0
+	if defaultCenter - halfW < leftBound or defaultCenter + halfW > rightBound then
+		local midX = (leftBound + rightBound) * 0.5
+		offsetX = math.round(midX - defaultCenter)
+	end
+
+	return stripW, 0.5, offsetX
+end
+
 local function updateToastPlacement()
 	if not toastContainer then
 		return
 	end
-	if isAnyCenterModalOpen() then
-		toastContainer.Size = UDim2.fromOffset(336, 86)
-		toastContainer.Position = UDim2.new(0.986, 0, 0, 62)
+	if isAnyCenterModalOpen() or isSmallPhoneViewport() then
+		toastContainer.Size = UDim2.fromOffset(316, 86)
+		toastContainer.Position = UDim2.new(0.986, 0, 0, 64)
 		toastContainer.AnchorPoint = Vector2.new(1, 0)
 	else
-		toastContainer.Size = UDim2.fromOffset(486, 86)
-		local topY = if disruptionBanner and disruptionBanner.Visible then 140 else 96
+		local stripH = if hasEventOrBoostSubRow() then 61 else 30
+		local objY = 10 + stripH + 6
+		local disruptY = objY + 38 + 6
+		local topY = if disruptionBanner and disruptionBanner.Visible then (disruptY + 46) else disruptY
 		if offlineBanner and offlineBanner.Visible then
-			topY += 74
+			topY += 72
 		end
-		toastContainer.Position = UDim2.new(0.5, 0, 0, topY)
+		toastContainer.Size = UDim2.fromOffset(486, 86)
+		toastContainer.Position = UDim2.new(currentCenterScaleX, currentCenterOffsetX, 0, topY)
 		toastContainer.AnchorPoint = Vector2.new(0.5, 0)
 	end
+end
+
+local function layoutTopCenterStack()
+	local stripW, centerScaleX, centerOffsetX = computeTopCenterMetrics()
+	currentStripWidth = stripW
+	currentCenterScaleX = centerScaleX
+	currentCenterOffsetX = centerOffsetX
+
+	local hasSubRow = hasEventOrBoostSubRow()
+	local stripH = if hasSubRow then 61 else 30
+
+	if topInfoStripRef then
+		topInfoStripRef.Size = UDim2.fromOffset(stripW, stripH)
+		topInfoStripRef.Position = UDim2.new(centerScaleX, centerOffsetX, 0, 10)
+	end
+	if surgePill then
+		local surgeW = math.max(130, stripW - CLOCK_PILL_WIDTH - REST_BADGE_WIDTH - ROW_GAP_PX * 2)
+		surgePill.Size = UDim2.fromOffset(surgeW, 30)
+	end
+	if eventBoostRow then
+		eventBoostRow.Visible = hasSubRow
+	end
+	if seasonalEventPill and boostPill then
+		local evVis = seasonalEventPill.Visible
+		local boVis = boostPill.Visible
+		if evVis and boVis then
+			local boW = math.min(216, math.floor(stripW * 0.40))
+			local evW = math.max(140, stripW - boW - 6)
+			seasonalEventPill.Size = UDim2.fromOffset(evW, 26)
+			boostPill.Size = UDim2.fromOffset(boW, 26)
+		elseif evVis then
+			seasonalEventPill.Size = UDim2.fromOffset(math.min(380, stripW), 26)
+		elseif boVis then
+			boostPill.Size = UDim2.fromOffset(math.min(236, stripW), 26)
+		end
+	end
+
+	local objY = 10 + stripH + 6
+	if objectiveFrame then
+		objectiveFrame.Size = UDim2.fromOffset(stripW, 38)
+		objectiveFrame.Position = UDim2.new(centerScaleX, centerOffsetX, 0, objY)
+	end
+
+	local disruptY = objY + 38 + 6
+	if disruptionBanner then
+		disruptionBanner.Size = UDim2.fromOffset(stripW, 40)
+		disruptionBanner.Position = UDim2.new(centerScaleX, centerOffsetX, 0, disruptY)
+	end
+
+	if offlineBanner then
+		local bannerY = if disruptionBanner and disruptionBanner.Visible then (disruptY + 46) else disruptY
+		offlineBanner.Position = UDim2.new(centerScaleX, centerOffsetX, 0, bannerY)
+	end
+
+	updateToastPlacement()
 end
 
 local function updateTouchControlsForDrawer()
@@ -371,11 +491,7 @@ local function refreshDisruptionBanner()
 	else
 		disruptionBanner.Visible = false
 	end
-	if offlineBanner then
-		local bannerY = if disruptionBanner.Visible then 140 else 96
-		offlineBanner.Position = UDim2.new(0.5, 0, 0, bannerY)
-	end
-	updateToastPlacement()
+	layoutTopCenterStack()
 end
 
 local function refreshObjective()
@@ -476,18 +592,89 @@ local function refreshObjective()
 	end
 end
 
+local function formatMMSS(seconds: number): string
+	local clamped = math.max(0, math.floor(seconds))
+	local mins = math.floor(clamped / 60)
+	local secs = clamped % 60
+	return string.format("%02d:%02d", mins, secs)
+end
+
+local function resolveEventTheme(eventId: string): (Color3, Color3, Color3, string)
+	local lower = string.lower(eventId)
+	if lower == "mati_lampu_massal" then
+		return Theme.Colors.DangerSoft, Theme.Colors.Danger, Theme.Colors.Danger, "⚡ "
+	elseif lower == "awal_bulan" then
+		return Theme.Colors.PrimarySoft, Theme.Colors.Primary, Theme.Colors.PrimaryDark, "★ "
+	elseif lower == "tanggal_tua" then
+		return Theme.Colors.WarnSoft, Theme.Colors.Warn, Theme.Colors.GoldText, "● "
+	elseif lower == "jumat_berkah" then
+		return Theme.Colors.GoldSoft, Theme.Colors.Gold, Theme.Colors.GoldText, "★ "
+	end
+	return Theme.Colors.GoldSoft, Theme.Colors.Gold, Theme.Colors.GoldText, "★ "
+end
+
+local function refreshEventAndBoostStrip(allowCue: boolean?)
+	local activeEvent = ClientState.getActiveEvent()
+	local boostSec = ClientState.getBoostRemainingSec()
+
+	if seasonalEventPill and seasonalEventLabel then
+		if activeEvent then
+			local bgCol, strokeCol, txtCol, icon = resolveEventTheme(activeEvent.id)
+			seasonalEventPill.BackgroundColor3 = bgCol
+			if seasonalEventStroke then
+				seasonalEventStroke.Color = strokeCol
+			end
+			seasonalEventLabel.TextColor3 = txtCol
+			if activeEvent.remainingSec > 0 then
+				seasonalEventLabel.Text = string.format(
+					"%sEvent: %s (%s)",
+					icon,
+					activeEvent.displayName,
+					formatMMSS(activeEvent.remainingSec)
+				)
+			else
+				seasonalEventLabel.Text = string.format("%sEvent: %s", icon, activeEvent.displayName)
+			end
+			seasonalEventPill.Visible = true
+			if allowCue and lastAnnouncedEventId ~= activeEvent.id then
+				lastAnnouncedEventId = activeEvent.id
+				AudioController.play("seasonal_event")
+			end
+		else
+			seasonalEventPill.Visible = false
+			lastAnnouncedEventId = nil
+		end
+	end
+
+	if boostPill and boostLabel then
+		if boostSec > 0 then
+			boostLabel.Text = string.format("⚡ 2x Komisi Boost (%s)", formatMMSS(boostSec))
+			boostPill.Visible = true
+			if allowCue and not wasBoostActive then
+				wasBoostActive = true
+				AudioController.play("boost_start")
+			end
+		else
+			boostPill.Visible = false
+			wasBoostActive = false
+		end
+	end
+
+	layoutTopCenterStack()
+end
+
 local function refreshTopBarM2(state: ClientState.SyncedState)
-	-- 1. Pill Jam Kampung
+	-- 1. Pill Jam Kampung (hindari karakter bulan/senja yang rawan tofu box di beberapa font OS)
 	if clockLabel and clockPill then
 		local rawTime = state.dayTimeLabel or "08:00 • Pagi"
 		local lower = string.lower(rawTime)
 		local icon = "☀ "
 		if string.find(lower, "malam", 1, true) then
-			icon = "☾ "
+			icon = "★ "
 			clockPill.BackgroundColor3 = Color3.fromRGB(36, 46, 62)
 			clockLabel.TextColor3 = Color3.fromRGB(246, 236, 198)
 		elseif string.find(lower, "sore", 1, true) or string.find(lower, "senja", 1, true) then
-			icon = "🌇 "
+			icon = "☀ "
 			clockPill.BackgroundColor3 = Theme.Colors.WarnSoft
 			clockLabel.TextColor3 = Theme.Colors.GoldText
 		else
@@ -524,7 +711,8 @@ local function refreshTopBarM2(state: ClientState.SyncedState)
 		end
 	end
 
-	-- 4. Banner Gangguan Aktif
+	-- 4. Sub-row Event Musiman & 2x Komisi Boost + Banner Gangguan Aktif
+	refreshEventAndBoostStrip(true)
 	refreshDisruptionBanner()
 end
 
@@ -561,16 +749,14 @@ function HUDController.showOfflineEarningsBanner(amount: number, offlineSeconds:
 		FormatUtil.formatRupiah(amount),
 		durText
 	)
-	local bannerY = if disruptionBanner and disruptionBanner.Visible then 140 else 96
-	offlineBanner.Position = UDim2.new(0.5, 0, 0, bannerY)
 	offlineBanner.Visible = true
-	updateToastPlacement()
+	layoutTopCenterStack()
 	AudioController.play("sfx_coin_reward")
 
 	task.delay(9.5, function()
 		if offlineDismissToken == myToken and offlineBanner then
 			offlineBanner.Visible = false
-			updateToastPlacement()
+			layoutTopCenterStack()
 		end
 	end)
 end
@@ -763,6 +949,7 @@ function HUDController.init(): ScreenGui
 	root.Size = UDim2.fromScale(1, 1)
 	root.BackgroundTransparency = 1
 	root.Parent = gui
+	hudRootRef = root
 	Theme.attachResponsiveScale(root)
 
 	-- =========================================================================
@@ -771,7 +958,7 @@ function HUDController.init(): ScreenGui
 	local statsCard = Instance.new("Frame")
 	statsCard.Name = "StatsCard"
 	statsCard.Size = UDim2.fromOffset(264, 96)
-	statsCard.Position = UDim2.fromScale(0.014, 0.018)
+	statsCard.Position = UDim2.new(0.014, 0, 0, 10)
 	statsCard.BackgroundColor3 = Theme.Colors.Surface
 	statsCard.BorderSizePixel = 0
 	statsCard.Parent = root
@@ -808,13 +995,13 @@ function HUDController.init(): ScreenGui
 	plotBadgeLabel = badgeLbl
 
 	local topRow = Instance.new("Frame")
-	topRow.Size = UDim2.new(1, 0, 0, 15)
+	topRow.Size = UDim2.new(1, 0, 0, 16)
 	topRow.Position = UDim2.new(0, 0, 0, 24)
 	topRow.BackgroundTransparency = 1
 	topRow.Parent = statsCard
 
 	local titleLbl = Instance.new("TextLabel")
-	titleLbl.Size = UDim2.new(0.58, 0, 1, 0)
+	titleLbl.Size = UDim2.new(0.56, 0, 1, 0)
 	titleLbl.BackgroundTransparency = 1
 	titleLbl.Text = "SALDO KOMISI"
 	titleLbl.TextColor3 = Theme.Colors.TextMuted
@@ -825,13 +1012,13 @@ function HUDController.init(): ScreenGui
 
 	local numTag = Instance.new("TextLabel")
 	numTag.Name = "PlotNumberTag"
-	numTag.Size = UDim2.new(0.42, 0, 1, 0)
-	numTag.Position = UDim2.new(0.58, 0, 0, 0)
+	numTag.Size = UDim2.new(0.44, 0, 1, 0)
+	numTag.Position = UDim2.new(0.56, 0, 0, 0)
 	numTag.BackgroundTransparency = 1
 	numTag.Text = "LOKET #1"
 	numTag.TextColor3 = Theme.Colors.TextMuted
 	numTag.Font = Theme.Fonts.Heading
-	numTag.TextSize = 12
+	numTag.TextSize = 13
 	numTag.TextXAlignment = Enum.TextXAlignment.Right
 	numTag.Parent = topRow
 	plotNumberTag = numTag
@@ -863,36 +1050,43 @@ function HUDController.init(): ScreenGui
 	repLabel = repLbl
 
 	-- =========================================================================
-	-- 2. Top-Center Stack (518px: Clock 168 + Surge 262 + Rest 76 + gaps 12)
+	-- 2. Top-Center Stack (576px: Clock 156 + Surge 340 + Rest 70 + gaps 10,
+	--    ditambah sub-row Event Musiman & 2x Komisi Boost menyatu tanpa overlap)
 	-- =========================================================================
 
-	-- Baris 2A: Pill Jam Kampung + Ticker "Info Warga Hari Ini" + Badge BUKA/ISTIRAHAT
+	-- Baris 2A: Container TopInfoStrip (tinggi dinamis 30px -> 61px saat event/boost aktif)
 	local infoStrip = Instance.new("Frame")
 	infoStrip.Name = "TopInfoStrip"
-	infoStrip.Size = UDim2.fromOffset(518, 32)
-	infoStrip.Position = UDim2.new(0.5, 0, 0, 12)
+	infoStrip.Size = UDim2.fromOffset(TOP_STRIP_BASE_WIDTH, 30)
+	infoStrip.Position = UDim2.new(0.5, 0, 0, 10)
 	infoStrip.AnchorPoint = Vector2.new(0.5, 0)
 	infoStrip.BackgroundTransparency = 1
 	infoStrip.Parent = root
 	topInfoStripRef = infoStrip
 
+	local topInfoRow = Instance.new("Frame")
+	topInfoRow.Name = "TopInfoRow"
+	topInfoRow.Size = UDim2.new(1, 0, 0, 30)
+	topInfoRow.BackgroundTransparency = 1
+	topInfoRow.Parent = infoStrip
+
 	local infoLayout = Instance.new("UIListLayout")
 	infoLayout.FillDirection = Enum.FillDirection.Horizontal
-	infoLayout.Padding = UDim.new(0, 6)
+	infoLayout.Padding = UDim.new(0, ROW_GAP_PX)
 	infoLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 	infoLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	infoLayout.Parent = infoStrip
+	infoLayout.Parent = topInfoRow
 
 	local cPill = Instance.new("Frame")
 	cPill.Name = "ClockPill"
-	cPill.Size = UDim2.fromOffset(168, 32)
+	cPill.Size = UDim2.fromOffset(CLOCK_PILL_WIDTH, 30)
 	cPill.BackgroundColor3 = Theme.Colors.Surface
 	cPill.BorderSizePixel = 0
 	cPill.LayoutOrder = 1
-	cPill.Parent = infoStrip
+	cPill.Parent = topInfoRow
 	Theme.addCorner(cPill, 9)
 	Theme.addStroke(cPill, Theme.Colors.Border, 1.3)
-	Theme.addPadding(cPill, 0, 0, 8, 8)
+	Theme.addPadding(cPill, 0, 0, 7, 7)
 	clockPill = cPill
 
 	local cLbl = Instance.new("TextLabel")
@@ -911,14 +1105,14 @@ function HUDController.init(): ScreenGui
 
 	local sPill = Instance.new("Frame")
 	sPill.Name = "SurgeTickerPill"
-	sPill.Size = UDim2.fromOffset(262, 32)
+	sPill.Size = UDim2.fromOffset(TOP_STRIP_BASE_WIDTH - CLOCK_PILL_WIDTH - REST_BADGE_WIDTH - ROW_GAP_PX * 2, 30)
 	sPill.BackgroundColor3 = Theme.Colors.SurfaceWhite
 	sPill.BorderSizePixel = 0
 	sPill.LayoutOrder = 2
-	sPill.Parent = infoStrip
+	sPill.Parent = topInfoRow
 	Theme.addCorner(sPill, 9)
 	Theme.addStroke(sPill, Theme.Colors.Border, 1.3)
-	Theme.addPadding(sPill, 0, 0, 9, 9)
+	Theme.addPadding(sPill, 0, 0, 8, 8)
 	surgePill = sPill
 
 	local sLbl = Instance.new("TextLabel")
@@ -938,11 +1132,11 @@ function HUDController.init(): ScreenGui
 
 	local rBadge = Instance.new("Frame")
 	rBadge.Name = "RestModeBadge"
-	rBadge.Size = UDim2.fromOffset(76, 32)
+	rBadge.Size = UDim2.fromOffset(REST_BADGE_WIDTH, 30)
 	rBadge.BackgroundColor3 = Theme.Colors.Primary
 	rBadge.BorderSizePixel = 0
 	rBadge.LayoutOrder = 3
-	rBadge.Parent = infoStrip
+	rBadge.Parent = topInfoRow
 	Theme.addCorner(rBadge, 9)
 	restBadge = rBadge
 
@@ -955,15 +1149,86 @@ function HUDController.init(): ScreenGui
 	rLbl.Text = "● BUKA"
 	rLbl.TextColor3 = Theme.Colors.TextInverse
 	rLbl.Font = Theme.Fonts.Heading
-	rLbl.TextSize = 12
+	rLbl.TextSize = 11
 	rLbl.Parent = rBadge
 	restBadgeLabel = rLbl
 
-	-- Baris 2B: Objective Guide Pill (Y = 50, height = 38, selaras 518px)
+	-- Sub-baris 2A-2 (Kondisional di dalam TopInfoStrip): Event Musiman + Countdown 2x Komisi Boost (MM:SS)
+	local subRow = Instance.new("Frame")
+	subRow.Name = "EventBoostRow"
+	subRow.Size = UDim2.new(1, 0, 0, 26)
+	subRow.Position = UDim2.fromOffset(0, 35)
+	subRow.BackgroundTransparency = 1
+	subRow.Visible = false
+	subRow.Parent = infoStrip
+	eventBoostRow = subRow
+
+	local subLayout = Instance.new("UIListLayout")
+	subLayout.FillDirection = Enum.FillDirection.Horizontal
+	subLayout.Padding = UDim.new(0, 6)
+	subLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	subLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	subLayout.Parent = subRow
+
+	local evPill = Instance.new("Frame")
+	evPill.Name = "SeasonalEventPill"
+	evPill.Size = UDim2.fromOffset(354, 26)
+	evPill.BackgroundColor3 = Theme.Colors.GoldSoft
+	evPill.BorderSizePixel = 0
+	evPill.LayoutOrder = 1
+	evPill.Visible = false
+	evPill.Parent = subRow
+	Theme.addCorner(evPill, 8)
+	seasonalEventStroke = Theme.addStroke(evPill, Theme.Colors.Gold, 1.4)
+	Theme.addPadding(evPill, 0, 0, 10, 10)
+	seasonalEventPill = evPill
+
+	local evLbl = Instance.new("TextLabel")
+	evLbl.Name = "SeasonalEventText"
+	evLbl.Size = UDim2.fromScale(1, 1)
+	evLbl.BackgroundTransparency = 1
+	evLbl.AutoLocalize = false
+	evLbl.RichText = false
+	evLbl.Text = "★ Event: Awal Bulan"
+	evLbl.TextColor3 = Theme.Colors.GoldText
+	evLbl.Font = Theme.Fonts.Heading
+	evLbl.TextSize = 11
+	evLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	evLbl.Parent = evPill
+	seasonalEventLabel = evLbl
+
+	local bPill = Instance.new("Frame")
+	bPill.Name = "BoostCountdownPill"
+	bPill.Size = UDim2.fromOffset(216, 26)
+	bPill.BackgroundColor3 = Theme.Colors.Gold
+	bPill.BorderSizePixel = 0
+	bPill.LayoutOrder = 2
+	bPill.Visible = false
+	bPill.Parent = subRow
+	Theme.addCorner(bPill, 8)
+	Theme.addStroke(bPill, Theme.Colors.PrimaryDark, 1.3)
+	Theme.addPadding(bPill, 0, 0, 9, 9)
+	boostPill = bPill
+
+	local bLbl = Instance.new("TextLabel")
+	bLbl.Name = "BoostCountdownText"
+	bLbl.Size = UDim2.fromScale(1, 1)
+	bLbl.BackgroundTransparency = 1
+	bLbl.AutoLocalize = false
+	bLbl.RichText = false
+	bLbl.Text = "⚡ 2x Komisi Boost (30:00)"
+	bLbl.TextColor3 = Theme.Colors.TextMain
+	bLbl.Font = Theme.Fonts.Heading
+	bLbl.TextSize = 11
+	bLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	bLbl.Parent = bPill
+	boostLabel = bLbl
+
+	-- Baris 2B: Objective Guide Pill (Y dinamis tepat di bawah TopInfoStrip, selaras lebar 576px)
 	local objFrame = Instance.new("Frame")
 	objFrame.Name = "ObjectivePill"
-	objFrame.Size = UDim2.fromOffset(518, 38)
-	objFrame.Position = UDim2.new(0.5, 0, 0, 50)
+	objFrame.Size = UDim2.fromOffset(TOP_STRIP_BASE_WIDTH, 38)
+	objFrame.Position = UDim2.new(0.5, 0, 0, 46)
 	objFrame.AnchorPoint = Vector2.new(0.5, 0)
 	objFrame.BackgroundColor3 = Theme.Colors.Surface
 	objFrame.BorderSizePixel = 0
@@ -990,8 +1255,8 @@ function HUDController.init(): ScreenGui
 	-- Baris 2C (Kondisional): Disruption Alert Banner + Tombol Cepat "ATASI GANGGUAN!"
 	local dBanner = Instance.new("Frame")
 	dBanner.Name = "DisruptionBanner"
-	dBanner.Size = UDim2.fromOffset(518, 40)
-	dBanner.Position = UDim2.new(0.5, 0, 0, 94)
+	dBanner.Size = UDim2.fromOffset(TOP_STRIP_BASE_WIDTH, 40)
+	dBanner.Position = UDim2.new(0.5, 0, 0, 90)
 	dBanner.AnchorPoint = Vector2.new(0.5, 0)
 	dBanner.BackgroundColor3 = Theme.Colors.DangerSoft
 	dBanner.BorderSizePixel = 0
@@ -1049,7 +1314,7 @@ function HUDController.init(): ScreenGui
 	local topRight = Instance.new("Frame")
 	topRight.Name = "TopRightAudio"
 	topRight.Size = UDim2.fromOffset(198, 44)
-	topRight.Position = UDim2.fromScale(0.986, 0.018)
+	topRight.Position = UDim2.new(0.986, 0, 0, 10)
 	topRight.AnchorPoint = Vector2.new(1, 0)
 	topRight.BackgroundTransparency = 1
 	topRight.Parent = root
@@ -1103,22 +1368,29 @@ function HUDController.init(): ScreenGui
 	end)
 	sfxAudioBtn = muteBtn
 
-	-- Safeguard posisi horizontal TopInfoStrip / ObjectivePill pada layar HP ultra-sempit (mis. iPhone SE 568x320)
-	local function recalcTopCenterMargin()
-		local virtualW = root.AbsoluteSize.X
-		local centerX = if virtualW > 100 and virtualW < 1100 then 0.522 else 0.5
-		if topInfoStripRef then
-			topInfoStripRef.Position = UDim2.new(centerX, 0, 0, 12)
+	-- Safeguard posisi & lebar TopInfoStrip / ObjectivePill + ToastStack saat viewport berubah (568x320 s.d. 1080p)
+	local camViewportConn: RBXScriptConnection? = nil
+	local function bindHudCamera(cam: Camera?)
+		if camViewportConn then
+			camViewportConn:Disconnect()
+			camViewportConn = nil
 		end
-		if objectiveFrame then
-			objectiveFrame.Position = UDim2.new(centerX, 0, 0, 50)
-		end
-		if disruptionBanner then
-			disruptionBanner.Position = UDim2.new(centerX, 0, 0, 94)
+		if cam then
+			camViewportConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(layoutTopCenterStack)
 		end
 	end
-	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(recalcTopCenterMargin)
-	recalcTopCenterMargin()
+	bindHudCamera(Workspace.CurrentCamera)
+	Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+		bindHudCamera(Workspace.CurrentCamera)
+		layoutTopCenterStack()
+	end)
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutTopCenterStack)
+	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutTopCenterStack)
+	local rootScaleInst = root:FindFirstChild("ResponsiveScale")
+	if rootScaleInst and rootScaleInst:IsA("UIScale") then
+		rootScaleInst:GetPropertyChangedSignal("Scale"):Connect(layoutTopCenterStack)
+	end
+	layoutTopCenterStack()
 
 	-- =========================================================================
 	-- 4. Left Dock (top-anchored aman di bawah StatsCard Y=112, muat rapi di iPhone SE 568x320!)
@@ -1385,7 +1657,7 @@ function HUDController.init(): ScreenGui
 		AudioController.play("sfx_ui_click")
 		offlineDismissToken += 1
 		offBanner.Visible = false
-		updateToastPlacement()
+		layoutTopCenterStack()
 	end)
 
 	-- =========================================================================
@@ -1418,6 +1690,18 @@ function HUDController.init(): ScreenGui
 	end)
 
 	refreshHUD(ClientState.getState())
+	layoutTopCenterStack()
+
+	-- Timer 1 detik ringan untuk countdown live 2x Komisi Boost (MM:SS) & Event Musiman (MM:SS)
+	task.spawn(function()
+		while gui.Parent do
+			if (seasonalEventPill and seasonalEventPill.Visible) or (boostPill and boostPill.Visible) or ClientState.getBoostRemainingSec() > 0 or ClientState.getActiveEvent() ~= nil then
+				refreshEventAndBoostStrip(false)
+			end
+			task.wait(1)
+		end
+	end)
+
 	return gui
 end
 

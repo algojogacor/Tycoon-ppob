@@ -17,6 +17,8 @@ local PlotService = require(script.Parent.PlotService)
 local EconomyService = require(script.Parent.EconomyService)
 local WorldCycleService = require(script.Parent.WorldCycleService)
 local DisruptionService = require(script.Parent.DisruptionService)
+local EventService = require(script.Parent.EventService)
+local MonetizationService = require(script.Parent.MonetizationService)
 
 local CustomerService = {}
 
@@ -49,7 +51,7 @@ export type PlotCustomerRuntime = {
 
 type PlotQueueState = {
 	plotIndex: number,
-	owner: Player,
+	owner: any,
 	customers: { [string]: PlotCustomerRuntime },
 	queueOrder: { string },
 	seatOccupant: { [number]: string? },
@@ -184,6 +186,30 @@ local plotQueues: { [number]: PlotQueueState } = {}
 local remotesFolder: Folder? = nil
 local rng = Random.new()
 
+local BILL_UTILITY_SERVICES: { [string]: boolean } = {
+	token_listrik = true,
+	pln_token = true,
+	tagihan_pln = true,
+	pln_postpaid = true,
+	pdam = true,
+	bpjs = true,
+}
+
+local EWALLET_TRANSFER_SERVICES: { [string]: boolean } = {
+	topup_ewallet = true,
+	ewallet = true,
+	transfer_bank = true,
+	paket_cod = true,
+}
+
+local function isRealPlayer(p: any): boolean
+	return typeof(p) == "Instance" and p:IsA("Player")
+end
+
+local function isSyntheticOwner(p: any): boolean
+	return typeof(p) == "table" and p.IsSynthetic == true
+end
+
 local function fireAll(remoteName: string, payload: any)
 	if not remotesFolder then
 		return
@@ -194,18 +220,21 @@ local function fireAll(remoteName: string, payload: any)
 	end
 end
 
-local function fireOne(player: Player, remoteName: string, payload: any)
-	if not remotesFolder then
+local function fireOne(player: any, remoteName: string, payload: any)
+	if not isRealPlayer(player) or not remotesFolder then
 		return
 	end
 	local remote = remotesFolder:FindFirstChild(remoteName)
 	if remote and remote:IsA("RemoteEvent") then
-		remote:FireClient(player, payload)
+		remote:FireClient(player :: Player, payload)
 	end
 end
 
-local function fireFX(player: Player?, kind: string, plotIndex: number, counterIndex: number, payload: { [string]: any }?)
+local function fireFX(player: any?, kind: string, plotIndex: number, counterIndex: number, payload: { [string]: any }?)
 	if not remotesFolder then
+		return
+	end
+	if player ~= nil and not isRealPlayer(player) then
 		return
 	end
 	local fxRemote = remotesFolder:FindFirstChild(RemotesContract.ServerToClient.FXTrigger)
@@ -219,7 +248,7 @@ local function fireFX(player: Player?, kind: string, plotIndex: number, counterI
 		payload = payload or {},
 	}
 	if player then
-		fxRemote:FireClient(player, packet)
+		fxRemote:FireClient(player :: Player, packet)
 	else
 		fxRemote:FireAllClients(packet)
 	end
@@ -362,31 +391,39 @@ local function getAllArchetypes(): { any }
 	return list
 end
 
-local function pickArchetype(playerData: Types.PlayerData): any
+local function computeArchetypeWeight(playerData: Types.PlayerData, owner: any?, arch: any): number
 	local allowSpecial = (playerData.tutorialsCompleted or 0) >= 2
 	local signLv = tonumber((playerData.upgrades :: any).sign_level) or 0
 	local signCfg = (UpgradesConfig :: any).sign_level
 	local signTier = signCfg and signCfg.tiers and signCfg.tiers[signLv]
 	local vipBonus = if signTier and typeof(signTier.vipBonus) == "number" then signTier.vipBonus else 0
 
+	local isFraud = arch.isFraud == true or arch.id == "penipu_kasbon"
+	local isVip = arch.isVIP == true or arch.id == "vip_juragan"
+	local minTut = tonumber(arch.minCompletedTutorials) or (if isFraud or isVip then 2 else 0)
+	if (playerData.tutorialsCompleted or 0) < minTut then
+		return 0
+	end
+	if (isFraud or isVip) and not allowSpecial then
+		return 0
+	end
+
+	local w = tonumber(arch.weight) or 10
+	if isVip then
+		w += math.floor(vipBonus * 200)
+		if owner ~= nil and MonetizationService.hasPass(owner, "vip_loket") then
+			w *= 2
+		end
+	end
+	return math.max(0, w)
+end
+
+local function pickArchetype(playerData: Types.PlayerData, owner: any?): any
 	local candidates: { { arch: any, weight: number } } = {}
 	local totalWeight = 0
 
 	for _, arch in ipairs(getAllArchetypes()) do
-		local isFraud = arch.isFraud == true or arch.id == "penipu_kasbon"
-		local isVip = arch.isVIP == true or arch.id == "vip_juragan"
-		local minTut = tonumber(arch.minCompletedTutorials) or (if isFraud or isVip then 2 else 0)
-		if (playerData.tutorialsCompleted or 0) < minTut then
-			continue
-		end
-		if (isFraud or isVip) and not allowSpecial then
-			continue
-		end
-
-		local w = tonumber(arch.weight) or 10
-		if isVip then
-			w += math.floor(vipBonus * 200)
-		end
+		local w = computeArchetypeWeight(playerData, owner, arch)
 		if w > 0 then
 			table.insert(candidates, { arch = arch, weight = w })
 			totalWeight += w
@@ -406,6 +443,19 @@ local function pickArchetype(playerData: Types.PlayerData): any
 		end
 	end
 	return candidates[1].arch
+end
+
+function CustomerService.getArchetypeWeightForTest(player: any, archetypeId: string): number
+	local playerData = EconomyService.getPlayerData(player)
+	if not playerData then
+		return 0
+	end
+	for _, arch in ipairs(getAllArchetypes()) do
+		if arch.id == archetypeId then
+			return computeArchetypeWeight(playerData, player, arch)
+		end
+	end
+	return 0
 end
 
 local function generateIdpel(prefix: string, totalLength: number): string
@@ -545,6 +595,8 @@ local function pickUnlockedServiceM2(
 
 	local rep = tonumber(playerData.reputation) or 0
 	local plotExpand = tonumber((playerData.upgrades :: any).plot_expand) or 0
+	local eventBillMult = EventService.getBillTrafficMult()
+	local eventEwalletMult = EventService.getEwalletMult()
 
 	for _, svcId in ipairs(TransactionsConfig.Order) do
 		local svc = TransactionsConfig.Services[svcId]
@@ -554,6 +606,11 @@ local function pickUnlockedServiceM2(
 				w *= 2.5
 			end
 			w *= WorldCycleService.getServiceWeightMultiplier(svc.id)
+			if BILL_UTILITY_SERVICES[svc.id] then
+				w *= eventBillMult
+			elseif EWALLET_TRANSFER_SERVICES[svc.id] then
+				w *= eventEwalletMult
+			end
 			table.insert(allowed, { svc = svc, weight = w })
 			totalWeight += w
 		end
@@ -624,7 +681,8 @@ local function generateOrder(
 
 	local qrisUnlocked = (tonumber((playerData.upgrades :: any).qris_unlock) or 0) >= 1
 	local supportsQris = qrisUnlocked and not isFraud
-	local qrisBias = if arch.prefersQris == true then 0.72 elseif typeof(arch.qrisBias) == "number" then arch.qrisBias else 0.42
+	local baseQrisBias = if arch.prefersQris == true then 0.72 elseif typeof(arch.qrisBias) == "number" then arch.qrisBias else 0.42
+	local qrisBias = math.clamp(baseQrisBias * math.clamp(EventService.getEwalletMult(), 0.65, 1.6), 0.05, 0.95)
 	local prefersQris = supportsQris and (rng:NextNumber() < qrisBias)
 
 	local baseComm = svc.commissionPerUnit * billCount
@@ -663,7 +721,7 @@ local function updateCounterPrompt(qState: PlotQueueState, counterIndex: number)
 	local cFolder = PlotService.getCounterFolder(qState.plotIndex, counterIndex)
 	local hasEmployee = cFolder ~= nil and cFolder:GetAttribute("HasEmployee") == true
 
-	if hasEmployee then
+	if hasEmployee and (counterIndex ~= 1 or isSyntheticOwner(qState.owner)) then
 		PlotService.setCounterPromptStatus(
 			qState.plotIndex,
 			counterIndex,
@@ -784,6 +842,16 @@ end
 
 local function findFirstFreeCounter(qState: PlotQueueState, playerData: Types.PlayerData): number?
 	local unlocked = getUnlockedCounterList(playerData)
+	if isSyntheticOwner(qState.owner) then
+		for _, cIdx in ipairs(unlocked) do
+			if qState.counterCustomerId[cIdx] == nil then
+				local cFolder = PlotService.getCounterFolder(qState.plotIndex, cIdx)
+				if cFolder and cFolder:GetAttribute("HasEmployee") == true then
+					return cIdx
+				end
+			end
+		end
+	end
 	for _, cIdx in ipairs(unlocked) do
 		if qState.counterCustomerId[cIdx] == nil then
 			return cIdx
@@ -861,7 +929,7 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 	qState.seq += 1
 	qState.spawnedCount += 1
 	local isFirst = qState.spawnedCount == 1
-	local arch = if isFirst then CustomersConfig.Archetypes.ibu_token else pickArchetype(playerData)
+	local arch = if isFirst then CustomersConfig.Archetypes.ibu_token else pickArchetype(playerData, qState.owner)
 
 	local names = if typeof(arch.displayNames) == "table" and #arch.displayNames > 0 then arch.displayNames else { "Warga Kampung" }
 	local greetings = if typeof(arch.greetings) == "table" and #arch.greetings > 0 then arch.greetings else { "Halo Bang, mau transaksi PPOB!" }
@@ -1163,6 +1231,25 @@ function CustomerService.getQueueCount(plotIndex: number): number
 	return #qState.queueOrder
 end
 
+function CustomerService.getActiveCustomerCount(plotIndex: number?): number
+	local total = 0
+	if typeof(plotIndex) == "number" then
+		local qState = plotQueues[plotIndex]
+		if qState then
+			for _ in pairs(qState.customers) do
+				total += 1
+			end
+		end
+		return total
+	end
+	for _, qState in pairs(plotQueues) do
+		for _ in pairs(qState.customers) do
+			total += 1
+		end
+	end
+	return total
+end
+
 function CustomerService.clearPlotCustomers(plotIndex: number, pauseSpawnSec: number?)
 	local qState = plotQueues[plotIndex]
 	if not qState then
@@ -1247,7 +1334,7 @@ function CustomerService.spawnTestCustomer(
 		local cfgArchs = (CustomersConfig :: any).Archetypes
 		arch = (cfgArchs and cfgArchs.vip_juragan) or FALLBACK_M2_ARCHETYPES.vip_juragan
 	else
-		arch = pickArchetype(playerData)
+		arch = pickArchetype(playerData, qState.owner)
 	end
 
 	-- 2. Pilih layanan PPOB
@@ -1501,7 +1588,7 @@ function CustomerService.spawnVIPCustomer(plotIndex: number): (boolean, string?)
 	return true, tostring(payload.id)
 end
 
-function CustomerService.registerPlot(plotIndex: number, owner: Player)
+function CustomerService.registerPlot(plotIndex: number, owner: any)
 	plotQueues[plotIndex] = {
 		plotIndex = plotIndex,
 		owner = owner,
@@ -1551,11 +1638,12 @@ local function stepPlot(qState: PlotQueueState, now: number, dt: number)
 		local signTier = signCfg and signCfg.tiers and (signCfg.tiers[signLv] or signCfg.tiers[0])
 		local signMult = (signTier and signTier.spawnMult) or 1.0
 		local worldMult = WorldCycleService.getSpawnRateMultiplier()
+		local eventTrafficMult = EventService.getBillTrafficMult()
 		local counterBonus = 1 + (#getUnlockedCounterList(playerData) - 1) * 0.25
-		local totalSpawnMult = signMult * worldMult * counterBonus
+		local totalSpawnMult = signMult * worldMult * counterBonus * eventTrafficMult
 		local baseInt = CustomersConfig.BaseSpawnIntervalSec or 5.2
-		local minInt = math.max(1.8, (CustomersConfig.MinSpawnIntervalSec or 3.5) / math.max(1, counterBonus))
-		local interval = math.max(minInt, baseInt / totalSpawnMult)
+		local minInt = math.max(1.35, (CustomersConfig.MinSpawnIntervalSec or 3.5) / math.max(1, counterBonus * math.max(1, eventTrafficMult)))
+		local interval = math.max(minInt, baseInt / math.max(0.2, totalSpawnMult))
 		qState.nextSpawnAt = now + interval
 	end
 

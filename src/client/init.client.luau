@@ -1,6 +1,6 @@
 --!strict
 -- init.client.luau
--- Bootstrap sisi Client untuk Tycoon Loket PPOB (Milestone 3 + v1.1 Retention: QuestModal, RebirthModal, HUD M3).
+-- Bootstrap sisi Client untuk Tycoon Loket PPOB (Milestone 4: Seasonal Event HUD, Sultan Draft Shop, Multi-Device UI & 6-Plot Throttling).
 
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
@@ -168,8 +168,51 @@ end
 -- 5. Minta snapshot state awal + antrean aktif dari server
 ClientState.requestInitialSync()
 
--- 6. Studio-Only Client UI Bridge (untuk verifikasi otomatis Playtest & staging screenshot M2/M3; tidak pernah aktif di live!)
+-- 6. Studio-Only Client UI Bridge (untuk verifikasi otomatis Playtest & staging screenshot M2/M3/M4; tidak pernah aktif di live!)
 if RunService:IsStudio() then
+	local function buildPreviewCustomerForQA(cIdx: number): ClientState.ClientCustomer
+		local live = ClientState.getMyCounterCustomer(cIdx)
+		if live then
+			return live
+		end
+		local fallback: any = {
+			id = "qa_preview_c" .. tostring(cIdx),
+			plotIndex = ClientState.getMyPlotIndex() or 1,
+			counterIndex = cIdx,
+			nodeType = "counter",
+			nodeIndex = cIdx,
+			archetypeId = "ibu_token",
+			displayName = "Bu Sari",
+			greeting = "Mas beli token listrik Rp20.000 buat di rumah ya!",
+			state = "WAITING_INPUT",
+			patience = 75,
+			patienceMax = 80,
+			drainRatePerSec = 0.8,
+			isFraud = false,
+			fraudSuspected = false,
+			supportsQris = ClientState.getUpgradeLevel("qris_unlock") >= 1,
+			prefersQris = false,
+			askedExactCash = false,
+			postponedOnce = false,
+			speedBoostUsed = false,
+			timingBonusApplied = false,
+			order = {
+				serviceId = "token_listrik",
+				idpel = "54123456789",
+				billCount = 1,
+				unitAmount = 20000,
+				totalBill = 20000,
+				baseCommission = 2500,
+				paymentMethod = "cash",
+				paidAmount = 50000,
+				expectedChange = 30000,
+				isVIP = false,
+				isFraud = false,
+			},
+		}
+		return fallback :: ClientState.ClientCustomer
+	end
+
 	local playerGui = localPlayer:WaitForChild("PlayerGui")
 	local oldBridge = playerGui:FindFirstChild("_StudioClientBridge")
 	if oldBridge then
@@ -181,6 +224,7 @@ if RunService:IsStudio() then
 		if action == "getUIState" then
 			return {
 				shopVisible = ShopModal.isVisible(),
+				shopTab = ShopModal.getActiveTab(),
 				exchangeVisible = ExchangeModal.isVisible(),
 				exchangePointId = ExchangeModal.getActivePointId(),
 				pcVisible = CounterPCModal.isVisible(),
@@ -191,6 +235,10 @@ if RunService:IsStudio() then
 				questTab = QuestModal.getActiveTab(),
 				rebirthVisible = RebirthModal.isVisible(),
 				anyModalOpen = HUDController.isAnyModalOpen(),
+				activeEvent = ClientState.getActiveEvent(),
+				boostRemainingSec = ClientState.getBoostRemainingSec(),
+				ownedPasses = ClientState.getOwnedPasses(),
+				perfStats = CustomerVisualController.getPerformanceStats(),
 			}, nil
 		elseif action == "openShop" then
 			CounterPCModal.close()
@@ -203,9 +251,11 @@ if RunService:IsStudio() then
 			RebirthModal.close()
 			local tab = if typeof(arg1) == "string" then (arg1 :: any) else nil
 			ShopModal.open(tab)
-			return ShopModal.isVisible(), nil
+			HUDController.setShopModalOpen(ShopModal.isVisible())
+			return ShopModal.isVisible(), ShopModal.getActiveTab()
 		elseif action == "closeShop" then
 			ShopModal.close()
+			HUDController.setShopModalOpen(false)
 			return true, nil
 		elseif action == "openQuest" then
 			closeNonM3Modals()
@@ -224,22 +274,50 @@ if RunService:IsStudio() then
 		elseif action == "closeRebirth" then
 			RebirthModal.close()
 			return true, nil
-		elseif action == "openExchange" then
-			if typeof(arg1) ~= "string" or arg1 == "" then
-				return false, "pointId wajib string"
+		elseif action == "openCounterPC" then
+			local cIdx = tonumber(arg1) or 1
+			local requireLive = (arg2 == true)
+			local cust = if requireLive then ClientState.getMyCounterCustomer(cIdx) else buildPreviewCustomerForQA(cIdx)
+			if not cust then
+				return false, "tidak ada pelanggan di Counter_" .. tostring(cIdx)
 			end
+			ShopModal.close()
+			HUDController.setShopModalOpen(false)
+			ExchangeModal.close()
+			HUDController.setExchangeModalOpen(false)
+			LoketNameModal.close()
+			HUDController.setNameModalOpen(false)
+			QuestModal.close()
+			RebirthModal.close()
+			PaymentModal.close()
+			ReceiptModal.close()
+			CounterPCModal.open(cIdx, cust)
+			HUDController.setTransactionModalOpen(CounterPCModal.isVisible())
+			return CounterPCModal.isVisible(), cust.id
+		elseif action == "closeCounterPC" then
+			CounterPCModal.close()
+			if not PaymentModal.isVisible() and not ReceiptModal.isVisible() then
+				HUDController.setTransactionModalOpen(false)
+			end
+			return true, nil
+		elseif action == "openExchange" then
+			local pointId = if typeof(arg1) == "string" and arg1 ~= "" then arg1 else "tukang_parkir"
 			CounterPCModal.close()
 			PaymentModal.close()
 			ReceiptModal.close()
 			HUDController.setTransactionModalOpen(false)
 			ShopModal.close()
+			HUDController.setShopModalOpen(false)
 			LoketNameModal.close()
+			HUDController.setNameModalOpen(false)
 			QuestModal.close()
 			RebirthModal.close()
-			ExchangeModal.open(arg1)
+			ExchangeModal.open(pointId)
+			HUDController.setExchangeModalOpen(ExchangeModal.isVisible())
 			return ExchangeModal.isVisible(), ExchangeModal.getActivePointId()
 		elseif action == "closeExchange" then
 			ExchangeModal.close()
+			HUDController.setExchangeModalOpen(false)
 			return true, nil
 		elseif action == "submitLoketName" then
 			if typeof(arg1) == "string" and arg1 ~= "" then
@@ -249,17 +327,23 @@ if RunService:IsStudio() then
 			return false, "nama kosong"
 		elseif action == "closeNameModal" then
 			LoketNameModal.close()
+			HUDController.setNameModalOpen(false)
 			return true, nil
-		elseif action == "openPaymentForCounter" then
+		elseif action == "openPayment" or action == "openPaymentForCounter" then
 			local cIdx = tonumber(arg1) or 1
 			local forceQris = arg2 == true
-			local cust = ClientState.getMyCounterCustomer(cIdx)
+			local cust = if action == "openPayment"
+				then buildPreviewCustomerForQA(cIdx)
+				else ClientState.getMyCounterCustomer(cIdx)
 			if not cust then
 				return false, "tidak ada pelanggan di Counter_" .. tostring(cIdx)
 			end
 			ShopModal.close()
+			HUDController.setShopModalOpen(false)
 			ExchangeModal.close()
+			HUDController.setExchangeModalOpen(false)
 			LoketNameModal.close()
+			HUDController.setNameModalOpen(false)
 			QuestModal.close()
 			RebirthModal.close()
 			CounterPCModal.close()
@@ -268,14 +352,19 @@ if RunService:IsStudio() then
 			if forceQris then
 				PaymentModal.setQrisView(true)
 			end
-			HUDController.setTransactionModalOpen(true)
+			HUDController.setTransactionModalOpen(PaymentModal.isVisible())
 			return PaymentModal.isVisible(), cust.id
 		elseif action == "closeAllModals" then
 			ShopModal.close()
+			HUDController.setShopModalOpen(false)
 			ExchangeModal.close()
+			HUDController.setExchangeModalOpen(false)
 			LoketNameModal.close()
+			HUDController.setNameModalOpen(false)
 			QuestModal.close()
+			HUDController.setQuestModalOpen(false)
 			RebirthModal.close()
+			HUDController.setRebirthModalOpen(false)
 			CounterPCModal.close()
 			PaymentModal.close()
 			ReceiptModal.close()

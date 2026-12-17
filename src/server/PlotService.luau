@@ -6,11 +6,14 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Types = require(ReplicatedStorage.Shared.Types)
 local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
+
+local AnalyticsService = require(script.Parent.AnalyticsService)
 
 local PlotService = {}
 
@@ -51,6 +54,7 @@ local INVISIBLE_ANCHOR_NAMES: { [string]: boolean } = {
 	ACSlot_1 = true,
 	ACSlot_2 = true,
 	Pivot = true,
+	AssetPivot = true,
 }
 
 local STOREFRONT_SIGN_CONTAINERS: { [string]: boolean } = {
@@ -66,16 +70,21 @@ local STOREFRONT_SIGN_CONTAINERS: { [string]: boolean } = {
 	PlangLoket = true,
 }
 
-local plotOwners: { [number]: Player } = {}
-local playerToPlot: { [Player]: number } = {}
+local plotOwners: { [number]: any } = {}
+local playerToPlot: { [any]: number } = {}
+local syntheticOwnersByPlot: { [number]: any } = {}
 local plotCustomNames: { [number]: string } = {}
 local plotRestMode: { [number]: boolean } = {}
 local plotLightsDimmed: { [number]: boolean } = {}
-local lastRestToggleAt: { [Player]: number } = {}
+local lastRestToggleAt: { [any]: number } = {}
 local playerConnections: { [Player]: { RBXScriptConnection } } = {}
 local loggedMissingAssets: { [string]: boolean } = {}
 local promptTriggeredCallback: ((Player, number) -> ())? = nil
 local restModeListeners: { (Player, number, boolean) -> () } = {}
+
+local function isRealPlayer(p: any): boolean
+	return typeof(p) == "Instance" and p:IsA("Player")
+end
 
 local function getPlotsFolder(): Folder?
 	local folder = Workspace:FindFirstChild("Plots")
@@ -97,11 +106,11 @@ function PlotService.getPlotModel(plotIndex: number): Model?
 	return nil
 end
 
-function PlotService.getPlayerPlotIndex(player: Player): number?
+function PlotService.getPlayerPlotIndex(player: any): number?
 	return playerToPlot[player]
 end
 
-function PlotService.getPlotOwner(plotIndex: number): Player?
+function PlotService.getPlotOwner(plotIndex: number): any?
 	return plotOwners[plotIndex]
 end
 
@@ -632,7 +641,7 @@ function PlotService.refreshPlotSignage(plotIndex: number)
 	if not owner and typeof(ownerIdAttr) == "number" and ownerIdAttr > 0 then
 		owner = Players:GetPlayerByUserId(ownerIdAttr)
 	end
-	local isClaimed = (owner ~= nil) and (typeof(ownerIdAttr) ~= "number" or ownerIdAttr > 0)
+	local isClaimed = (owner ~= nil) and (typeof(ownerIdAttr) ~= "number" or ownerIdAttr ~= 0)
 
 	local activeSignTitle: string
 	local papanKasirTitle: string
@@ -643,12 +652,14 @@ function PlotService.refreshPlotSignage(plotIndex: number)
 		papanKasirTitle = activeSignTitle
 		subtitle = "Siap Diklaim Pemain Baru"
 	elseif customName == "" then
-		local ownerDisplay = (owner :: Player).DisplayName
+		local ownerAny: any = owner
+		local ownerDisplay = tostring(ownerAny.DisplayName or ownerAny.Name or "Juragan")
 		activeSignTitle = "LOKET BARU • " .. gangUpper
 		papanKasirTitle = activeSignTitle
 		subtitle = "Pemilik: " .. ownerDisplay .. " (Pilih Nama Loket!)"
 	else
-		local ownerDisplay = (owner :: Player).DisplayName
+		local ownerAny: any = owner
+		local ownerDisplay = tostring(ownerAny.DisplayName or ownerAny.Name or "Juragan")
 		local customUpper = string.upper(customName)
 		activeSignTitle = customUpper .. " • " .. gangUpper
 		papanKasirTitle = customUpper
@@ -1436,7 +1447,21 @@ local function syncACMount(plot: Model, visualMounts: Instance, acLevel: number)
 	end
 end
 
+local function setStaticWaitingChairsVisible(plot: Model, visible: boolean)
+	local csp = plot:FindFirstChild("CreatorStoreProps")
+	if not csp then
+		return
+	end
+	for i = 1, 4 do
+		local chair = csp:FindFirstChild("KursiTunggu" .. tostring(i))
+		if chair then
+			setExpansionNodeVisible(chair, visible, false)
+		end
+	end
+end
+
 local function syncSeatingMount(plot: Model, visualMounts: Instance, seatingLevel: number)
+	setStaticWaitingChairsVisible(plot, seatingLevel <= 0)
 	local seatingMount = visualMounts:FindFirstChild("Seating")
 	if not seatingMount then
 		return
@@ -1584,11 +1609,16 @@ end
 
 local function mountVacantPlotVisuals(plotIndex: number, plot: Model)
 	applyExpansionZones(plot, 0)
+	syncCounterEquipment(plot, plotIndex, 1, false, nil)
 	syncCounterEquipment(plot, plotIndex, 2, false, nil)
 	syncCounterEquipment(plot, plotIndex, 3, false, nil)
+	syncRouterMount(plot, {})
 	PlotService.setCashTrayVisual(plotIndex, 1, 0)
 	PlotService.setCashTrayVisual(plotIndex, 2, 0)
 	PlotService.setCashTrayVisual(plotIndex, 3, 0)
+	PlotService.setPrinterVisualState(plotIndex, 1, "ok")
+	PlotService.setPrinterVisualState(plotIndex, 2, "ok")
+	PlotService.setPrinterVisualState(plotIndex, 3, "ok")
 	PlotService.setRestMode(plotIndex, false)
 	PlotService.setPlotInteriorLightsDimmed(plotIndex, false)
 	PlotService.setRouterVisualStatus(plotIndex, false)
@@ -1632,6 +1662,7 @@ local function mountVacantPlotVisuals(plotIndex: number, plot: Model)
 		end
 	end
 
+	setStaticWaitingChairsVisible(plot, true)
 	PlotService.refreshPlotSignage(plotIndex)
 end
 
@@ -1656,6 +1687,19 @@ function PlotService.assignPlot(player: Player, initialUpgrades: Types.UpgradeLe
 	end
 
 	if not chosenIndex then
+		-- Jika seluruh kavling terisi oleh plot sintetis uji stres ketika pemain nyata baru masuk, bebaskan 1 plot sintetis!
+		for idx = MAX_PLOT_SLOTS, 1, -1 do
+			if syntheticOwnersByPlot[idx] ~= nil and PlotService.getPlotModel(idx) ~= nil then
+				PlotService.teardownSyntheticPlotForTest(idx)
+				if plotOwners[idx] == nil then
+					chosenIndex = idx
+					break
+				end
+			end
+		end
+	end
+
+	if not chosenIndex then
 		warn("[PlotService] Tidak ada plot kosong tersisa untuk pemain:", player.Name)
 		return nil
 	end
@@ -1666,7 +1710,24 @@ function PlotService.assignPlot(player: Player, initialUpgrades: Types.UpgradeLe
 
 	local plot = PlotService.getPlotModel(chosenIndex) :: Model
 	plot:SetAttribute("OwnerUserId", player.UserId)
+	plot:SetAttribute("IsSyntheticOwner", false)
 	plot:SetAttribute("CustomLoketName", plotCustomNames[chosenIndex])
+	local monetMod = script.Parent:FindFirstChild("MonetizationService")
+	local hasVipLoket = false
+	if monetMod and monetMod:IsA("ModuleScript") then
+		local okM, monetSvc = pcall(require, monetMod)
+		if okM and typeof(monetSvc) == "table" and typeof(monetSvc.hasPass) == "function" then
+			hasVipLoket = monetSvc.hasPass(player, "vip_loket") == true
+		end
+	end
+	plot:SetAttribute("IsVIPLoket", hasVipLoket)
+
+	AnalyticsService.logOnboardingStep(player, 1, "PlotClaimed", {
+		plotIndex = chosenIndex,
+	})
+	AnalyticsService.logCustom(player, "plot_claimed", chosenIndex, {
+		plotIndex = chosenIndex,
+	})
 
 	PlotService.setRestMode(chosenIndex, false)
 	local restPrompt = ensureRestModePrompt(plot, chosenIndex)
@@ -1726,8 +1787,13 @@ function PlotService.releasePlot(player: Player)
 	local plot = PlotService.getPlotModel(plotIndex)
 	if plot then
 		plot:SetAttribute("OwnerUserId", 0)
+		plot:SetAttribute("IsSyntheticOwner", false)
+		plot:SetAttribute("IsVIPLoket", false)
+		plot:SetAttribute("ActiveEmployeeCount", 0)
 		plot:SetAttribute("CustomLoketName", "")
-		PlotService.setCounterPromptStatus(plotIndex, 1, false, "Loket Kosong")
+		PlotService.setCounterPromptStatus(plotIndex, 1, false, "Loket Kosong", false)
+		PlotService.setCounterPromptStatus(plotIndex, 2, false, "Loket Kosong", false)
+		PlotService.setCounterPromptStatus(plotIndex, 3, false, "Loket Kosong", false)
 
 		local visualMounts = plot:FindFirstChild("VisualMounts")
 		if visualMounts then
@@ -1741,6 +1807,236 @@ function PlotService.releasePlot(player: Player)
 	end
 end
 
+local function resolveStressSiblingServices(): (any, any, any, any, any)
+	local parentFolder = script.Parent
+	local econMod = parentFolder:FindFirstChild("EconomyService")
+	local disruptMod = parentFolder:FindFirstChild("DisruptionService")
+	local custMod = parentFolder:FindFirstChild("CustomerService")
+	local empMod = parentFolder:FindFirstChild("EmployeeService")
+	local monetMod = parentFolder:FindFirstChild("MonetizationService")
+
+	local econ = if econMod and econMod:IsA("ModuleScript") then require(econMod) else nil
+	local disrupt = if disruptMod and disruptMod:IsA("ModuleScript") then require(disruptMod) else nil
+	local cust = if custMod and custMod:IsA("ModuleScript") then require(custMod) else nil
+	local emp = if empMod and empMod:IsA("ModuleScript") then require(empMod) else nil
+	local monet = if monetMod and monetMod:IsA("ModuleScript") then require(monetMod) else nil
+	return econ, disrupt, cust, emp, monet
+end
+
+-- Membersihkan satu plot sintetis secara menyeluruh kembali ke OwnerUserId == 0, default visual mounts, & 0 customer/employee.
+function PlotService.teardownSyntheticPlotForTest(plotIndex: number): boolean
+	if not RunService:IsStudio() then
+		return false
+	end
+	if typeof(plotIndex) ~= "number" or plotIndex ~= plotIndex then
+		return false
+	end
+	local idx = math.floor(plotIndex)
+	local syntheticOwner = syntheticOwnersByPlot[idx]
+	if not syntheticOwner then
+		return false
+	end
+	if isRealPlayer(plotOwners[idx]) then
+		return false
+	end
+
+	syntheticOwner.Parent = nil
+	local econ, disrupt, cust, emp, monet = resolveStressSiblingServices()
+
+	if emp and typeof(emp.unregisterPlot) == "function" then
+		emp.unregisterPlot(idx)
+	end
+	if cust then
+		if typeof(cust.clearPlotCustomers) == "function" then
+			cust.clearPlotCustomers(idx)
+		end
+		if typeof(cust.unregisterPlot) == "function" then
+			cust.unregisterPlot(idx)
+		end
+	end
+	if disrupt then
+		if typeof(disrupt.clearAllDisruptions) == "function" then
+			disrupt.clearAllDisruptions(idx)
+		end
+		if typeof(disrupt.unregisterPlot) == "function" then
+			disrupt.unregisterPlot(idx)
+		end
+	end
+	if monet and typeof(monet.cleanupPlayer) == "function" then
+		monet.cleanupPlayer(syntheticOwner)
+	end
+	if econ and typeof(econ.cleanupSyntheticPlayer) == "function" then
+		econ.cleanupSyntheticPlayer(syntheticOwner)
+	end
+
+	syntheticOwnersByPlot[idx] = nil
+	playerToPlot[syntheticOwner] = nil
+	if plotOwners[idx] == syntheticOwner then
+		plotOwners[idx] = nil
+	end
+	plotCustomNames[idx] = ""
+	plotRestMode[idx] = false
+	plotLightsDimmed[idx] = false
+
+	local plot = PlotService.getPlotModel(idx)
+	if plot then
+		plot:SetAttribute("OwnerUserId", 0)
+		plot:SetAttribute("IsSyntheticOwner", false)
+		plot:SetAttribute("IsVIPLoket", false)
+		plot:SetAttribute("ActiveEmployeeCount", 0)
+		plot:SetAttribute("CustomLoketName", "")
+		plot:SetAttribute("RestMode", false)
+		PlotService.setCounterPromptStatus(idx, 1, false, "Loket Kosong", false)
+		PlotService.setCounterPromptStatus(idx, 2, false, "Loket Kosong", false)
+		PlotService.setCounterPromptStatus(idx, 3, false, "Loket Kosong", false)
+
+		local visualMounts = plot:FindFirstChild("VisualMounts")
+		if visualMounts then
+			for _, mountFolder in ipairs(visualMounts:GetChildren()) do
+				if plot:GetAttribute("HasBuiltArchitecture") ~= true or mountFolder.Name ~= "Building" then
+					mountFolder:ClearAllChildren()
+				end
+			end
+		end
+		mountVacantPlotVisuals(idx, plot)
+	end
+
+	return true
+end
+
+-- Mengaktifkan plot kosong (mis. Plot_2..Plot_6) dengan pemilik sintetis (userId = -100 - plotIndex),
+-- PlayerData penuh di EconomyService, kasir R15 aktif, antrean R15 CustomerService, EmployeeService, & DisruptionService.
+function PlotService.activateSyntheticPlotForTest(
+	plotIndex: number,
+	opts: { [string]: any }?
+): (boolean, { [string]: any }?)
+	if not RunService:IsStudio() then
+		return false, nil
+	end
+	if typeof(plotIndex) ~= "number" or plotIndex ~= plotIndex then
+		return false, nil
+	end
+	local idx = math.floor(plotIndex)
+	if idx < 1 or idx > MAX_PLOT_SLOTS then
+		return false, nil
+	end
+	local plot = PlotService.getPlotModel(idx)
+	if not plot then
+		return false, nil
+	end
+
+	local existingOwner = plotOwners[idx]
+	if existingOwner ~= nil then
+		if isRealPlayer(existingOwner) then
+			return false, nil
+		end
+		PlotService.teardownSyntheticPlotForTest(idx)
+	end
+
+	local econ, disrupt, cust, emp, monet = resolveStressSiblingServices()
+	if not econ or not disrupt or not cust or not emp then
+		return false, nil
+	end
+
+	local customOpts: { [string]: any } = if typeof(opts) == "table" then opts else {}
+	local gangName = PlotService.getPlotGangName(idx)
+	local syntheticUserId = -100 - idx
+	local fallbackDisplay = "Juragan " .. gangName
+	local displayName = if typeof(customOpts.displayName) == "string" and customOpts.displayName ~= ""
+		then customOpts.displayName
+		else fallbackDisplay
+
+	local syntheticOwner = {
+		UserId = syntheticUserId,
+		Name = string.format("SyntheticOwner_Plot%d", idx),
+		DisplayName = displayName,
+		Parent = Players,
+		Character = nil,
+		IsSynthetic = true,
+		PlotIndex = idx,
+	}
+
+	local data = econ.initSyntheticPlayer(syntheticOwner, customOpts)
+	plotOwners[idx] = syntheticOwner
+	playerToPlot[syntheticOwner] = idx
+	syntheticOwnersByPlot[idx] = syntheticOwner
+	plotCustomNames[idx] = data.loketName
+
+	plot:SetAttribute("OwnerUserId", syntheticUserId)
+	plot:SetAttribute("IsSyntheticOwner", true)
+	plot:SetAttribute("IsVIPLoket", customOpts.vipLoket == true)
+	plot:SetAttribute("CustomLoketName", data.loketName)
+
+	PlotService.setRestMode(idx, false)
+	local restPrompt = ensureRestModePrompt(plot, idx)
+	if restPrompt then
+		restPrompt.Enabled = false
+	end
+
+	PlotService.applyUpgrades(idx, data.upgrades)
+	PlotService.setPlotCustomLoketName(idx, data.loketName)
+
+	if monet and typeof(monet.setDraftPassForTest) == "function" then
+		if customOpts.vipLoket == true then
+			monet.setDraftPassForTest(syntheticOwner, "vip_loket", true)
+		end
+		if customOpts.autoCollect == true then
+			monet.setDraftPassForTest(syntheticOwner, "auto_collect", true)
+		end
+		if customOpts.extraEmployee == true then
+			monet.setDraftPassForTest(syntheticOwner, "extra_employee", true)
+		end
+	end
+
+	disrupt.registerPlot(idx, syntheticOwner)
+	cust.registerPlot(idx, syntheticOwner)
+	emp.registerPlot(idx, syntheticOwner)
+
+	local initialCustomers = if typeof(customOpts.initialCustomers) == "number"
+		then math.clamp(math.floor(customOpts.initialCustomers), 0, 6)
+		else 3
+	local spawnedIds: { string } = {}
+	for cNum = 1, initialCustomers do
+		local spawnedPayload = cust.spawnTestCustomer(idx, {
+			immediate = (cNum == 1),
+			replaceCounter = false,
+		})
+		if typeof(spawnedPayload) == "table" and typeof(spawnedPayload.id) == "string" then
+			table.insert(spawnedIds, spawnedPayload.id)
+		end
+	end
+
+	local attrEmpCount = tonumber(plot:GetAttribute("ActiveEmployeeCount")) or 0
+	local activeEmpCount = if typeof(emp.getActiveEmployeeCount) == "function"
+		then emp.getActiveEmployeeCount(idx)
+		else attrEmpCount
+
+	return true, {
+		plotIndex = idx,
+		userId = syntheticUserId,
+		loketName = data.loketName,
+		gangName = gangName,
+		activeEmployees = activeEmpCount,
+		spawnedCustomers = #spawnedIds,
+	}
+end
+
+-- Membersihkan seluruh plot sintetis non-pemain sekaligus dan mengembalikan jumlah plot yang dibersihkan.
+function PlotService.teardownAllSyntheticPlotsForTest(): number
+	if not RunService:IsStudio() then
+		return 0
+	end
+	local cleanedCount = 0
+	for idx = 1, MAX_PLOT_SLOTS do
+		if syntheticOwnersByPlot[idx] ~= nil then
+			if PlotService.teardownSyntheticPlotForTest(idx) then
+				cleanedCount += 1
+			end
+		end
+	end
+	return cleanedCount
+end
+
 function PlotService.init()
 	for idx = 1, MAX_PLOT_SLOTS do
 		plotCustomNames[idx] = ""
@@ -1749,6 +2045,9 @@ function PlotService.init()
 		local plot = PlotService.getPlotModel(idx)
 		if plot then
 			plot:SetAttribute("OwnerUserId", 0)
+			plot:SetAttribute("IsSyntheticOwner", false)
+			plot:SetAttribute("IsVIPLoket", false)
+			plot:SetAttribute("ActiveEmployeeCount", 0)
 			plot:SetAttribute("CustomLoketName", "")
 			plot:SetAttribute("RestMode", false)
 			ensureCounterPrompt(plot, idx, 1)

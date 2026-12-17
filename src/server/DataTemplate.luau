@@ -13,7 +13,7 @@ DataTemplate.SCHEMA_VERSION = 2
 
 local MAX_SAFE_INT = 9_000_000_000_000 -- batas wajar integer JSON/Luau
 local MAX_DRAWER_NOTES_PER_DENOM = 10_000
-local MAX_RECEIPT_HISTORY = 100
+local MAX_RECEIPT_HISTORY = 80
 
 local function isFiniteNumber(v: any): boolean
 	return typeof(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
@@ -110,6 +110,7 @@ function DataTemplate.createDefault(): { [string]: any }
 		dailyQuests = {},
 		storyQuestsClaimed = {},
 		redeemedCodes = {},
+		processedReceipts = {},
 		processedReceiptIds = {},
 		customerpedia = {},
 		goldenReceipts = {},
@@ -292,18 +293,28 @@ local function sanitizeCustomerpedia(
 	return clean
 end
 
-local function sanitizeReceiptHistory(rawList: any): { string }
+local function sanitizeReceiptHistory(rawPrimary: any, rawFallback: any?): { string }
+	local rawList = if typeof(rawPrimary) == "table" and #rawPrimary > 0
+		then rawPrimary
+		elseif typeof(rawFallback) == "table" then rawFallback
+		else rawPrimary
 	local out: { string } = {}
 	if typeof(rawList) ~= "table" then
 		return out
 	end
-	local total = #rawList
+	local seen: { [string]: boolean } = {}
+	local cleanedAll: { string } = {}
+	for i = 1, #rawList do
+		local id = cleanSafeString(rawList[i], "", 96)
+		if id ~= "" and not seen[id] then
+			seen[id] = true
+			table.insert(cleanedAll, id)
+		end
+	end
+	local total = #cleanedAll
 	local startIdx = math.max(1, total - MAX_RECEIPT_HISTORY + 1)
 	for i = startIdx, total do
-		local id = cleanSafeString(rawList[i], "", 96)
-		if id ~= "" then
-			table.insert(out, id)
-		end
+		table.insert(out, cleanedAll[i])
 	end
 	return out
 end
@@ -372,7 +383,8 @@ function DataTemplate.reconcile(saved: any): { [string]: any }
 		dailyQuests = sanitizeDailyQuests(saved.dailyQuests),
 		storyQuestsClaimed = sanitizeBoolFlagMap(saved.storyQuestsClaimed, 64),
 		redeemedCodes = sanitizeBoolFlagMap(saved.redeemedCodes, 128),
-		processedReceiptIds = sanitizeReceiptHistory(saved.processedReceiptIds),
+		processedReceipts = sanitizeReceiptHistory(saved.processedReceipts, saved.processedReceiptIds),
+		processedReceiptIds = sanitizeReceiptHistory(saved.processedReceipts, saved.processedReceiptIds),
 		customerpedia = customerpedia,
 		goldenReceipts = goldenReceipts,
 		goldenReceiptCount = goldenCount,

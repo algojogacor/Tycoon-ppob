@@ -15,11 +15,14 @@ local EconomyService = require(script.Parent.EconomyService)
 local CustomerService = require(script.Parent.CustomerService)
 local DisruptionService = require(script.Parent.DisruptionService)
 local WorldCycleService = require(script.Parent.WorldCycleService)
+local EventService = require(script.Parent.EventService)
+local MonetizationService = require(script.Parent.MonetizationService)
+local AnalyticsService = require(script.Parent.AnalyticsService)
 
 local EmployeeService = {}
 
 export type EmployeeSlotRuntime = {
-	counterIndex: number, -- Hanya 2 atau 3!
+	counterIndex: number, -- 2, 3, atau 1 (saat extra_employee aktif)
 	active: boolean,
 	name: string,
 	rigName: string,
@@ -33,7 +36,7 @@ export type EmployeeSlotRuntime = {
 
 type PlotEmployeeState = {
 	plotIndex: number,
-	owner: Player,
+	owner: any,
 	slots: { [number]: EmployeeSlotRuntime },
 }
 
@@ -45,8 +48,9 @@ local DEFAULT_MAX_TRAY_CASH = 180000
 local TICK_SEC = 0.5
 local COLLECT_RATE_LIMIT_SEC = 0.25
 
-local EMPLOYEE_COUNTER_SLOTS: { number } = { 2, 3 }
+local EMPLOYEE_COUNTER_SLOTS: { number } = { 2, 3, 1 }
 local DEFAULT_NAMES: { [number]: string } = {
+	[1] = "Pak Budi (Kasir Ekstra)",
 	[2] = "Mbak Sinta (Kasir 2)",
 	[3] = "Mas Reza (Kasir 3)",
 }
@@ -57,8 +61,16 @@ local cachedExternalConfig: any? = nil
 local externalConfigChecked = false
 
 local plotStates: { [number]: PlotEmployeeState } = {}
-local lastCollectAt: { [Player]: number } = {}
-local changedListeners: { (Player, number) -> () } = {}
+local lastCollectAt: { [any]: number } = {}
+local changedListeners: { (any, number) -> () } = {}
+
+local function isRealPlayer(p: any): boolean
+	return typeof(p) == "Instance" and p:IsA("Player")
+end
+
+local function isSyntheticOwner(p: any): boolean
+	return typeof(p) == "table" and p.IsSynthetic == true
+end
 
 local function getExternalConfig(): any?
 	if externalConfigChecked then
@@ -165,8 +177,11 @@ local function readEmployeeParams(playerData: any, counterIndex: number): {
 	}
 end
 
-local function fireFX(player: Player?, kind: string, plotIndex: number, counterIndex: number, payload: { [string]: any }?)
+local function fireFX(player: any?, kind: string, plotIndex: number, counterIndex: number, payload: { [string]: any }?)
 	if not remotesFolder then
+		return
+	end
+	if player ~= nil and not isRealPlayer(player) then
 		return
 	end
 	local fxRemote = remotesFolder:FindFirstChild(RemotesContract.ServerToClient.FXTrigger)
@@ -180,13 +195,16 @@ local function fireFX(player: Player?, kind: string, plotIndex: number, counterI
 		payload = payload or {},
 	}
 	if player then
-		fxRemote:FireClient(player, packet)
+		fxRemote:FireClient(player :: Player, packet)
 	else
 		fxRemote:FireAllClients(packet)
 	end
 end
 
-local function notifyChanged(player: Player, plotIndex: number)
+local function notifyChanged(player: any, plotIndex: number)
+	if not isRealPlayer(player) then
+		return
+	end
 	for _, cb in ipairs(changedListeners) do
 		task.spawn(cb, player, plotIndex)
 	end
@@ -272,7 +290,58 @@ function EmployeeService.getSyncMetadata(plotIndex: number): {
 	}
 end
 
-function EmployeeService.syncPlotEmployees(plotIndex: number, owner: Player)
+function EmployeeService.getActiveEmployeeCount(plotIndex: number?): number
+	local total = 0
+	if typeof(plotIndex) == "number" then
+		local pState = plotStates[plotIndex]
+		if pState then
+			for _, cIdx in ipairs(EMPLOYEE_COUNTER_SLOTS) do
+				local slot = pState.slots[cIdx]
+				if slot and slot.active then
+					total += 1
+				end
+			end
+		end
+		return total
+	end
+	for _, pState in pairs(plotStates) do
+		for _, cIdx in ipairs(EMPLOYEE_COUNTER_SLOTS) do
+			local slot = pState.slots[cIdx]
+			if slot and slot.active then
+				total += 1
+			end
+		end
+	end
+	return total
+end
+
+function EmployeeService.flushAllTraysDirectToCash(owner: any, plotIndex: number): number
+	local data = EconomyService.getPlayerData(owner)
+	if not data then
+		return 0
+	end
+	local trays = ensurePendingTrayMap(data)
+	local swept = 0
+	for cIdx = 1, 3 do
+		local key = tostring(cIdx)
+		local amt = math.max(0, math.floor(tonumber(trays[key]) or 0))
+		if amt > 0 then
+			trays[key] = 0
+			swept += amt
+			PlotService.setCashTrayVisual(plotIndex, cIdx, 0)
+		end
+	end
+	if swept > 0 then
+		data.cash += swept
+		data.lifetimeCommission += swept
+		EconomyService.setPlayerMeta(owner, { employeeTrayCash = 0 })
+		EconomyService.refreshLeaderstats(owner)
+		notifyChanged(owner, plotIndex)
+	end
+	return swept
+end
+
+function EmployeeService.syncPlotEmployees(plotIndex: number, owner: any)
 	local pState = plotStates[plotIndex]
 	if not pState then
 		EmployeeService.registerPlot(plotIndex, owner)
@@ -287,13 +356,27 @@ function EmployeeService.syncPlotEmployees(plotIndex: number, owner: Player)
 		return
 	end
 
-	local hired = getHiredCount(data.upgrades)
+	local hasExtraPass = MonetizationService.hasPass(owner, "extra_employee")
+	local hasAutoCollect = MonetizationService.hasPass(owner, "auto_collect")
+	if hasAutoCollect then
+		EmployeeService.flushAllTraysDirectToCash(owner, plotIndex)
+	end
+
+	local desiredActive = EconomyService.getEffectiveEmployeeCount(owner)
 	local trays = ensurePendingTrayMap(data)
 	local activeCount = 0
+	local assignedSoFar = 0
 
 	for _, cIdx in ipairs(EMPLOYEE_COUNTER_SLOTS) do
-		local requiredHire = cIdx - 1 -- Counter_2 butuh hire_kasir >= 1; Counter_3 butuh hire_kasir >= 2
-		local shouldBeActive = hired >= requiredHire and PlotService.isCounterUnlocked(data.upgrades, cIdx)
+		local canStaffCounter = PlotService.isCounterUnlocked(data.upgrades, cIdx)
+		if cIdx == 1 and not hasExtraPass then
+			canStaffCounter = false
+		end
+		local shouldBeActive = false
+		if canStaffCounter and assignedSoFar < desiredActive then
+			shouldBeActive = true
+			assignedSoFar += 1
+		end
 		local params = readEmployeeParams(data, cIdx)
 		local slot = pState.slots[cIdx]
 		if not slot then
@@ -312,7 +395,7 @@ function EmployeeService.syncPlotEmployees(plotIndex: number, owner: Player)
 			pState.slots[cIdx] = slot
 		end
 
-		slot.name = params.displayName
+		slot.name = if cIdx == 1 then DEFAULT_NAMES[1] else params.displayName
 		slot.rigName = params.rigName
 
 		if shouldBeActive and not slot.active then
@@ -345,7 +428,7 @@ function EmployeeService.syncPlotEmployees(plotIndex: number, owner: Player)
 	end
 end
 
-local function deductWageSafe(owner: Player, amount: number): boolean
+local function deductWageSafe(owner: any, amount: number): boolean
 	if amount <= 0 then
 		return true
 	end
@@ -367,17 +450,23 @@ local function deductWageSafe(owner: Player, amount: number): boolean
 	return true
 end
 
-local function computeEmployeePayout(data: any, order: any, efficiency: number): (number, number)
+local function computeEmployeePayout(owner: any, data: any, order: any, efficiency: number): (number, number)
 	local plotExpand = tonumber(data.upgrades and data.upgrades.plot_expand) or 0
 	local expandCfg = (UpgradesConfig :: any).plot_expand
 	local expandTier = expandCfg and expandCfg.tiers and (expandCfg.tiers[plotExpand] or expandCfg.tiers[0])
 	local branchMult = (expandTier and expandTier.commissionMult) or 1.0
-	local rebirthMult = 1 + ((tonumber(data.rebirthCount) or 0) * 0.75)
+	local rebirthMult = EconomyService.getRebirthMultiplier(tonumber(data.rebirthCount) or 0)
 	local surgeMult = WorldCycleService.getServiceCommissionMultiplier(order.serviceId)
+	local boostMult, _ = EconomyService.getActiveBoostMultiplier(owner)
+	local passKomisiMult = EconomyService.getPassCommissionMultiplier(owner)
+	local eventCommMult = EventService.getCommissionMult()
+	local eventTipMult = EventService.getTipMult()
 
 	local baseComm = tonumber(order.baseCommission) or 2500
-	local commission = math.floor(baseComm * branchMult * rebirthMult * surgeMult * efficiency)
-	local tip = math.floor(baseComm * 0.14 * rebirthMult)
+	local commission = math.floor(
+		baseComm * branchMult * rebirthMult * surgeMult * boostMult * passKomisiMult * eventCommMult * efficiency
+	)
+	local tip = math.floor(baseComm * 0.14 * rebirthMult * eventTipMult)
 	return math.max(1000, commission), math.max(0, tip)
 end
 
@@ -416,7 +505,26 @@ local function stepSlot(pState: PlotEmployeeState, slot: EmployeeSlotRuntime, no
 		return
 	end
 
-	-- 3. Jeda jika nampan kas sudah penuh
+	-- 3. Auto-Collect GamePass (atau pembersihan otomatis nampan penuh pada plot stres sintetis)
+	local autoCollectOwned = MonetizationService.hasPass(owner, "auto_collect")
+	if autoCollectOwned and currentTray > 0 then
+		trays[trayKey] = 0
+		data.cash += currentTray
+		data.lifetimeCommission += currentTray
+		currentTray = 0
+		PlotService.setCashTrayVisual(plotIndex, cIdx, 0)
+		EconomyService.setPlayerMeta(owner, { employeeTrayCash = EmployeeService.getTotalTrayCash(plotIndex) })
+		EconomyService.refreshLeaderstats(owner)
+		notifyChanged(owner, plotIndex)
+	elseif isSyntheticOwner(owner) and currentTray >= params.maxTrayCash then
+		trays[trayKey] = 0
+		data.cash += currentTray
+		data.lifetimeCommission += currentTray
+		currentTray = 0
+		PlotService.setCashTrayVisual(plotIndex, cIdx, 0)
+	end
+
+	-- 4. Jeda jika nampan kas sudah penuh
 	if currentTray >= params.maxTrayCash then
 		if slot.state ~= "PAUSED_TRAY_FULL" then
 			slot.state = "PAUSED_TRAY_FULL"
@@ -469,6 +577,23 @@ local function stepSlot(pState: PlotEmployeeState, slot: EmployeeSlotRuntime, no
 		return
 	end
 
+	-- Jika pemain manusia mengambil alih Counter_1 secara manual saat kasir ekstra sedang melayani, lepas ke pemain
+	if cIdx == 1 and not isSyntheticOwner(owner) and slot.servingCustomerId == customer.id then
+		if slot.phase == "PC" and customer.state ~= "PROCESSING_PC" then
+			slot.servingCustomerId = nil
+			slot.phase = "NONE"
+			slot.state = "IDLE"
+			updateCounterEmployeeAttributes(plotIndex, slot)
+			return
+		elseif slot.phase == "PRINT" and customer.state ~= "PRINTING_RECEIPT" then
+			slot.servingCustomerId = nil
+			slot.phase = "NONE"
+			slot.state = "IDLE"
+			updateCounterEmployeeAttributes(plotIndex, slot)
+			return
+		end
+	end
+
 	if now < slot.phaseEndAt then
 		return
 	end
@@ -500,21 +625,55 @@ local function stepSlot(pState: PlotEmployeeState, slot: EmployeeSlotRuntime, no
 			isEmployee = true,
 		})
 	elseif slot.phase == "PRINT" then
-		local commission, tip = computeEmployeePayout(data, customer.order, params.efficiency)
+		local commission, tip = computeEmployeePayout(owner, data, customer.order, params.efficiency)
 		local totalEarned = commission + tip
 		local econAny = EconomyService :: any
-		local newTray: number
-		if typeof(econAny.addEmployeeTrayCash) == "function" then
-			econAny.addEmployeeTrayCash(owner, cIdx, totalEarned)
-			newTray = math.max(0, math.floor(tonumber(trays[trayKey]) or 0))
-		else
-			newTray = math.min(params.maxTrayCash, currentTray + totalEarned)
-			trays[trayKey] = newTray
-		end
-		data.reputation += 1
+		local newTray = 0
 
+		if autoCollectOwned then
+			-- Perk auto_collect: setor langsung ke data.cash tanpa tertahan di nampan!
+			if currentTray > 0 then
+				trays[trayKey] = 0
+				totalEarned += currentTray
+			end
+			data.cash += totalEarned
+			data.lifetimeCommission += totalEarned
+			EconomyService.setPlayerMeta(owner, { employeeTrayCash = EmployeeService.getTotalTrayCash(plotIndex) })
+			EconomyService.refreshLeaderstats(owner)
+			PlotService.setCashTrayVisual(plotIndex, cIdx, 0)
+			fireFX(owner, "tray_collected", plotIndex, cIdx, {
+				amount = totalEarned,
+				autoCollected = true,
+			})
+			AnalyticsService.logEconomy(
+				owner,
+				"Source",
+				"Rupiah",
+				math.max(1, totalEarned),
+				data.cash,
+				"TransactionPayout",
+				customer.order.serviceId,
+				{ method = "employee_auto_collect", isVIP = customer.order.isVIP == true }
+			)
+		else
+			if typeof(econAny.addEmployeeTrayCash) == "function" then
+				econAny.addEmployeeTrayCash(owner, cIdx, totalEarned)
+				newTray = math.max(0, math.floor(tonumber(trays[trayKey]) or 0))
+			else
+				newTray = math.min(params.maxTrayCash, currentTray + totalEarned)
+				trays[trayKey] = newTray
+			end
+			PlotService.setCashTrayVisual(plotIndex, cIdx, newTray)
+		end
+
+		data.reputation += 1
 		PlotService.setPrinterVisualState(plotIndex, cIdx, "ok")
-		PlotService.setCashTrayVisual(plotIndex, cIdx, newTray)
+
+		AnalyticsService.logCustom(owner, "transaction_completed", totalEarned, {
+			serviceId = customer.order.serviceId,
+			isEmployee = true,
+			autoCollected = autoCollectOwned,
+		})
 
 		fireFX(nil, "dotmatrix_done", plotIndex, cIdx, {
 			customerId = customer.id,
@@ -672,7 +831,7 @@ local function bindCollectPrompts(plotIndex: number)
 	end
 end
 
-function EmployeeService.registerPlot(plotIndex: number, owner: Player)
+function EmployeeService.registerPlot(plotIndex: number, owner: any)
 	if plotStates[plotIndex] and plotStates[plotIndex].owner == owner then
 		EmployeeService.syncPlotEmployees(plotIndex, owner)
 		return

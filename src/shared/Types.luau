@@ -186,6 +186,17 @@ export type OfflineEarningsInfo = {
 	timestamp: number,
 }
 
+export type ActiveSeasonalEvent = {
+	id: string,
+	displayName: string,
+	description: string,
+	remainingSec: number,
+	billTrafficMult: number,
+	ewalletMult: number,
+	disruptionRateMult: number,
+	tipMult: number,
+}
+
 export type PlayerSettings = {
 	musicMuted: boolean,
 	sfxMuted: boolean,
@@ -210,6 +221,7 @@ export type PlayerData = {
 	dailyQuests: { QuestState },
 	storyQuestsClaimed: { [string]: boolean }?,
 	redeemedCodes: { [string]: boolean },
+	processedReceipts: { string },
 	processedReceiptIds: { string },
 	lastLogoutAt: number,
 	settings: PlayerSettings,
@@ -265,6 +277,10 @@ export type SyncedState = {
 	totalCustomersServed: number?,
 	boostExpiresAt: number?,
 	activeBoostRemainingSec: number?,
+	-- Milestone 4 Monetization & Seasonal Event synced fields
+	ownedPasses: { [string]: boolean }?,
+	boostRemainingSec: number?,
+	activeEvent: ActiveSeasonalEvent?,
 }
 
 return nil

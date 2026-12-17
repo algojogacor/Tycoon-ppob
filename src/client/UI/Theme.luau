@@ -121,40 +121,189 @@ function Theme.createButton(opts: {
 	return btn
 end
 
--- Skala dinamis berbasis ukuran ScreenGui (basis desain 1280x720, clamp aman HP s.d. PC)
--- Ukuran rootContainer dikompensasi (1/scale) agar posisi Scale (tengah/kanan) & backdrop selalu 100% pas layar.
+-- Skala dinamis berbasis ukuran ScreenGui & Camera.ViewportSize (basis 1280x720, clamp aman HP 568x320 s.d. 1080p)
+-- Ukuran rootContainer dikompensasi (1/scale) agar posisi Scale (tengah/kanan) & batas layar selalu 100% pas.
 function Theme.attachResponsiveScale(rootContainer: GuiObject): RBXScriptConnection?
-	local uiScale = Instance.new("UIScale")
-	uiScale.Name = "ResponsiveScale"
-	uiScale.Scale = 1
-	uiScale.Parent = rootContainer
+	local existing = rootContainer:FindFirstChild("ResponsiveScale")
+	local uiScale: UIScale
+	if existing and existing:IsA("UIScale") then
+		uiScale = existing
+	else
+		local created = Instance.new("UIScale")
+		created.Name = "ResponsiveScale"
+		created.Scale = 1
+		created.Parent = rootContainer
+		uiScale = created
+	end
 
 	local parentGui = rootContainer.Parent
 	local function recalc()
 		local cam = Workspace.CurrentCamera
-		local w = 1280
-		local h = 720
+		local camW = if cam and cam.ViewportSize.X > 10 then cam.ViewportSize.X else 1280
+		local camH = if cam and cam.ViewportSize.Y > 10 then cam.ViewportSize.Y else 720
+		local w = camW
+		local h = camH
 		if parentGui and parentGui:IsA("GuiBase2d") and parentGui.AbsoluteSize.X > 10 and parentGui.AbsoluteSize.Y > 10 then
-			w = parentGui.AbsoluteSize.X
-			h = parentGui.AbsoluteSize.Y
-		elseif cam and cam.ViewportSize.X > 10 and cam.ViewportSize.Y > 10 then
-			w = cam.ViewportSize.X
-			h = cam.ViewportSize.Y
+			w = math.min(parentGui.AbsoluteSize.X, camW)
+			h = math.min(parentGui.AbsoluteSize.Y, camH)
 		end
-		local scale = math.clamp(math.min(h / 720, w / 1280), 0.55, 1.15)
+		local scale = math.clamp(math.min(h / 720, w / 1280), 0.38, 1.15)
 		uiScale.Scale = scale
 		rootContainer.Size = UDim2.fromScale(1 / scale, 1 / scale)
 	end
 
 	recalc()
+
+	local conns: { RBXScriptConnection } = {}
+	local camViewportConn: RBXScriptConnection? = nil
+
+	local function bindCamera(cam: Camera?)
+		if camViewportConn then
+			camViewportConn:Disconnect()
+			camViewportConn = nil
+		end
+		if cam then
+			camViewportConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(recalc)
+		end
+	end
+
+	bindCamera(Workspace.CurrentCamera)
+	table.insert(conns, Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+		bindCamera(Workspace.CurrentCamera)
+		recalc()
+	end))
+
+	local primaryConn: RBXScriptConnection? = nil
 	if parentGui and parentGui:IsA("GuiBase2d") then
-		return parentGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(recalc)
+		primaryConn = parentGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(recalc)
+		table.insert(conns, primaryConn)
 	end
-	local cam = Workspace.CurrentCamera
-	if cam then
-		return cam:GetPropertyChangedSignal("ViewportSize"):Connect(recalc)
+
+	rootContainer.Destroying:Connect(function()
+		if camViewportConn then
+			camViewportConn:Disconnect()
+			camViewportConn = nil
+		end
+		for _, c in ipairs(conns) do
+			c:Disconnect()
+		end
+		table.clear(conns)
+	end)
+
+	return primaryConn
+end
+
+export type ModalScaleOpts = {
+	baseWidth: number?,
+	baseHeight: number?,
+	isBottomDrawer: boolean?,
+	posScaleY: number?,
+	padX: number?,
+	padY: number?,
+}
+
+-- Adaptasi UIScale otomatis pada setiap modal/drawer mengikuti Camera.ViewportSize & ScreenGui safe canvas.
+-- Menjamin 100% modal muat di dalam viewport (568x320 iPhone SE, Galaxy A06, 750x381 s.d. 1080p) tanpa klip.
+function Theme.attachModalScale(modalFrame: GuiObject, opts: ModalScaleOpts?): UIScale
+	local existing = modalFrame:FindFirstChild("ModalResponsiveScale")
+	local uiScale: UIScale
+	if existing and existing:IsA("UIScale") then
+		uiScale = existing
+	else
+		local created = Instance.new("UIScale")
+		created.Name = "ModalResponsiveScale"
+		created.Scale = 1
+		created.Parent = modalFrame
+		uiScale = created
 	end
-	return nil
+
+	local baseW = if opts and opts.baseWidth then opts.baseWidth else modalFrame.Size.X.Offset
+	local baseH = if opts and opts.baseHeight then opts.baseHeight else modalFrame.Size.Y.Offset
+	local isBottomDrawer = opts ~= nil and opts.isBottomDrawer == true
+	local posScaleY = if opts and opts.posScaleY then opts.posScaleY else modalFrame.Position.Y.Scale
+	local padX = if opts and opts.padX then opts.padX else 8
+	local padY = if opts and opts.padY then opts.padY else 8
+
+	local parentRoot = modalFrame.Parent
+	local screenGui = modalFrame:FindFirstAncestorOfClass("ScreenGui")
+	local rootScaleObj: UIScale? = if parentRoot then parentRoot:FindFirstChildOfClass("UIScale") else nil
+
+	local function recalc()
+		local cam = Workspace.CurrentCamera
+		local vpW = if cam and cam.ViewportSize.X > 10 then cam.ViewportSize.X else 1280
+		local vpH = if cam and cam.ViewportSize.Y > 10 then cam.ViewportSize.Y else 720
+
+		local availW = vpW
+		local availH = vpH
+		if screenGui and screenGui.AbsoluteSize.X > 10 and screenGui.AbsoluteSize.Y > 10 then
+			availW = math.min(screenGui.AbsoluteSize.X, vpW)
+			availH = math.min(screenGui.AbsoluteSize.Y, vpH)
+		end
+
+		if not rootScaleObj and parentRoot then
+			rootScaleObj = parentRoot:FindFirstChildOfClass("UIScale")
+		end
+		local rootScale = if rootScaleObj and rootScaleObj.Scale > 0.05 then rootScaleObj.Scale else 1.0
+
+		local rawW = math.max(1, baseW * rootScale)
+		local rawH = math.max(1, baseH * rootScale)
+
+		local maxScaleW = math.max(0.25, (availW - padX * 2) / rawW)
+		local maxScaleH = 1.0
+		if isBottomDrawer then
+			local bottomMarginPx = 10 * rootScale + padY
+			local maxDrawerH = math.min(availH - bottomMarginPx, vpH * 0.375)
+			maxScaleH = math.max(0.25, maxDrawerH / rawH)
+		else
+			local topRoom = math.max(20, posScaleY * availH - padY)
+			local bottomRoom = math.max(20, (1 - posScaleY) * availH - padY)
+			local maxCenterH = math.min(topRoom, bottomRoom) * 2
+			maxScaleH = math.max(0.25, maxCenterH / rawH)
+		end
+
+		uiScale.Scale = math.clamp(math.min(1.0, maxScaleW, maxScaleH), 0.35, 1.0)
+	end
+
+	recalc()
+
+	local conns: { RBXScriptConnection } = {}
+	local camViewportConn: RBXScriptConnection? = nil
+
+	local function bindCamera(cam: Camera?)
+		if camViewportConn then
+			camViewportConn:Disconnect()
+			camViewportConn = nil
+		end
+		if cam then
+			camViewportConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(recalc)
+		end
+	end
+
+	bindCamera(Workspace.CurrentCamera)
+	table.insert(conns, Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+		bindCamera(Workspace.CurrentCamera)
+		recalc()
+	end))
+
+	if screenGui then
+		table.insert(conns, screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(recalc))
+	end
+	if rootScaleObj then
+		table.insert(conns, rootScaleObj:GetPropertyChangedSignal("Scale"):Connect(recalc))
+	end
+
+	modalFrame.Destroying:Connect(function()
+		if camViewportConn then
+			camViewportConn:Disconnect()
+			camViewportConn = nil
+		end
+		for _, c in ipairs(conns) do
+			c:Disconnect()
+		end
+		table.clear(conns)
+	end)
+
+	return uiScale
 end
 
 return Theme

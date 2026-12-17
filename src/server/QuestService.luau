@@ -19,6 +19,7 @@ local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
 
 local EconomyService = require(script.Parent.EconomyService)
 local PlotService = require(script.Parent.PlotService)
+local AnalyticsService = require(script.Parent.AnalyticsService)
 
 local QuestService = {}
 
@@ -568,6 +569,23 @@ function QuestService.claimDailyReward(player: Player): (boolean, string?, { [st
 	end
 
 	refreshPlayerLeaderstatsSafe(player)
+	if rewardDef.cash > 0 then
+		AnalyticsService.logEconomy(
+			player,
+			"Source",
+			"Rupiah",
+			rewardDef.cash,
+			data.cash,
+			"DailyReward",
+			"day_" .. tostring(dayIndex),
+			{ day = dayIndex, streak = data.dailyStreak }
+		)
+	end
+	AnalyticsService.logCustom(player, "daily_reward_claimed", dayIndex, {
+		day = dayIndex,
+		streak = data.dailyStreak,
+		cash = rewardDef.cash,
+	})
 	local plotIndex = PlotService.getPlayerPlotIndex(player) or 1
 	local resultPayload = {
 		day = dayIndex,
@@ -617,6 +635,22 @@ function QuestService.claimQuest(player: Player, rawQuestId: any): (boolean, str
 			end
 
 			refreshPlayerLeaderstatsSafe(player)
+			if grantedCash > 0 then
+				AnalyticsService.logEconomy(
+					player,
+					"Source",
+					"Rupiah",
+					grantedCash,
+					data.cash,
+					"QuestReward",
+					q.questId,
+					{ questId = q.questId, isStory = false }
+				)
+			end
+			AnalyticsService.logCustom(player, "quest_claimed", grantedCash, {
+				questId = q.questId,
+				isStory = false,
+			})
 			local plotIndex = PlotService.getPlayerPlotIndex(player) or 1
 			local res = {
 				questId = q.questId,
@@ -657,6 +691,22 @@ function QuestService.claimQuest(player: Player, rawQuestId: any): (boolean, str
 		end
 
 		refreshPlayerLeaderstatsSafe(player)
+		if storyDef.rewardCash > 0 then
+			AnalyticsService.logEconomy(
+				player,
+				"Source",
+				"Rupiah",
+				storyDef.rewardCash,
+				data.cash,
+				"QuestReward",
+				storyDef.id,
+				{ questId = storyDef.id, isStory = true }
+			)
+		end
+		AnalyticsService.logCustom(player, "quest_claimed", storyDef.rewardCash, {
+			questId = storyDef.id,
+			isStory = true,
+		})
 		local plotIndex = PlotService.getPlayerPlotIndex(player) or 1
 		local res = {
 			questId = storyDef.id,
@@ -722,6 +772,21 @@ function QuestService.redeemCode(player: Player, rawCode: any): (boolean, string
 	end
 
 	refreshPlayerLeaderstatsSafe(player)
+	if codeDef.cash > 0 then
+		AnalyticsService.logEconomy(
+			player,
+			"Source",
+			"Rupiah",
+			codeDef.cash,
+			data.cash,
+			"RedeemCode",
+			cleanCode,
+			{ code = cleanCode }
+		)
+	end
+	AnalyticsService.logCustom(player, "redeem_code_claimed", math.max(1, codeDef.cash), {
+		code = cleanCode,
+	})
 	local plotIndex = PlotService.getPlayerPlotIndex(player) or 1
 	local res = {
 		code = cleanCode,

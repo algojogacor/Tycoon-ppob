@@ -495,6 +495,7 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	card.Parent = root
 	Theme.addCorner(card, 14)
 	Theme.addStroke(card, Theme.Colors.Primary, 2)
+	Theme.attachModalScale(card, { baseWidth = 800, baseHeight = 424, posScaleY = 0.54 })
 	cardFrame = card
 
 	-- Header

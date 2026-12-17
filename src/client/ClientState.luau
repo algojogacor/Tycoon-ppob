@@ -5,6 +5,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
+local EventsConfig = require(ReplicatedStorage.Shared.Config.EventsConfig)
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
 
 local ClientState = {}
@@ -58,6 +59,17 @@ export type OfflineEarningsInfo = {
 	employeeCount: number,
 }
 
+export type ActiveEventInfo = {
+	id: string,
+	displayName: string,
+	description: string,
+	remainingSec: number,
+	billTrafficMult: number,
+	ewalletMult: number,
+	disruptionRateMult: number,
+	tipMult: number,
+}
+
 export type SyncedState = {
 	cash: number,
 	lifetimeCommission: number,
@@ -103,6 +115,10 @@ export type SyncedState = {
 	goldenReceiptBonusMult: number,
 	offlineEarningsInfo: OfflineEarningsInfo?,
 	totalCustomersServed: number,
+	-- Milestone 4: Seasonal Event, Boost Countdown & Draft GamePass ownership
+	activeEvent: ActiveEventInfo?,
+	boostRemainingSec: number,
+	ownedPasses: { [string]: boolean },
 }
 
 export type ClientCustomer = {
@@ -171,6 +187,25 @@ local DISRUPTION_PRIORITY: { [string]: number } = {
 	ROUTER_DOWN = 2,
 	PRINTER_JAMMED = 3,
 	PC_STALLED = 4,
+}
+
+local EVENT_DISPLAY_FALLBACKS: { [string]: { displayName: string, description: string } } = {
+	awal_bulan = {
+		displayName = "Awal Bulan",
+		description = "Gajian baru cair! Antrean tagihan bulanan & PLN melonjak ramai.",
+	},
+	tanggal_tua = {
+		displayName = "Tanggal Tua",
+		description = "Warga pilih transaksi eceran & top-up e-wallet hemat.",
+	},
+	mati_lampu_massal = {
+		displayName = "Mati Lampu Massal",
+		description = "Gangguan listrik meningkat — token listrik ramai dicari warga!",
+	},
+	jumat_berkah = {
+		displayName = "Jumat Berkah",
+		description = "Suasana kampung ramah — warga lebih royal memberi tip komisi!",
+	},
 }
 
 local DEFAULT_UPGRADES: { [string]: number } = {
@@ -339,6 +374,110 @@ local function normalizeOfflineEarnings(raw: any): OfflineEarningsInfo?
 	}
 end
 
+local function normalizeActiveEvent(raw: any): ActiveEventInfo?
+	if raw == nil or raw == false then
+		return nil
+	end
+	local eventId = ""
+	if typeof(raw) == "string" then
+		eventId = string.match(raw, "^%s*(.-)%s*$") or ""
+		if eventId == "" then
+			return nil
+		end
+	elseif typeof(raw) == "table" then
+		if raw.active == false then
+			return nil
+		end
+		local rawId = raw.id or raw.eventId or raw.key
+		if typeof(rawId) == "string" then
+			eventId = string.match(rawId, "^%s*(.-)%s*$") or ""
+		end
+		if eventId == "" then
+			if typeof(raw.displayName) == "string" and raw.displayName ~= "" then
+				eventId = string.lower(string.gsub(raw.displayName, "%s+", "_"))
+			else
+				return nil
+			end
+		end
+	else
+		return nil
+	end
+
+	local cfgEvents = (EventsConfig :: any).Events
+	local cfgEntry = if typeof(cfgEvents) == "table" then cfgEvents[eventId] else nil
+	local fb = EVENT_DISPLAY_FALLBACKS[eventId]
+
+	local displayName = ""
+	if typeof(raw) == "table" and typeof(raw.displayName) == "string" and raw.displayName ~= "" then
+		displayName = raw.displayName
+	elseif typeof(raw) == "table" and typeof(raw.title) == "string" and raw.title ~= "" then
+		displayName = raw.title
+	elseif typeof(cfgEntry) == "table" and typeof(cfgEntry.displayName) == "string" and cfgEntry.displayName ~= "" then
+		displayName = cfgEntry.displayName
+	elseif fb then
+		displayName = fb.displayName
+	else
+		displayName = eventId
+	end
+
+	local description = ""
+	if typeof(raw) == "table" and typeof(raw.description) == "string" and raw.description ~= "" then
+		description = raw.description
+	elseif typeof(cfgEntry) == "table" and typeof(cfgEntry.description) == "string" and cfgEntry.description ~= "" then
+		description = cfgEntry.description
+	elseif typeof(cfgEntry) == "table" and typeof(cfgEntry.greetingNote) == "string" and cfgEntry.greetingNote ~= "" then
+		description = cfgEntry.greetingNote
+	elseif fb then
+		description = fb.description
+	end
+
+	local remSec = 0
+	local billMult = 1.0
+	local ewalletMult = 1.0
+	local disruptMult = 1.0
+	local tipMult = 1.0
+
+	if typeof(raw) == "table" then
+		remSec = math.max(0, math.floor(tonumber(raw.remainingSec) or tonumber(raw.remainingSeconds) or tonumber(raw.durationRemainingSec) or 0))
+		billMult = tonumber(raw.billTrafficMult) or tonumber(raw.spawnMult) or 1.0
+		ewalletMult = tonumber(raw.ewalletMult) or 1.0
+		disruptMult = tonumber(raw.disruptionRateMult) or 1.0
+		tipMult = tonumber(raw.tipMult) or 1.0
+	elseif typeof(cfgEntry) == "table" then
+		billMult = tonumber(cfgEntry.billTrafficMult) or tonumber(cfgEntry.spawnMult) or 1.0
+		ewalletMult = tonumber(cfgEntry.ewalletMult) or 1.0
+		disruptMult = tonumber(cfgEntry.disruptionRateMult) or 1.0
+		tipMult = tonumber(cfgEntry.tipMult) or 1.0
+	end
+
+	return {
+		id = eventId,
+		displayName = displayName,
+		description = description,
+		remainingSec = remSec,
+		billTrafficMult = billMult,
+		ewalletMult = ewalletMult,
+		disruptionRateMult = disruptMult,
+		tipMult = tipMult,
+	}
+end
+
+local function resolveBoostRemainingSec(payload: any): number
+	local direct = tonumber(payload.boostRemainingSec)
+	if direct ~= nil then
+		return math.max(0, math.floor(direct))
+	end
+	local alt = tonumber(payload.activeBoostRemainingSec)
+	if alt ~= nil then
+		return math.max(0, math.floor(alt))
+	end
+	local expAt = tonumber(payload.boostExpiresAt)
+	if expAt ~= nil and expAt > 1_600_000_000 then
+		return math.max(0, math.floor(expAt - os.time()))
+	end
+	return 0
+end
+
 local currentState: SyncedState = {
 	cash = 0,
 	lifetimeCommission = 0,
@@ -387,6 +526,10 @@ local currentState: SyncedState = {
 	goldenReceiptBonusMult = 1.0,
 	offlineEarningsInfo = nil,
 	totalCustomersServed = 0,
+	-- M4 defaults
+	activeEvent = nil,
+	boostRemainingSec = 0,
+	ownedPasses = {},
 }
 
 local customersById: { [string]: ClientCustomer } = {}
@@ -504,6 +647,10 @@ local function normalizeStatePayload(payload: any): SyncedState
 		goldenReceiptBonusMult = goldenBonusMultVal,
 		offlineEarningsInfo = normalizeOfflineEarnings(payload.offlineEarningsInfo),
 		totalCustomersServed = totalServedVal,
+		-- Milestone 4: Seasonal Event, Boost Countdown & Draft GamePass ownership
+		activeEvent = normalizeActiveEvent(payload.activeEvent),
+		boostRemainingSec = resolveBoostRemainingSec(payload),
+		ownedPasses = normalizeBoolMap(payload.ownedPasses),
 	}
 
 	return normalized
@@ -966,6 +1113,67 @@ function ClientState.requestRedeemCode(code: string)
 		return
 	end
 	ClientState.fireServer(RemotesContract.ClientToServer.RequestRedeemCode, upperCode)
+end
+
+-- === Dedicated M4 Selectors & Draft Monetization Helper ===
+
+function ClientState.getActiveEvent(): ActiveEventInfo?
+	local ev = currentState.activeEvent
+	if not ev then
+		return nil
+	end
+	if ev.remainingSec > 0 then
+		local elapsed = math.max(0, os.clock() - lastStateSyncAt)
+		local liveRem = math.max(0, math.ceil(ev.remainingSec - elapsed))
+		return {
+			id = ev.id,
+			displayName = ev.displayName,
+			description = ev.description,
+			remainingSec = liveRem,
+			billTrafficMult = ev.billTrafficMult,
+			ewalletMult = ev.ewalletMult,
+			disruptionRateMult = ev.disruptionRateMult,
+			tipMult = ev.tipMult,
+		}
+	end
+	return ev
+end
+
+function ClientState.getBoostRemainingSec(): number
+	local baseRem = currentState.boostRemainingSec or 0
+	if baseRem <= 0 then
+		return 0
+	end
+	local elapsed = math.max(0, os.clock() - lastStateSyncAt)
+	local rem = baseRem - elapsed
+	if rem <= 0 then
+		return 0
+	end
+	return math.ceil(rem)
+end
+
+function ClientState.getOwnedPasses(): { [string]: boolean }
+	return currentState.ownedPasses or {}
+end
+
+function ClientState.hasPass(key: string): boolean
+	if typeof(key) ~= "string" or key == "" then
+		return false
+	end
+	local passes = currentState.ownedPasses
+	return passes ~= nil and passes[key] == true
+end
+
+function ClientState.requestDraftItem(itemKey: string)
+	if typeof(itemKey) ~= "string" then
+		return
+	end
+	local cleaned = string.match(itemKey, "^%s*(.-)%s*$") or ""
+	if cleaned == "" then
+		return
+	end
+	local payload = if string.sub(cleaned, 1, 6) == "draft:" then cleaned else ("draft:" .. cleaned)
+	ClientState.fireServer(RemotesContract.ClientToServer.RequestBuyUpgrade, payload)
 end
 
 -- === Subscriptions ===

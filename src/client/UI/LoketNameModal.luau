@@ -372,6 +372,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 	card.Parent = root
 	Theme.addCorner(card, 14)
 	Theme.addStroke(card, Theme.Colors.Primary, 2)
+	Theme.attachModalScale(card, { baseWidth = 600, baseHeight = 332, posScaleY = 0.52 })
 	cardFrame = card
 
 	-- Header hijau loket hangat + aksen kuning spanduk kampung

@@ -23,6 +23,9 @@ local EmployeeService = require(script.Parent.EmployeeService)
 local WorldCycleService = require(script.Parent.WorldCycleService)
 local DataService = require(script.Parent.DataService)
 local QuestService = require(script.Parent.QuestService)
+local AnalyticsService = require(script.Parent.AnalyticsService)
+local EventService = require(script.Parent.EventService)
+local MonetizationService = require(script.Parent.MonetizationService)
 
 local TransactionService = {}
 
@@ -50,6 +53,10 @@ end
 
 local function isFiniteWholeNumber(v: any): boolean
 	return isFiniteNumber(v) and math.floor(v :: number) == (v :: number)
+end
+
+local function isRealPlayer(p: any): boolean
+	return typeof(p) == "Instance" and p:IsA("Player")
 end
 
 local function getCounterKey(plotIndex: number, counterIndex: number): string
@@ -90,8 +97,11 @@ function TransactionService.cleanupPlayer(player: Player)
 	end
 end
 
-local function fireFX(player: Player?, kind: string, plotIndex: number, counterIndex: number, payload: { [string]: any }?)
+local function fireFX(player: any?, kind: string, plotIndex: number, counterIndex: number, payload: { [string]: any }?)
 	if not remotesFolder then
+		return
+	end
+	if player ~= nil and not isRealPlayer(player) then
 		return
 	end
 	local fxRemote = remotesFolder:FindFirstChild(RemotesContract.ServerToClient.FXTrigger)
@@ -105,7 +115,7 @@ local function fireFX(player: Player?, kind: string, plotIndex: number, counterI
 		payload = payload or {},
 	}
 	if player then
-		fxRemote:FireClient(player, packet)
+		fxRemote:FireClient(player :: Player, packet)
 	else
 		fxRemote:FireAllClients(packet)
 	end
@@ -154,11 +164,15 @@ function TransactionService.buildSyncMeta(player: Player, plotIndex: number?): {
 		goldenReceiptCount = questMeta.goldenReceiptCount,
 		goldenReceiptBonusMult = questMeta.goldenReceiptBonusMult,
 		totalCustomersServed = questMeta.totalCustomersServed,
+		-- Kontrak Milestone 4 (Monetization & Seasonal Event)
+		ownedPasses = MonetizationService.getOwnedPasses(player),
+		boostRemainingSec = MonetizationService.getBoostRemainingSec(player),
+		activeEvent = EventService.getActiveEvent(),
 	}
 end
 
-function TransactionService.syncPlayerState(player: Player, plotIndex: number?)
-	if not player.Parent then
+function TransactionService.syncPlayerState(player: any, plotIndex: number?)
+	if not isRealPlayer(player) or not player.Parent then
 		return
 	end
 	local resolvedPlot = if plotIndex ~= nil then plotIndex else PlotService.getPlayerPlotIndex(player)
@@ -302,6 +316,27 @@ local function handleOpenCounter(player: Player, counterIndex: any)
 	})
 end
 
+function TransactionService.getEffectiveProcessDurations(player: Player): (number, number)
+	local data = EconomyService.getPlayerData(player)
+	local pcLevel = if data then (tonumber((data.upgrades :: any).pc_level) or 1) else 1
+	local pcCfg = (UpgradesConfig :: any).pc_level
+	local pcTier = pcCfg and pcCfg.tiers and (pcCfg.tiers[pcLevel] or pcCfg.tiers[1])
+	local basePc = (pcTier and pcTier.processSec) or 3.2
+	local pcSec = if data and (data.tutorialsCompleted or 0) == 0 then math.min(1.6, basePc) else basePc
+
+	local prLevel = if data then (tonumber((data.upgrades :: any).printer_level) or 1) else 1
+	local prCfg = (UpgradesConfig :: any).printer_level
+	local prTier = prCfg and prCfg.tiers and (prCfg.tiers[prLevel] or prCfg.tiers[1])
+	local basePr = (prTier and prTier.printSec) or 2.8
+	local printSec = if data and (data.tutorialsCompleted or 0) == 0 then math.min(2.0, basePr) else basePr
+
+	if MonetizationService.hasPass(player, "fast_process_2x") then
+		pcSec *= 0.5
+		printSec *= 0.5
+	end
+	return pcSec, printSec
+end
+
 local function handleVerifyIdpel(player: Player, counterIndex: any, digitsInput: any, billCount: any, usedQuickCopy: any)
 	if not checkRateLimit(player, "VerifyIdpel", 0.25) then
 		return
@@ -374,6 +409,9 @@ local function handleVerifyIdpel(player: Player, counterIndex: any, digitsInput:
 	local pcTier = pcCfg and pcCfg.tiers and (pcCfg.tiers[pcLevel] or pcCfg.tiers[1])
 	local baseSec = (pcTier and pcTier.processSec) or 3.2
 	local processSec = if data and (data.tutorialsCompleted or 0) == 0 then math.min(1.6, baseSec) else baseSec
+	if MonetizationService.hasPass(player, "fast_process_2x") then
+		processSec *= 0.5
+	end
 
 	if DisruptionService.isDisruptionActive(plotIndex, "ROUTER_DOWN") then
 		processSec *= 2.0
@@ -937,6 +975,9 @@ local function handlePrintReceipt(player: Player, counterIndex: any)
 	local printerTier = prCfg and prCfg.tiers and (prCfg.tiers[printerLevel] or prCfg.tiers[1])
 	local basePrint = (printerTier and printerTier.printSec) or 2.8
 	local printSec = if data and (data.tutorialsCompleted or 0) == 0 then math.min(2.0, basePrint) else basePrint
+	if MonetizationService.hasPass(player, "fast_process_2x") then
+		printSec *= 0.5
+	end
 
 	-- Cek peluang gangguan PRINTER_JAMMED + cameo kucing_tidur (dijamin false selama onboarding awal!)
 	if DisruptionService.rollPrinterDisruption(player, plotIndex, cIdx) then
@@ -1038,16 +1079,26 @@ local function handleHandoverReceipt(player: Player, counterIndex: any)
 		local rebirthMult = EconomyService.getRebirthMultiplier(data.rebirthCount or 0)
 		local goldenMult = QuestService.getGoldenReceiptBonusMult(player)
 		local boostMult, _ = EconomyService.getActiveBoostMultiplier(player)
+		local passKomisiMult = EconomyService.getPassCommissionMultiplier(player)
+		local eventCommMult = EventService.getCommissionMult()
+		local eventTipMult = EventService.getTipMult()
 		local baseCommission = customer.order.baseCommission
 
-		rewardCommission = math.floor(baseCommission * branchMult * rebirthMult * goldenMult * boostMult * surgeMult)
+		rewardCommission = math.floor(
+			baseCommission * branchMult * rebirthMult * goldenMult * boostMult * passKomisiMult * eventCommMult * surgeMult
+		)
 		local clampedRatio = math.clamp(patienceRatio, 0, 1)
 		local satisfactionFactor = 0.1 + (clampedRatio * 0.25) + (if customer.billCountMatched then 0.05 else 0)
 		local vipAdjustedTipMult = if customer.order.isVIP
 			then math.max(rt.archetypeTipMult, CustomersConfig.VIPTipMult or 2.5) * speedTipMult * exactTipMult
 			else effectiveTipMult
 		rewardTip = math.floor(
-			baseCommission * satisfactionFactor * vipAdjustedTipMult * ((acTier and acTier.tipMult) or 1.0) * rebirthMult
+			baseCommission
+				* satisfactionFactor
+				* vipAdjustedTipMult
+				* ((acTier and acTier.tipMult) or 1.0)
+				* eventTipMult
+				* rebirthMult
 		)
 		manualBonus = if rt.usedManualIdpel then 500 else 0
 
@@ -1117,6 +1168,33 @@ local function handleHandoverReceipt(player: Player, counterIndex: any)
 	if customer.order.isVIP then
 		EconomyService.awardBadgeSafe(player, "serve_vip")
 	end
+
+	if data and (data.tutorialsCompleted or 0) <= 1 then
+		AnalyticsService.logOnboardingStep(player, 2, "FirstCustomerServed", {
+			serviceId = customer.order.serviceId,
+		})
+	end
+	if totalCashEarned > 0 then
+		AnalyticsService.logEconomy(
+			player,
+			"Source",
+			"Rupiah",
+			totalCashEarned,
+			if data then data.cash else totalCashEarned,
+			"TransactionPayout",
+			customer.order.serviceId,
+			{
+				method = customer.order.paymentMethod,
+				isVIP = customer.order.isVIP == true,
+			}
+		)
+	end
+	AnalyticsService.logCustom(player, "transaction_completed", totalCashEarned, {
+		serviceId = customer.order.serviceId,
+		paymentMethod = customer.order.paymentMethod,
+		isVIP = customer.order.isVIP == true,
+		isEmployee = false,
+	})
 
 	CustomerService.completeCounterCustomer(plotIndex, cIdx, customer.id)
 	TransactionService.syncPlayerState(player, plotIndex)
@@ -1236,10 +1314,17 @@ local function handleBuyUpgrade(player: Player, upgradeId: any)
 	if not checkRateLimit(player, "BuyUpgrade", 0.3) then
 		return
 	end
-	if typeof(upgradeId) ~= "string" or upgradeId == "" or #upgradeId > 48 then
+	if typeof(upgradeId) ~= "string" or upgradeId == "" or #upgradeId > 64 then
 		EconomyService.sendToast(player, "error", "ID upgrade tidak valid.")
 		return
 	end
+
+	-- Konvensi Draft Monetisasi Milestone 4 ("draft:<itemKey>") -> teruskan ke EconomyService -> MonetizationService
+	if string.sub(upgradeId, 1, 6) == "draft:" then
+		EconomyService.buyUpgrade(player, upgradeId)
+		return
+	end
+
 	local plotIndex = PlotService.getPlayerPlotIndex(player)
 	if not plotIndex then
 		EconomyService.sendToast(player, "error", "Kamu belum memiliki loket.")
@@ -1407,9 +1492,12 @@ end
 function TransactionService.init(remotes: Folder)
 	remotesFolder = remotes
 
-	-- Pastikan service M2 & M3 selalu aktif secara idempoten (aman dipanggil dari init.server.luau juga!)
+	-- Pastikan service M2, M3 & M4 selalu aktif secara idempoten (aman dipanggil dari init.server.luau juga!)
+	AnalyticsService.init()
 	DataService.init()
 	WorldCycleService.init(remotes)
+	EventService.init(remotes)
+	MonetizationService.init(remotes)
 	DisruptionService.init(remotes)
 	EmployeeService.init(remotes)
 	QuestService.init(remotes)
@@ -1530,6 +1618,15 @@ function TransactionService.init(remotes: Folder)
 	end)
 
 	WorldCycleService.onCycleChanged(function()
+		for _, player in ipairs(Players:GetPlayers()) do
+			local pIdx = PlotService.getPlayerPlotIndex(player)
+			if pIdx then
+				TransactionService.syncPlayerState(player, pIdx)
+			end
+		end
+	end)
+
+	EventService.onEventChanged(function()
 		for _, player in ipairs(Players:GetPlayers()) do
 			local pIdx = PlotService.getPlayerPlotIndex(player)
 			if pIdx then
