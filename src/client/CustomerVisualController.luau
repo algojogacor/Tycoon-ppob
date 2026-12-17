@@ -115,6 +115,7 @@ type ActiveVisual = {
 	targetCFrame: CFrame,
 	isMoving: boolean,
 	playingWalk: boolean,
+	playingSit: boolean,
 	data: ClientState.ClientCustomer,
 	billboard: BillboardGui,
 	pillCard: Frame,
@@ -126,13 +127,22 @@ type ActiveVisual = {
 
 local RALLY_SHOT_PATTERN: { number } = { -0.88, 0.78, -0.56, 0.94, -0.96, 0.48, 0.85, -0.70 }
 
+type EmployeeVisual = {
+	rig: Model,
+	anim: RigAnimBundle,
+	plotIndex: number,
+	counterIndex: number,
+}
+
 local activeVisuals: { [string]: ActiveVisual } = {}
+local employeeVisuals: { [string]: EmployeeVisual } = {}
 local rigPools: { [string]: { Model } } = {}
 local rigAnims: { [Model]: RigAnimBundle } = {}
 local worldContainer: Folder? = nil
 local renderConn: RBXScriptConnection? = nil
 local ambientConns: { RBXScriptConnection } = {}
 local customerListenerRegistered = false
+local stateListenerRegistered = false
 
 local idleAnimObj: Animation? = nil
 local walkAnimObj: Animation? = nil
@@ -289,22 +299,56 @@ local function prepareRigAnimator(rig: Model, needExtendedTracks: boolean?): Rig
 	return bundle
 end
 
+local function isCustomerSeated(data: ClientState.ClientCustomer): boolean
+	if data.state == "LEAVING_HAPPY" or data.state == "LEAVING_ANGRY" or data.state == "APPROACHING_COUNTER" then
+		return false
+	end
+	if data.state == "QUEUING_SEATED" or data.nodeType == "seat" then
+		return true
+	end
+	if typeof(data.seatNodeName) == "string" and data.seatNodeName ~= "" and data.nodeType ~= "counter" then
+		return true
+	end
+	return false
+end
+
 local function setRigMotionState(vis: ActiveVisual, moving: boolean)
 	if moving then
 		if not vis.playingWalk then
 			vis.playingWalk = true
+			vis.playingSit = false
 			if vis.anim.idleTrack and vis.anim.idleTrack.IsPlaying then
 				vis.anim.idleTrack:Stop(0.18)
+			end
+			if vis.anim.sitTrack and vis.anim.sitTrack.IsPlaying then
+				vis.anim.sitTrack:Stop(0.16)
 			end
 			if vis.anim.walkTrack and not vis.anim.walkTrack.IsPlaying then
 				vis.anim.walkTrack:Play(0.18, 1, 1.05)
 			end
 		end
 	else
-		if vis.playingWalk or (vis.anim.idleTrack and not vis.anim.idleTrack.IsPlaying) then
+		local wantSit = isCustomerSeated(vis.data)
+		if vis.playingWalk then
 			vis.playingWalk = false
 			if vis.anim.walkTrack and vis.anim.walkTrack.IsPlaying then
 				vis.anim.walkTrack:Stop(0.2)
+			end
+		end
+		if wantSit and vis.anim.sitTrack then
+			if not vis.playingSit or not vis.anim.sitTrack.IsPlaying then
+				vis.playingSit = true
+				if vis.anim.idleTrack and vis.anim.idleTrack.IsPlaying then
+					vis.anim.idleTrack:Stop(0.18)
+				end
+				vis.anim.sitTrack:Play(0.2, 1, 0.92)
+			end
+		else
+			if vis.playingSit then
+				vis.playingSit = false
+				if vis.anim.sitTrack and vis.anim.sitTrack.IsPlaying then
+					vis.anim.sitTrack:Stop(0.18)
+				end
 			end
 			if vis.anim.idleTrack and not vis.anim.idleTrack.IsPlaying then
 				vis.anim.idleTrack:Play(0.2)
@@ -353,11 +397,31 @@ local function resolveTargetCFrame(data: ClientState.ClientCustomer, hipOffset: 
 	end
 
 	if data.nodeType == "counter" and data.counterIndex then
+		local counterName = "Counter_" .. tostring(data.counterIndex)
 		local counters = plot:FindFirstChild("Counters")
-		local cFolder = counters and counters:FindFirstChild("Counter_" .. tostring(data.counterIndex))
+		local cFolder = counters and counters:FindFirstChild(counterName)
+		if not cFolder then
+			local expZones = plot:FindFirstChild("ExpansionZones")
+			cFolder = expZones and expZones:FindFirstChild(counterName, true)
+		end
 		local spot = cFolder and cFolder:FindFirstChild("CustomerSpot")
 		if spot and spot:IsA("BasePart") then
 			return getFloorAlignedCFrame(spot, hipOffset)
+		end
+	end
+
+	-- Dukungan kursi tunggu R15 di SeatNode_01..08 (Milestone 2)
+	if (typeof(data.seatNodeName) == "string" and data.seatNodeName ~= "") or data.nodeType == "seat" then
+		local seatNodes = plot:FindFirstChild("SeatNodes")
+		if seatNodes then
+			local seatName = if typeof(data.seatNodeName) == "string" and data.seatNodeName ~= ""
+				then data.seatNodeName
+				else string.format("SeatNode_%02d", math.max(1, data.nodeIndex))
+			local seat = seatNodes:FindFirstChild(seatName)
+			if seat and seat:IsA("BasePart") then
+				-- Turunkan sedikit hipOffset saat duduk santai di kursi/bangku/sofa tunggu
+				return getFloorAlignedCFrame(seat, math.max(1.85, hipOffset - 0.55))
+			end
 		end
 	end
 
@@ -420,6 +484,9 @@ local function releaseRig(archetypeId: string, rig: Model)
 		end
 		if anim.idleTrack and anim.idleTrack.IsPlaying then
 			anim.idleTrack:Stop(0)
+		end
+		if anim.sitTrack and anim.sitTrack.IsPlaying then
+			anim.sitTrack:Stop(0)
 		end
 	end
 	local existingBb = rig:FindFirstChild("CustomerOverhead", true)
@@ -518,7 +585,8 @@ end
 
 local function updateBillboardContent(vis: ActiveVisual)
 	local data = vis.data
-	local svc = TransactionsConfig.Services[data.order.serviceId]
+	local canonicalSvcId = CustomersConfig.resolveServiceId(data.order.serviceId)
+	local svc = TransactionsConfig.Services[canonicalSvcId] or TransactionsConfig.Services[data.order.serviceId]
 	local shortTag = if svc then svc.shortLabel else "PPOB"
 	if data.order.billCount > 1 then
 		shortTag = shortTag .. "×" .. tostring(data.order.billCount)
@@ -528,10 +596,22 @@ local function updateBillboardContent(vis: ActiveVisual)
 		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(19, 138, 99)
 		vis.badgeLabel.Text = "LUNAS"
 		vis.nameLabel.Text = "Makasih!"
+	elseif data.state == "FRAUD_REJECTED" then
+		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(214, 69, 69)
+		vis.badgeLabel.Text = "DITOLAK"
+		vis.nameLabel.Text = "Ketahuan!"
 	elseif data.state == "LEAVING_ANGRY" then
 		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(214, 69, 69)
 		vis.badgeLabel.Text = "KESAL"
 		vis.nameLabel.Text = "Kelamaan!"
+	elseif data.state == "POSTPONED" or data.isPostponed == true or data.postponed == true or data.postponedUntil ~= nil then
+		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(224, 123, 40)
+		vis.badgeLabel.Text = "TUNDA"
+		vis.nameLabel.Text = data.displayName
+	elseif data.order.isVIP then
+		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(229, 160, 0)
+		vis.badgeLabel.Text = "★ VIP"
+		vis.nameLabel.Text = data.displayName
 	else
 		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(19, 138, 99)
 		vis.badgeLabel.Text = shortTag
@@ -572,6 +652,7 @@ local function upsertVisual(data: ClientState.ClientCustomer)
 			targetCFrame = targetCf,
 			isMoving = true,
 			playingWalk = false,
+			playingSit = false,
 			data = data,
 			billboard = bb,
 			pillCard = card,
@@ -592,6 +673,9 @@ local function upsertVisual(data: ClientState.ClientCustomer)
 				setRigMotionState(vis, true)
 			else
 				vis.targetCFrame = targetCf
+				if not vis.isMoving then
+					setRigMotionState(vis, false)
+				end
 			end
 		end
 	end
@@ -616,9 +700,13 @@ local function updatePatienceVisual(vis: ActiveVisual, now: number)
 	end
 
 	local drainFactor = 0
-	if data.state == "QUEUING_STANDING" or data.state == "WAITING_INPUT" then
+	if data.state == "POSTPONED" or data.isPostponed == true or data.postponed == true or data.postponedUntil ~= nil or data.state == "FRAUD_REJECTED" then
+		drainFactor = 0
+	elseif data.state == "QUEUING_STANDING" or data.state == "WAITING_INPUT" then
 		drainFactor = 1.0
-	elseif data.state == "CASH_HANDLING" then
+	elseif data.state == "QUEUING_SEATED" then
+		drainFactor = 0.65
+	elseif data.state == "CASH_HANDLING" or data.state == "AWAITING_PAYMENT" then
 		drainFactor = 0.35
 	end
 
@@ -1387,6 +1475,231 @@ local function stepChatGroups(now: number, camPos: Vector3)
 	end
 end
 
+-- =============================================================================
+-- R15 KARYAWAN KASIR OTOMATIS (Employees.kasir_npc_default di Counter_2 & Counter_3)
+-- =============================================================================
+
+local function findCounterFolderInPlot(plot: Model, counterIndex: number): Instance?
+	local targetName = "Counter_" .. tostring(counterIndex)
+	local counters = plot:FindFirstChild("Counters")
+	if counters then
+		local direct = counters:FindFirstChild(targetName)
+		if direct then
+			return direct
+		end
+	end
+	local expZones = plot:FindFirstChild("ExpansionZones")
+	if expZones then
+		local inWing = expZones:FindFirstChild(targetName, true)
+		if inWing then
+			return inWing
+		end
+	end
+	return nil
+end
+
+local function hasServerRenderedEmployeeRig(counterFolder: Instance): boolean
+	for _, ch in ipairs(counterFolder:GetChildren()) do
+		if ch:IsA("Model") and ch:FindFirstChildOfClass("Humanoid") then
+			return true
+		end
+	end
+	return false
+end
+
+local function acquireEmployeePrefab(): Model?
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	if not assets then
+		return nil
+	end
+	local empFolder = assets:FindFirstChild("Employees") or assets:FindFirstChild("EmployeeRigs")
+	if empFolder then
+		local prefab = empFolder:FindFirstChild("kasir_npc_default") or empFolder:FindFirstChildOfClass("Model")
+		if prefab and prefab:IsA("Model") then
+			return prefab
+		end
+	end
+	local custFolder = assets:FindFirstChild("Customers") or assets:FindFirstChild("CustomerRigs")
+	local fb = custFolder and (custFolder:FindFirstChild("karyawan_qris") or custFolder:FindFirstChildOfClass("Model"))
+	if fb and fb:IsA("Model") then
+		return fb
+	end
+	return nil
+end
+
+local function attachEmployeeTag(rig: Model, counterIndex: number, customName: string?)
+	local head = rig:FindFirstChild("Head") or rig.PrimaryPart
+	if not head or not head:IsA("BasePart") then
+		return
+	end
+	local old = rig:FindFirstChild("EmployeeTag", true)
+	if old then
+		old:Destroy()
+	end
+	local bb = Instance.new("BillboardGui")
+	bb.Name = "EmployeeTag"
+	bb.Size = UDim2.fromScale(2.5, 0.38)
+	bb.StudsOffset = Vector3.new(0, 1.38, 0)
+	bb.AlwaysOnTop = false
+	bb.MaxDistance = 24
+	bb.LightInfluence = 0
+	bb.Adornee = head
+	bb.Parent = rig
+
+	local pill = Instance.new("Frame")
+	pill.Size = UDim2.fromScale(1, 1)
+	pill.BackgroundColor3 = Color3.fromRGB(19, 138, 99)
+	pill.BackgroundTransparency = 0.08
+	pill.BorderSizePixel = 0
+	pill.Parent = bb
+	local cr = Instance.new("UICorner")
+	cr.CornerRadius = UDim.new(0.35, 0)
+	cr.Parent = pill
+	local st = Instance.new("UIStroke")
+	st.Color = Color3.fromRGB(246, 224, 128)
+	st.Thickness = 1.4
+	st.Parent = pill
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.fromScale(0.92, 0.80)
+	lbl.Position = UDim2.fromScale(0.04, 0.10)
+	lbl.BackgroundTransparency = 1
+	lbl.AutoLocalize = false
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextColor3 = Color3.fromRGB(255, 252, 236)
+	lbl.TextScaled = true
+	lbl.Text = if typeof(customName) == "string" and customName ~= ""
+		then customName
+		else ("Kasir Loket " .. tostring(counterIndex))
+	lbl.Parent = pill
+end
+
+local function destroyEmployeeVisual(key: string)
+	local ev = employeeVisuals[key]
+	if not ev then
+		return
+	end
+	employeeVisuals[key] = nil
+	if ev.anim.idleTrack and ev.anim.idleTrack.IsPlaying then
+		ev.anim.idleTrack:Stop(0)
+	end
+	rigAnims[ev.rig] = nil
+	if ev.rig.Parent then
+		ev.rig:Destroy()
+	end
+end
+
+local function syncEmployeeVisuals()
+	if not worldContainer then
+		return
+	end
+	local desired: { [string]: { plotIndex: number, counterIndex: number } } = {}
+	local myPlotIdx = ClientState.getMyPlotIndex()
+	local myHired = math.max(ClientState.getUpgradeLevel("hire_kasir"), ClientState.getUpgradeLevel("employee_count"))
+
+	local plotsFolder = Workspace:FindFirstChild("Plots")
+	if plotsFolder then
+		for idx = 1, 6 do
+			local plot = plotsFolder:FindFirstChild("Plot_" .. tostring(idx))
+			if plot and plot:IsA("Model") then
+				local attrHired = tonumber(plot:GetAttribute("ActiveEmployeeCount"))
+					or tonumber(plot:GetAttribute("HireKasir"))
+					or tonumber(plot:GetAttribute("EmployeeCount"))
+					or 0
+				local count = if myPlotIdx == idx then math.max(myHired, attrHired) else attrHired
+				for _, cIdx in ipairs({ 2, 3 }) do
+					local cFolder = findCounterFolderInPlot(plot, cIdx)
+					local hasEmpAttr = cFolder ~= nil and cFolder:GetAttribute("HasEmployee") == true
+					if hasEmpAttr or count >= (cIdx - 1) then
+						desired[tostring(idx) .. "_" .. tostring(cIdx)] = { plotIndex = idx, counterIndex = cIdx }
+					end
+				end
+			end
+		end
+	end
+
+	-- Hapus rig karyawan yang sudah tidak aktif
+	for key in pairs(employeeVisuals) do
+		if not desired[key] then
+			destroyEmployeeVisual(key)
+		end
+	end
+
+	-- Pasang / sinkronkan R15 kasir_npc_default di Counter_2 & Counter_3
+	for key, spec in pairs(desired) do
+		local plot = getPlot(spec.plotIndex)
+		local cFolder = if plot then findCounterFolderInPlot(plot, spec.counterIndex) else nil
+		if not cFolder then
+			continue
+		end
+
+		if hasServerRenderedEmployeeRig(cFolder) then
+			-- Server sudah merender rig R15 penuh di counter ini -> jangan duplikasi
+			if employeeVisuals[key] then
+				destroyEmployeeVisual(key)
+			end
+			continue
+		end
+
+		local empSpot = cFolder:FindFirstChild("EmployeeSpot")
+		local custSpot = cFolder:FindFirstChild("CustomerSpot")
+		if not empSpot or not empSpot:IsA("BasePart") then
+			continue
+		end
+
+		local existing = employeeVisuals[key]
+		if existing and existing.rig.Parent then
+			continue
+		elseif existing then
+			destroyEmployeeVisual(key)
+		end
+
+		local prefab = acquireEmployeePrefab()
+		if not prefab then
+			continue
+		end
+
+		local rig = prefab:Clone()
+		rig.Name = string.format("KasirNPC_P%d_C%d", spec.plotIndex, spec.counterIndex)
+		local hip = measureHipOffset(rig)
+		rig:SetAttribute("MeasuredHipOffset", hip)
+
+		local floorY = empSpot.Position.Y - empSpot.Size.Y * 0.5
+		local rootPos = Vector3.new(empSpot.Position.X, floorY + hip, empSpot.Position.Z)
+		local lookDir = empSpot.CFrame.LookVector
+		if custSpot and custSpot:IsA("BasePart") then
+			local delta = Vector3.new(custSpot.Position.X - empSpot.Position.X, 0, custSpot.Position.Z - empSpot.Position.Z)
+			if delta.Magnitude > 0.1 then
+				lookDir = delta.Unit
+			end
+		else
+			lookDir = Vector3.new(lookDir.X, 0, lookDir.Z)
+			if lookDir.Magnitude < 0.05 then
+				lookDir = Vector3.new(0, 0, -1)
+			else
+				lookDir = lookDir.Unit
+			end
+		end
+
+		rig:PivotTo(CFrame.lookAt(rootPos, rootPos + lookDir))
+		rig.Parent = worldContainer
+
+		local animBundle = prepareRigAnimator(rig, false)
+		if animBundle.idleTrack then
+			animBundle.idleTrack:Play(0.2, 1, 0.96)
+		end
+		local empNameAttr = cFolder:GetAttribute("EmployeeName")
+		attachEmployeeTag(rig, spec.counterIndex, if typeof(empNameAttr) == "string" then empNameAttr else nil)
+
+		employeeVisuals[key] = {
+			rig = rig,
+			anim = animBundle,
+			plotIndex = spec.plotIndex,
+			counterIndex = spec.counterIndex,
+		}
+	end
+end
+
 function CustomerVisualController.init()
 	local existing = Workspace:FindFirstChild("ClientCustomerPool")
 	if existing and existing:IsA("Folder") then
@@ -1413,9 +1726,17 @@ function CustomerVisualController.init()
 		end)
 	end
 
+	if not stateListenerRegistered then
+		stateListenerRegistered = true
+		ClientState.onStateChanged(function()
+			syncEmployeeVisuals()
+		end)
+	end
+
 	for _, cust in pairs(ClientState.getAllCustomers()) do
 		upsertVisual(cust)
 	end
+	syncEmployeeVisuals()
 
 	local speed = CustomersConfig.WalkSpeedStudsPerSec
 	if renderConn then
@@ -1500,6 +1821,9 @@ function CustomerVisualController.destroy()
 	clearAmbientState()
 	for id in pairs(activeVisuals) do
 		removeVisual(id)
+	end
+	for key in pairs(employeeVisuals) do
+		destroyEmployeeVisual(key)
 	end
 	for _, pool in pairs(rigPools) do
 		for _, pooledRig in ipairs(pool) do

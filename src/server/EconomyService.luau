@@ -1,14 +1,20 @@
 --!strict
 -- EconomyService.luau
--- Sumber kebenaran server untuk saldo Rupiah, reputasi, baki pecahan kembalian (drawerStock),
--- nama loket pilihan pemain (preset aman + filter TextService), perhitungan komisi/tip, dan pembelian upgrade.
+-- Sumber kebenaran server (Milestone 2) untuk:
+-- 1. Saldo komisi Rupiah (`cash`), reputasi, nama loket (preset + filter TextService), dan pengaturan pemain.
+-- 2. Pembelian seluruh 12 upgrade dengan validasi ketat (anti-NaN, maxLevel, prerequisite eksplisit).
+-- 3. Accounting uang pecahan fisik `drawerStock` NYATA (DP kembalian terbatas, Permen Darurat Rp250/butir <= Rp2.000, QRIS).
+-- 4. Penukaran uang pecahan di 4 `Workspace.Map.ExchangePoints` (validasi jarak Character <= 22 studs, konservasi nilai 1:1, biaya admin).
+-- 5. Gaji periodik karyawan R15, nampan kas pegawai (`employeeTrayCash`), dan `syncState` dengan metadata dinamis M2.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TextService = game:GetService("TextService")
+local Workspace = game:GetService("Workspace")
 
 local Types = require(ReplicatedStorage.Shared.Types)
 local DenominationsConfig = require(ReplicatedStorage.Shared.Config.DenominationsConfig)
+local EmployeesConfig = require(ReplicatedStorage.Shared.Config.EmployeesConfig)
 local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
 
@@ -17,12 +23,27 @@ local PlotService = require(script.Parent.PlotService)
 
 local EconomyService = {}
 
--- Upgrade yang dibuka untuk inspeksi & pembelian di Upgrade Drawer (termasuk perluasan kavling 68x56)
-EconomyService.M1_ENABLED_UPGRADES = {
+EconomyService.PERMEN_UNIT_COST = DenominationsConfig.PermenFallback.CostPerCandyRupiah -- Rp250 / butir
+EconomyService.PERMEN_MAX_SHORTFALL = DenominationsConfig.PermenFallback.MaxShortfallRupiah -- Rp2.000
+EconomyService.PERMEN_COVER_PER_CANDY = DenominationsConfig.PermenFallback.RupiahCoveredPerCandy -- Rp500 / butir
+
+-- Seluruh 12 upgrade dibuka di Milestone 2 (kompatibel untuk ShopModal 4-tab & UpgradeDrawer)
+EconomyService.M2_ENABLED_UPGRADES = {
 	sign_level = true,
 	pc_level = true,
+	printer_level = true,
+	ac_level = true,
+	seating_level = true,
+	drawer_level = true,
+	counter_unlock = true,
 	plot_expand = true,
+	hire_kasir = true,
+	qris_unlock = true,
+	router_backup = true,
+	stabilizer_listrik = true,
 }
+
+EconomyService.M1_ENABLED_UPGRADES = EconomyService.M2_ENABLED_UPGRADES
 
 EconomyService.LOKET_NAME_PRESETS = {
 	"Loket Berkah",
@@ -35,6 +56,20 @@ EconomyService.LOKET_NAME_PRESETS = {
 
 local CUSTOM_NAME_COOLDOWN_SEC = if RunService:IsStudio() then 15 else 60
 local PRESET_NAME_COOLDOWN_SEC = 0.5
+local MAX_NOTES_PER_TX = 500
+local MAX_DP_CHANGE_UNITS = 2500 -- hingga Rp2.500.000 dalam satuan ribuan
+
+local DEFAULT_SURGE_INFO: Types.SurgeInfo = {
+	dayName = "Hari Biasa",
+	title = "Info Warga: Tagihan listrik & pulsa warga kampung ramai lancar!",
+	headline = "Info Warga: Tagihan listrik & pulsa warga kampung ramai lancar!",
+	description = "Semua layanan loket PPOB berjalan normal hari ini.",
+	serviceIds = { "token_listrik", "pulsa" },
+	boostedService = "token_listrik",
+	spawnMultiplier = 1.0,
+	commissionMultiplier = 1.0,
+	active = false,
+}
 
 local presetAllowlistMap: { [string]: string } = {}
 for _, presetName in ipairs(EconomyService.LOKET_NAME_PRESETS) do
@@ -42,11 +77,21 @@ for _, presetName in ipairs(EconomyService.LOKET_NAME_PRESETS) do
 end
 
 local playerStore: { [Player]: Types.PlayerData } = {}
+local playerDynamicMeta: { [Player]: { [string]: any } } = {}
+local globalWorldMeta: { [string]: any } = {
+	dayTimeLabel = "Pagi Cerah (08:00)",
+	surgeInfo = DEFAULT_SURGE_INFO,
+}
+local metaProviders: { (Player, number?) -> { [string]: any }? } = {}
+
 local lastCustomNameAt: { [Player]: number } = {}
 local lastPresetNameAt: { [Player]: number } = {}
 local nameFilterInFlight: { [Player]: boolean } = {}
+local exchangeCooldowns: { [Player]: { [string]: number } } = {}
+
 local validDenomMap: { [string]: number } = {}
 local sortedDenomsDesc: { number } = {}
+local sortedDenomUnitsDesc: { number } = {}
 
 local remotesFolder: Folder? = nil
 
@@ -57,30 +102,183 @@ end
 table.sort(sortedDenomsDesc, function(a, b)
 	return a > b
 end)
+for _, denom in ipairs(sortedDenomsDesc) do
+	table.insert(sortedDenomUnitsDesc, math.floor(denom / 1000))
+end
+
+local function isFiniteNumber(n: any): boolean
+	return typeof(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge
+end
+
+local function isFiniteWholeNumber(n: any): boolean
+	return isFiniteNumber(n) and math.floor(n :: number) == (n :: number)
+end
 
 local function cloneDrawerStock(stock: Types.DrawerStock): Types.DrawerStock
 	local copy: Types.DrawerStock = {}
-	for k, v in pairs(stock) do
-		copy[k] = v
+	for _, denom in ipairs(DenominationsConfig.Values) do
+		local key = tostring(denom)
+		local raw = stock[key]
+		copy[key] = if isFiniteNumber(raw) then math.max(0, math.floor(raw)) else 0
 	end
 	return copy
 end
 
-local function cloneUpgrades(upgrades: Types.UpgradeLevels): Types.UpgradeLevels
-	return {
-		pc_level = upgrades.pc_level,
-		printer_level = upgrades.printer_level,
-		seating_level = upgrades.seating_level,
-		ac_level = upgrades.ac_level,
-		sign_level = upgrades.sign_level,
-		qris_unlock = upgrades.qris_unlock,
-		plot_expand = upgrades.plot_expand,
-		counter_unlock = upgrades.counter_unlock,
-		employee_count = upgrades.employee_count,
-		employee_speed = upgrades.employee_speed,
-		cash_drawer_cap = upgrades.cash_drawer_cap,
-		wifi_router = upgrades.wifi_router,
+local function sumDrawerValue(stock: Types.DrawerStock): number
+	local total = 0
+	for _, denom in ipairs(DenominationsConfig.Values) do
+		local qty = stock[tostring(denom)] or 0
+		if isFiniteNumber(qty) and qty > 0 then
+			total += denom * math.floor(qty)
+		end
+	end
+	return total
+end
+
+-- Menjamin ke-12 key upgrade M2 selalu valid + menjaga sinkronisasi key legacy M1 dari DataTemplate.
+local function normalizeUpgrades(rawUpgrades: any): Types.UpgradeLevels
+	local src: { [string]: any } = if typeof(rawUpgrades) == "table" then rawUpgrades else {}
+
+	local function readClamped(id: string, fallbackVal: number?): number
+		local def = UpgradesConfig.getDefinition(id)
+		local minLv = if def then def.minLevel else 0
+		local maxLv = if def then def.maxLevel else 5
+		local v = src[id]
+		if not isFiniteNumber(v) and fallbackVal ~= nil then
+			v = fallbackVal
+		end
+		if not isFiniteNumber(v) then
+			v = minLv
+		end
+		return math.clamp(math.floor(v :: number), minLv, maxLv)
+	end
+
+	local legacyDrawer = if isFiniteNumber(src.cash_drawer_cap) then math.floor(src.cash_drawer_cap) else nil
+	local legacyHire = if isFiniteNumber(src.employee_count) then math.floor(src.employee_count) else nil
+	local legacyRouter = if isFiniteNumber(src.wifi_router) and (src.wifi_router :: number) >= 2 then 1 else nil
+
+	local signLv = readClamped("sign_level")
+	local pcLv = readClamped("pc_level")
+	local printerLv = readClamped("printer_level")
+	local acLv = readClamped("ac_level")
+	local seatingLv = readClamped("seating_level")
+	local drawerLv = readClamped("drawer_level", legacyDrawer)
+	local counterLv = readClamped("counter_unlock")
+	local expandLv = readClamped("plot_expand")
+	local hireLv = readClamped("hire_kasir", legacyHire)
+	local qrisLv = readClamped("qris_unlock")
+	local routerLv = readClamped("router_backup", legacyRouter)
+	local stabLv = readClamped("stabilizer_listrik")
+
+	local normalized: Types.UpgradeLevels = {
+		sign_level = signLv,
+		pc_level = pcLv,
+		printer_level = printerLv,
+		ac_level = acLv,
+		seating_level = seatingLv,
+		drawer_level = drawerLv,
+		counter_unlock = counterLv,
+		plot_expand = expandLv,
+		hire_kasir = hireLv,
+		qris_unlock = qrisLv,
+		router_backup = routerLv,
+		stabilizer_listrik = stabLv,
+		-- Alias kompatibilitas M1
+		cash_drawer_cap = drawerLv,
+		employee_count = hireLv,
+		wifi_router = 1 + routerLv,
+		employee_speed = 1 + hireLv,
 	}
+
+	-- Tulis balik ke tabel sumber bila memungkinkan agar referensi langsung juga konsisten
+	if typeof(rawUpgrades) == "table" then
+		for k, v in pairs(normalized :: { [string]: any }) do
+			rawUpgrades[k] = v
+		end
+	end
+
+	return normalized
+end
+
+local function cloneUpgrades(upgrades: Types.UpgradeLevels): { [string]: number }
+	local norm = normalizeUpgrades(upgrades)
+	local copy: { [string]: number } = {}
+	for k, v in pairs(norm :: { [string]: any }) do
+		if typeof(v) == "number" then
+			copy[k] = v
+		end
+	end
+	return copy
+end
+
+local function computePendingTrayTotal(pendingTrayCash: { [string]: number }?): number
+	if typeof(pendingTrayCash) ~= "table" then
+		return 0
+	end
+	local sum = 0
+	for _, amount in pairs(pendingTrayCash) do
+		if isFiniteNumber(amount) and amount > 0 then
+			sum += math.floor(amount)
+		end
+	end
+	return sum
+end
+
+local function normalizeSurgeInfo(rawSurge: any): Types.SurgeInfo
+	if typeof(rawSurge) == "string" and rawSurge ~= "" then
+		return {
+			dayName = "Hari Ini",
+			title = rawSurge,
+			headline = rawSurge,
+			description = rawSurge,
+			serviceIds = {},
+			spawnMultiplier = 1.0,
+			commissionMultiplier = 1.0,
+			active = true,
+		}
+	end
+	if typeof(rawSurge) ~= "table" then
+		return table.clone(DEFAULT_SURGE_INFO)
+	end
+	local title = if typeof(rawSurge.title) == "string" and rawSurge.title ~= ""
+		then rawSurge.title
+		elseif typeof(rawSurge.headline) == "string" and rawSurge.headline ~= "" then rawSurge.headline
+		elseif typeof(rawSurge.text) == "string" and rawSurge.text ~= "" then rawSurge.text
+		else DEFAULT_SURGE_INFO.title
+
+	local headline = if typeof(rawSurge.headline) == "string" and rawSurge.headline ~= ""
+		then rawSurge.headline
+		else title
+	local desc = if typeof(rawSurge.description) == "string" and rawSurge.description ~= ""
+		then rawSurge.description
+		else headline
+
+	local out = table.clone(rawSurge)
+	out.dayName = if typeof(rawSurge.dayName) == "string" then rawSurge.dayName else "Hari Ini"
+	out.title = title
+	out.headline = headline
+	out.description = desc
+	out.serviceIds = if typeof(rawSurge.serviceIds) == "table" then rawSurge.serviceIds else nil
+	out.boostedService = if typeof(rawSurge.boostedService) == "string"
+		then rawSurge.boostedService
+		elseif typeof(rawSurge.serviceId) == "string" then rawSurge.serviceId
+		else nil
+	local resolvedSpawnMult = if isFiniteNumber(rawSurge.spawnMultiplier)
+		then rawSurge.spawnMultiplier
+		elseif isFiniteNumber(rawSurge.spawnMult) then rawSurge.spawnMult
+		else 1.0
+	local resolvedCommMult = if isFiniteNumber(rawSurge.commissionMultiplier)
+		then rawSurge.commissionMultiplier
+		elseif isFiniteNumber(rawSurge.commissionMult) then rawSurge.commissionMult
+		elseif isFiniteNumber(rawSurge.multiplier) then rawSurge.multiplier
+		else 1.0
+	out.spawnMultiplier = resolvedSpawnMult
+	out.spawnMult = resolvedSpawnMult
+	out.commissionMultiplier = resolvedCommMult
+	out.commissionMult = resolvedCommMult
+	out.multiplier = resolvedCommMult
+	out.active = if typeof(rawSurge.active) == "boolean" then rawSurge.active else true
+	return (out :: any) :: Types.SurgeInfo
 end
 
 function EconomyService.init(remotes: Folder)
@@ -89,22 +287,79 @@ end
 
 function EconomyService.initPlayer(player: Player): Types.PlayerData
 	local data = DataTemplate.createDefault() :: Types.PlayerData
+	data.upgrades = normalizeUpgrades(data.upgrades)
+	data.drawerStock = cloneDrawerStock(data.drawerStock)
+	data.permenUsedCount = 0
+	data.restMode = false
+	data.speedBoostCooldownUntil = 0
+	if typeof(data.pendingTrayCash) ~= "table" then
+		data.pendingTrayCash = { ["1"] = 0, ["2"] = 0, ["3"] = 0 }
+	end
+
 	playerStore[player] = data
+	playerDynamicMeta[player] = {}
 	return data
 end
 
 function EconomyService.cleanupPlayer(player: Player)
 	playerStore[player] = nil
+	playerDynamicMeta[player] = nil
 	lastCustomNameAt[player] = nil
 	lastPresetNameAt[player] = nil
 	nameFilterInFlight[player] = nil
+	exchangeCooldowns[player] = nil
 end
 
 function EconomyService.getPlayerData(player: Player): Types.PlayerData?
-	return playerStore[player]
+	local data = playerStore[player]
+	if data then
+		normalizeUpgrades(data.upgrades)
+	end
+	return data
 end
 
-function EconomyService.syncState(player: Player, plotIndex: number?)
+-- Mendaftarkan provider metadata dinamis lintas service (opsional untuk WorldCycle/Disruption/Employee/PlotService)
+function EconomyService.registerMetaProvider(provider: (Player, number?) -> { [string]: any }?)
+	if typeof(provider) == "function" then
+		table.insert(metaProviders, provider)
+	end
+end
+
+-- Memperbarui metadata dunia global (mis. `dayTimeLabel` & `surgeInfo` dari WorldCycleService)
+function EconomyService.setWorldMeta(partialMeta: { [string]: any })
+	if typeof(partialMeta) ~= "table" then
+		return
+	end
+	for k, v in pairs(partialMeta) do
+		globalWorldMeta[k] = v
+	end
+end
+
+-- Memperbarui metadata spesifik pemain secara sticky tanpa langsung memicu FireClient
+function EconomyService.setPlayerMeta(player: Player, partialMeta: { [string]: any })
+	if typeof(partialMeta) ~= "table" then
+		return
+	end
+	local bucket = playerDynamicMeta[player]
+	if not bucket then
+		bucket = {}
+		playerDynamicMeta[player] = bucket
+	end
+	for k, v in pairs(partialMeta) do
+		bucket[k] = v
+	end
+	local data = playerStore[player]
+	if data then
+		if typeof(partialMeta.restMode) == "boolean" then
+			data.restMode = partialMeta.restMode
+		end
+		if isFiniteNumber(partialMeta.speedBoostCooldownUntil) then
+			data.speedBoostCooldownUntil = partialMeta.speedBoostCooldownUntil
+		end
+	end
+end
+
+function EconomyService.syncState(player: Player, plotIndex: number?, extraMeta: { [string]: any }?)
 	local data = playerStore[player]
 	if not data or not remotesFolder then
 		return
@@ -116,6 +371,92 @@ function EconomyService.syncState(player: Player, plotIndex: number?)
 
 	local resolvedPlotIndex = if plotIndex ~= nil then plotIndex else PlotService.getPlayerPlotIndex(player)
 	local gangName = if resolvedPlotIndex then PlotService.getPlotGangName(resolvedPlotIndex) else nil
+
+	if typeof(extraMeta) == "table" then
+		EconomyService.setPlayerMeta(player, extraMeta)
+	end
+
+	local mergedMeta: { [string]: any } = {}
+	for k, v in pairs(globalWorldMeta) do
+		mergedMeta[k] = v
+	end
+	for _, provider in ipairs(metaProviders) do
+		local ok, provided = pcall(provider, player, resolvedPlotIndex)
+		if ok and typeof(provided) == "table" then
+			for k, v in pairs(provided) do
+				mergedMeta[k] = v
+			end
+		end
+	end
+	local cached = playerDynamicMeta[player]
+	if cached then
+		for k, v in pairs(cached) do
+			mergedMeta[k] = v
+		end
+	end
+	if typeof(extraMeta) == "table" then
+		for k, v in pairs(extraMeta) do
+			mergedMeta[k] = v
+		end
+	end
+
+	-- Resolusi restMode: cek extraMeta/cache -> atribut Plot -> PlayerData
+	local resolvedRestMode = false
+	if typeof(mergedMeta.restMode) == "boolean" then
+		resolvedRestMode = mergedMeta.restMode
+	elseif resolvedPlotIndex then
+		local plotModel = PlotService.getPlotModel(resolvedPlotIndex)
+		local attrRest = if plotModel then plotModel:GetAttribute("RestMode") else nil
+		if typeof(attrRest) == "boolean" then
+			resolvedRestMode = attrRest
+		elseif typeof(data.restMode) == "boolean" then
+			resolvedRestMode = data.restMode
+		end
+	elseif typeof(data.restMode) == "boolean" then
+		resolvedRestMode = data.restMode
+	end
+	data.restMode = resolvedRestMode
+
+	-- Resolusi employeeTrayCash: pastikan selalu number >= 0 (kompatibel dengan `employeeTrayCash > 0` di HUD!)
+	local resolvedTrayCash = computePendingTrayTotal(data.pendingTrayCash)
+	local rawMetaTray = mergedMeta.employeeTrayCash
+	if isFiniteNumber(rawMetaTray) then
+		resolvedTrayCash = math.max(0, math.floor(rawMetaTray))
+	elseif typeof(rawMetaTray) == "table" then
+		resolvedTrayCash = computePendingTrayTotal(rawMetaTray)
+	end
+
+	local resolvedPendingMap: { [string]: number } = {
+		["1"] = math.max(0, math.floor((data.pendingTrayCash and data.pendingTrayCash["1"]) or 0)),
+		["2"] = math.max(0, math.floor((data.pendingTrayCash and data.pendingTrayCash["2"]) or 0)),
+		["3"] = math.max(0, math.floor((data.pendingTrayCash and data.pendingTrayCash["3"]) or 0)),
+	}
+	if typeof(rawMetaTray) == "table" then
+		for k, v in pairs(rawMetaTray) do
+			if isFiniteNumber(v) then
+				resolvedPendingMap[tostring(k)] = math.max(0, math.floor(v))
+			end
+		end
+	end
+
+	local resolvedDayLabel = if typeof(mergedMeta.dayTimeLabel) == "string" and mergedMeta.dayTimeLabel ~= ""
+		then mergedMeta.dayTimeLabel
+		else "Pagi Cerah (08:00)"
+
+	local resolvedDisruptions: { [string]: any } = {}
+	if typeof(mergedMeta.disruptions) == "table" then
+		for k, v in pairs(mergedMeta.disruptions) do
+			resolvedDisruptions[k] = v
+		end
+	end
+
+	local resolvedSpeedCooldown = if isFiniteNumber(mergedMeta.speedBoostCooldownUntil)
+		then mergedMeta.speedBoostCooldownUntil :: number
+		else (data.speedBoostCooldownUntil or 0)
+
+	local resolvedPermenCount = if isFiniteNumber(mergedMeta.permenUsedCount)
+		then math.max(0, math.floor(mergedMeta.permenUsedCount))
+		else math.max(0, math.floor(data.permenUsedCount or 0))
 
 	stateSync:FireClient(player, {
 		loketName = data.loketName,
@@ -133,7 +474,21 @@ function EconomyService.syncState(player: Player, plotIndex: number?)
 			lowGraphics = data.settings.lowGraphics,
 		},
 		plotIndex = resolvedPlotIndex,
-		m1EnabledUpgrades = EconomyService.M1_ENABLED_UPGRADES,
+		m1EnabledUpgrades = EconomyService.M2_ENABLED_UPGRADES,
+		m2EnabledUpgrades = EconomyService.M2_ENABLED_UPGRADES,
+		enabledUpgrades = EconomyService.M2_ENABLED_UPGRADES,
+		dayTimeLabel = resolvedDayLabel,
+		clockTime = if isFiniteNumber(mergedMeta.clockTime) then mergedMeta.clockTime else nil,
+		surgeInfo = normalizeSurgeInfo(mergedMeta.surgeInfo),
+		disruptions = resolvedDisruptions,
+		employeeTrayCash = resolvedTrayCash,
+		pendingTrayCash = resolvedPendingMap,
+		activeEmployees = if isFiniteNumber(mergedMeta.activeEmployees)
+			then math.max(0, math.floor(mergedMeta.activeEmployees))
+			else (data.upgrades.hire_kasir or 0),
+		restMode = resolvedRestMode,
+		speedBoostCooldownUntil = resolvedSpeedCooldown,
+		permenUsedCount = resolvedPermenCount,
 	})
 end
 
@@ -150,22 +505,88 @@ function EconomyService.sendToast(player: Player, level: "info" | "warn" | "erro
 	end
 end
 
--- Memecah uang bayaran pelanggan menjadi pecahan Rupiah nyata (100k, 50k, 20k, dst.)
-function EconomyService.decomposeAmountToNotes(amount: number): Types.DrawerStock
+-- Memecah nominal Rupiah menjadi pecahan uang kertas nyata (opsional dibatasi pecahan <= maxDenomAllowed).
+function EconomyService.decomposeAmountToNotes(amount: number, maxDenomAllowed: number?): Types.DrawerStock
 	local notes: Types.DrawerStock = {}
+	if not isFiniteNumber(amount) or amount <= 0 then
+		return notes
+	end
+	local cap = if isFiniteNumber(maxDenomAllowed) then (maxDenomAllowed :: number) else math.huge
 	local remaining = math.max(0, math.floor(amount))
 	for _, denom in ipairs(sortedDenomsDesc) do
-		local count = math.floor(remaining / denom)
-		if count > 0 then
-			notes[tostring(denom)] = count
-			remaining -= count * denom
+		if denom <= cap then
+			local count = math.floor(remaining / denom)
+			if count > 0 then
+				notes[tostring(denom)] = count
+				remaining -= count * denom
+			end
 		end
 	end
 	return notes
 end
 
--- Mengecek apakah stok laci kas saat ini mampu membentuk kembalian persis `targetChange`
+-- Bounded Coin-Change DP dalam satuan Rp1.000:
+-- Mengembalikan array jangkauan `0..maxUnits` beserta rekonstruksi lembar uang yang dipakai tanpa melebihi stok laci.
+local function runBoundedChangeDP(
+	stock: Types.DrawerStock,
+	maxUnits: number
+): ({ [number]: boolean }, { [number]: number }, { [number]: number })
+	local reachable: { [number]: boolean } = { [0] = true }
+	local prevUnit: { [number]: number } = {}
+	local usedDenomUnit: { [number]: number } = {}
+
+	if maxUnits <= 0 then
+		return reachable, prevUnit, usedDenomUnit
+	end
+
+	for idx, denom in ipairs(sortedDenomsDesc) do
+		local dUnit = sortedDenomUnitsDesc[idx]
+		if dUnit <= maxUnits then
+			local rawAvail = stock[tostring(denom)]
+			local avail = if isFiniteNumber(rawAvail) then math.max(0, math.floor(rawAvail)) else 0
+			local maxNeededCopies = math.min(avail, math.floor(maxUnits / dUnit))
+			for _ = 1, maxNeededCopies do
+				for u = maxUnits, dUnit, -1 do
+					if not reachable[u] and reachable[u - dUnit] then
+						reachable[u] = true
+						prevUnit[u] = u - dUnit
+						usedDenomUnit[u] = dUnit
+					end
+				end
+			end
+		end
+	end
+
+	return reachable, prevUnit, usedDenomUnit
+end
+
+local function reconstructPlanFromDP(
+	targetUnit: number,
+	prevUnit: { [number]: number },
+	usedDenomUnit: { [number]: number }
+): Types.DrawerStock
+	local plan: Types.DrawerStock = {}
+	local cur = targetUnit
+	local guard = 0
+	while cur > 0 and guard < 3000 do
+		guard += 1
+		local dUnit = usedDenomUnit[cur]
+		local pUnit = prevUnit[cur]
+		if not dUnit or pUnit == nil then
+			break
+		end
+		local key = tostring(dUnit * 1000)
+		plan[key] = (plan[key] or 0) + 1
+		cur = pUnit
+	end
+	return plan
+end
+
+-- Mengecek & menyusun kombinasi pecahan di `stock` yang membentuk tepat `targetChange` (Greedy fast-path + Bounded DP).
 function EconomyService.suggestChange(stock: Types.DrawerStock, targetChange: number): Types.DrawerStock?
+	if typeof(stock) ~= "table" or not isFiniteNumber(targetChange) then
+		return nil
+	end
 	if targetChange == 0 then
 		return {}
 	end
@@ -173,35 +594,254 @@ function EconomyService.suggestChange(stock: Types.DrawerStock, targetChange: nu
 		return nil
 	end
 
+	-- 1. Fast-path greedy
 	local remaining = targetChange
-	local plan: Types.DrawerStock = {}
-
+	local greedyPlan: Types.DrawerStock = {}
 	for _, denom in ipairs(sortedDenomsDesc) do
 		if remaining <= 0 then
 			break
 		end
 		local key = tostring(denom)
-		local avail = stock[key] or 0
+		local rawAvail = stock[key]
+		local avail = if isFiniteNumber(rawAvail) then math.max(0, math.floor(rawAvail)) else 0
 		if avail > 0 and denom <= remaining then
 			local useCount = math.min(avail, math.floor(remaining / denom))
 			if useCount > 0 then
-				plan[key] = useCount
+				greedyPlan[key] = useCount
 				remaining -= useCount * denom
 			end
 		end
 	end
-
 	if remaining == 0 then
-		return plan
+		return greedyPlan
 	end
+
+	-- 2. Bounded Coin-Change DP (menangani kasus seperti kembalian 6k dengan stok {5k=1, 2k=3, 1k=0}!)
+	local targetUnits = math.floor(targetChange / 1000)
+	if targetUnits > MAX_DP_CHANGE_UNITS then
+		return nil
+	end
+	local reachable, prevUnit, usedDenomUnit = runBoundedChangeDP(stock, targetUnits)
+	if reachable[targetUnits] then
+		return reconstructPlanFromDP(targetUnits, prevUnit, usedDenomUnit)
+	end
+
 	return nil
 end
 
-function EconomyService.canMakeChange(stock: Types.DrawerStock, targetChange: number): boolean
-	return EconomyService.suggestChange(stock, targetChange) ~= nil
+function EconomyService.canMakeExactChange(drawerStock: Types.DrawerStock, changeAmount: number): boolean
+	return EconomyService.suggestChange(drawerStock, changeAmount) ~= nil
 end
 
--- Validasi 100% di server atas pecahan kembalian yang dipilih pemain
+-- Alias kompatibilitas M1
+EconomyService.canMakeChange = EconomyService.canMakeExactChange
+
+-- Merencanakan pembayaran kembalian darurat dengan Permen (hanya valid bila terdapat kombinasi uang laci
+-- yang menyisakan kekurangan `1 <= sisa <= Rp2.000`).
+function EconomyService.planPermenFallback(
+	drawerStock: Types.DrawerStock,
+	changeAmount: number
+): (boolean, Types.DrawerStock?, number, number)
+	if typeof(drawerStock) ~= "table" or not isFiniteNumber(changeAmount) then
+		return false, nil, 0, 0
+	end
+	local cleanChange = math.floor(changeAmount)
+	if cleanChange <= 0 then
+		return false, nil, 0, 0
+	end
+
+	local maxCashFloor = math.max(0, cleanChange - EconomyService.PERMEN_MAX_SHORTFALL)
+	local ceilingUnits = math.min(MAX_DP_CHANGE_UNITS, math.floor((cleanChange - 1) / 1000))
+
+	if ceilingUnits < 0 then
+		-- changeAmount < 1000 (mis. Rp500) -> 0 uang kertas + seluruhnya permen
+		local permenCount = math.max(1, math.ceil(cleanChange / EconomyService.PERMEN_COVER_PER_CANDY))
+		return true, {}, cleanChange, permenCount
+	end
+
+	local reachable, prevUnit, usedDenomUnit = runBoundedChangeDP(drawerStock, ceilingUnits)
+	local minUnit = math.ceil(maxCashFloor / 1000)
+
+	for u = ceilingUnits, minUnit, -1 do
+		if reachable[u] then
+			local cashCovered = u * 1000
+			local shortfall = cleanChange - cashCovered
+			if shortfall > 0 and shortfall <= EconomyService.PERMEN_MAX_SHORTFALL then
+				local plan = reconstructPlanFromDP(u, prevUnit, usedDenomUnit)
+				local permenCount = math.max(1, math.ceil(shortfall / EconomyService.PERMEN_COVER_PER_CANDY))
+				return true, plan, shortfall, permenCount
+			end
+		end
+	end
+
+	return false, nil, 0, 0
+end
+
+-- Mengecek apakah laci kas memenuhi syarat penyelamat `Permen Darurat` (sisa kekurangan kembalian <= Rp2.000).
+function EconomyService.hasEnoughForPermenFallback(
+	drawerStock: Types.DrawerStock,
+	changeAmount: number
+): (boolean, number, number, Types.DrawerStock?)
+	local ok, plan, shortfall, permenCount = EconomyService.planPermenFallback(drawerStock, changeAmount)
+	if not ok then
+		return false, 0, 0, nil
+	end
+	return true, shortfall, permenCount, plan
+end
+
+local function sanitizeNotesMap(rawNotes: any, allowZeroOrNil: boolean): (boolean, Types.DrawerStock?, number, string?)
+	if rawNotes == nil and allowZeroOrNil then
+		return true, {}, 0, nil
+	end
+	if isFiniteNumber(rawNotes) then
+		local amt = math.floor(rawNotes :: number)
+		if amt < 0 or amt % 1000 ~= 0 then
+			return false, nil, 0, "Nominal uang tunai harus kelipatan Rp1.000 yang valid."
+		end
+		return true, EconomyService.decomposeAmountToNotes(amt), amt, nil
+	end
+	if typeof(rawNotes) ~= "table" then
+		return false, nil, 0, "Format pecahan uang tidak valid."
+	end
+
+	local clean: Types.DrawerStock = {}
+	local totalRupiah = 0
+	local keyCount = 0
+
+	for rawKey, rawQty in pairs(rawNotes) do
+		keyCount += 1
+		if keyCount > 16 then
+			return false, nil, 0, "Terlalu banyak entri pecahan."
+		end
+		local strKey = if typeof(rawKey) == "number" and isFiniteWholeNumber(rawKey)
+			then tostring(rawKey)
+			elseif typeof(rawKey) == "string" then rawKey
+			else nil
+		if not strKey then
+			return false, nil, 0, "Kunci pecahan uang tidak valid."
+		end
+		local denomVal = validDenomMap[strKey]
+		if not denomVal then
+			return false, nil, 0, "Pecahan uang tidak dikenali."
+		end
+		if not isFiniteWholeNumber(rawQty) then
+			return false, nil, 0, "Jumlah lembar pecahan harus bilangan bulat."
+		end
+		local qty = rawQty :: number
+		if qty < 0 or qty > MAX_NOTES_PER_TX then
+			return false, nil, 0, "Jumlah lembar pecahan di luar batas wajar."
+		end
+		if qty > 0 then
+			clean[strKey] = (clean[strKey] or 0) + qty
+			totalRupiah += denomVal * qty
+		end
+	end
+
+	return true, clean, totalRupiah, nil
+end
+
+-- Accounting nyata `drawerStock`: menambahkan `tenderedNotes` dari pelanggan dan mengurangi `changeNotes` dari laci kasir.
+-- Menolak transaksi apabila stok laci tidak memiliki cukup lembar untuk `changeNotes` yang diminta.
+function EconomyService.applyCustomerCashPayment(
+	player: Player,
+	tenderedNotes: any,
+	changeNotes: any,
+	allowPermenFallback: boolean?
+): (boolean, string?, number)
+	local data = playerStore[player]
+	if not data then
+		return false, "Data pemain tidak ditemukan.", 0
+	end
+
+	local okTender, cleanTender, _tenderTotal, tenderErr = sanitizeNotesMap(tenderedNotes, true)
+	if not okTender or not cleanTender then
+		return false, tenderErr or "Uang bayaran pelanggan tidak valid.", 0
+	end
+
+	local resolvedChangePlan: Types.DrawerStock
+	local permenCountUsed = 0
+
+	if isFiniteNumber(changeNotes) then
+		local targetChange = math.floor(changeNotes :: number)
+		if targetChange < 0 then
+			return false, "Nominal kembalian tidak valid.", 0
+		elseif targetChange == 0 then
+			resolvedChangePlan = {}
+		else
+			local exactPlan = EconomyService.suggestChange(data.drawerStock, targetChange)
+			if exactPlan then
+				resolvedChangePlan = exactPlan
+			elseif allowPermenFallback == true then
+				local fbOk, fbPlan, _shortfall, fbPermen = EconomyService.planPermenFallback(data.drawerStock, targetChange)
+				if not fbOk or not fbPlan then
+					return false, "Pecahan kecil di laci kurang (sisa kekurangan melebihi batas Permen Darurat Rp2.000).", 0
+				end
+				resolvedChangePlan = fbPlan
+				permenCountUsed = fbPermen
+			else
+				return false, "Stok pecahan kembalian di laci tidak cukup! Tukar uang dulu atau pakai opsi penyelamat.", 0
+			end
+		end
+	else
+		local okChange, cleanChange, _changeTotal, changeErr = sanitizeNotesMap(changeNotes, true)
+		if not okChange or not cleanChange then
+			return false, changeErr or "Pecahan kembalian tidak valid.", 0
+		end
+		resolvedChangePlan = cleanChange
+	end
+
+	-- Cek ketersediaan setiap lembar kembalian terhadap drawerStock saat ini SEBELUM mutasi
+	for denomKey, qty in pairs(resolvedChangePlan) do
+		if qty > 0 then
+			local available = data.drawerStock[denomKey] or 0
+			if qty > available then
+				local denomVal = validDenomMap[denomKey] or 1000
+				return false, string.format(
+					"Stok pecahan %s di laci kurang (tersedia %d lembar).",
+					FormatUtil.formatRupiah(denomVal),
+					available
+				), 0
+			end
+		end
+	end
+
+	-- Commit atomik: kurangi changeNotes yang keluar dari laci, lalu tambahkan tenderedNotes dari pelanggan
+	for denomKey, qty in pairs(resolvedChangePlan) do
+		if qty > 0 then
+			data.drawerStock[denomKey] = math.max(0, (data.drawerStock[denomKey] or 0) - qty)
+		end
+	end
+	for denomKey, qty in pairs(cleanTender) do
+		if qty > 0 then
+			data.drawerStock[denomKey] = (data.drawerStock[denomKey] or 0) + qty
+		end
+	end
+
+	return true, nil, permenCountUsed
+end
+
+-- Helper praktis untuk menyelesaikan pembayaran tunai dengan Permen Darurat secara atomik.
+function EconomyService.applyPermenFallbackPayment(
+	player: Player,
+	tenderedNotes: any,
+	expectedChange: number
+): (boolean, string?, number, number)
+	local data = playerStore[player]
+	if not data then
+		return false, "Data pemain tidak ditemukan.", 0, 0
+	end
+	local fbOk, fbPlan, shortfall, permenCount = EconomyService.planPermenFallback(data.drawerStock, expectedChange)
+	if not fbOk or not fbPlan then
+		return false, "Permen Darurat hanya bisa menutup kekurangan kembalian maksimal Rp2.000!", 0, 0
+	end
+	local payOk, payErr = EconomyService.applyCustomerCashPayment(player, tenderedNotes, fbPlan, false)
+	if not payOk then
+		return false, payErr, 0, 0
+	end
+	return true, nil, permenCount, shortfall
+end
+
+-- Validasi 100% di server atas pecahan kembalian yang dipilih pemain di PaymentModal (M1 & M2 compatible)
 function EconomyService.validateAndApplyCashChange(
 	player: Player,
 	paidAmount: number,
@@ -212,38 +852,29 @@ function EconomyService.validateAndApplyCashChange(
 	if not data then
 		return false, "Data pemain tidak ditemukan."
 	end
-	if typeof(selectedNotes) ~= "table" then
-		return false, "Format pecahan kembalian tidak valid."
+	if not isFiniteWholeNumber(paidAmount) or paidAmount < 0 then
+		return false, "Nominal pembayaran pelanggan tidak valid."
+	end
+	if not isFiniteWholeNumber(expectedChange) or expectedChange < 0 then
+		return false, "Nominal kembalian target tidak valid."
 	end
 
-	local totalSelected = 0
-	local sanitized: { [string]: number } = {}
+	local okChange, sanitized, totalSelected, sanitizeErr = sanitizeNotesMap(selectedNotes, false)
+	if not okChange or not sanitized then
+		return false, sanitizeErr or "Format pecahan kembalian tidak valid."
+	end
 
-	for rawKey, rawQty in pairs(selectedNotes) do
-		if typeof(rawKey) ~= "string" or typeof(rawQty) ~= "number" then
-			return false, "Data pecahan tidak valid."
-		end
-		local denomVal = validDenomMap[rawKey]
-		if not denomVal then
-			return false, "Pecahan uang tidak dikenali."
-		end
-		if rawQty ~= rawQty or rawQty == math.huge or rawQty == -math.huge then
-			return false, "Jumlah lembar tidak valid."
-		end
-		if rawQty < 0 or math.floor(rawQty) ~= rawQty or rawQty > 500 then
-			return false, "Jumlah lembar pecahan harus bilangan bulat positif."
-		end
-		if rawQty > 0 then
-			local available = data.drawerStock[rawKey] or 0
-			if rawQty > available then
+	for denomKey, qty in pairs(sanitized) do
+		if qty > 0 then
+			local available = data.drawerStock[denomKey] or 0
+			if qty > available then
+				local denomVal = validDenomMap[denomKey] or 1000
 				return false, string.format(
 					"Stok pecahan %s di laci kurang (tersedia %d lembar).",
 					FormatUtil.formatRupiah(denomVal),
 					available
 				)
 			end
-			sanitized[rawKey] = rawQty
-			totalSelected += denomVal * rawQty
 		end
 	end
 
@@ -258,76 +889,243 @@ function EconomyService.validateAndApplyCashChange(
 		)
 	end
 
-	-- Commit atomik ke drawerStock: kurangi kembalian lalu masukkan uang bayaran pelanggan
-	for denomKey, qty in pairs(sanitized) do
-		data.drawerStock[denomKey] = (data.drawerStock[denomKey] or 0) - qty
-	end
-
 	local receivedNotes = EconomyService.decomposeAmountToNotes(paidAmount)
-	for denomKey, qty in pairs(receivedNotes) do
-		data.drawerStock[denomKey] = (data.drawerStock[denomKey] or 0) + qty
-	end
-
-	return true, nil
+	local applyOk, applyErr = EconomyService.applyCustomerCashPayment(player, receivedNotes, sanitized, false)
+	return applyOk, applyErr
 end
 
 export type RewardBreakdown = {
 	commission: number,
 	tip: number,
 	manualBonus: number,
+	permenCount: number?,
+	permenCost: number?,
 	totalCashEarned: number,
 	reputationGain: number,
 }
 
+export type PayoutResult = {
+	commission: number,
+	tip: number,
+	permenCount: number,
+	permenCost: number,
+	totalCashEarned: number,
+	netCash: number,
+	reputationDelta: number,
+	newCash: number,
+	newReputation: number,
+}
+
+-- Memberikan payout transaksi server-authoritative (komisi, tip, perubahan reputasi, potongan modal permen Rp250/butir).
+function EconomyService.grantTransactionPayout(
+	player: Player,
+	commission: number,
+	tip: number,
+	repDelta: number,
+	permenCount: number?
+): (PayoutResult?, number)
+	local data = playerStore[player]
+	if not data then
+		return nil, 0
+	end
+
+	local safeCommission = if isFiniteNumber(commission) then math.floor(commission) else 0
+	local safeTip = if isFiniteNumber(tip) then math.max(0, math.floor(tip)) else 0
+	local safeRepDelta = if isFiniteNumber(repDelta) then math.floor(repDelta) else 0
+	local safePermen = if isFiniteNumber(permenCount) and (permenCount :: number) > 0
+		then math.min(20, math.floor(permenCount :: number))
+		else 0
+
+	local permenCost = safePermen * EconomyService.PERMEN_UNIT_COST
+	local netCash = safeCommission + safeTip - permenCost
+
+	data.cash = math.max(0, data.cash + netCash)
+	if netCash > 0 then
+		data.lifetimeCommission += netCash
+	end
+	if safeCommission > 0 then
+		data.tutorialsCompleted += 1
+	end
+	if safePermen > 0 then
+		data.permenUsedCount = (data.permenUsedCount or 0) + safePermen
+	end
+	data.reputation = math.max(0, data.reputation + safeRepDelta)
+
+	return {
+		commission = safeCommission,
+		tip = safeTip,
+		permenCount = safePermen,
+		permenCost = permenCost,
+		totalCashEarned = netCash,
+		netCash = netCash,
+		reputationDelta = safeRepDelta,
+		newCash = data.cash,
+		newReputation = data.reputation,
+	}, netCash
+end
+
+-- Menghitung & memberikan reward penuh dari objek TransactionOrder (kompatibel penuh dengan M1 & M2).
 function EconomyService.awardTransactionReward(
 	player: Player,
 	order: Types.TransactionOrder,
 	patienceRatio: number,
 	archetypeTipMult: number,
 	usedManualIdpel: boolean,
-	billCountMatched: boolean
+	billCountMatched: boolean,
+	permenCount: number?,
+	extraTipMult: number?
 ): RewardBreakdown
 	local data = playerStore[player] :: Types.PlayerData
+	normalizeUpgrades(data.upgrades)
 
 	local expandTier = UpgradesConfig.plot_expand.tiers[data.upgrades.plot_expand] or UpgradesConfig.plot_expand.tiers[0]
 	local acTier = UpgradesConfig.ac_level.tiers[data.upgrades.ac_level] or UpgradesConfig.ac_level.tiers[0]
 
 	local branchMult = expandTier.commissionMult or 1.0
 	local rebirthMult = 1 + (data.rebirthCount * 0.75)
-	local baseCommission = order.baseCommission
+	local vipMult = if order.isVIP then 3.0 else 1.0
+	local baseCommission = if isFiniteNumber(order.baseCommission) then math.max(0, order.baseCommission) else 0
 
-	local finalCommission = math.floor(baseCommission * branchMult * rebirthMult)
+	local finalCommission = math.floor(baseCommission * vipMult * branchMult * rebirthMult)
 
-	local clampedRatio = math.clamp(patienceRatio, 0, 1)
-	local satisfactionFactor = 0.1 + (clampedRatio * 0.25)
+	local safeRatio = if isFiniteNumber(patienceRatio) then math.clamp(patienceRatio, 0, 1) else 0.5
+	local satisfactionFactor = 0.1 + (safeRatio * 0.25)
 	if billCountMatched then
 		satisfactionFactor += 0.05
 	end
-	local tip = math.floor(baseCommission * satisfactionFactor * archetypeTipMult * (acTier.tipMult or 1.0) * rebirthMult)
+	local safeArchTip = if isFiniteNumber(archetypeTipMult) then math.max(0, archetypeTipMult) else 1.0
+	local safeExtraTip = if isFiniteNumber(extraTipMult) and (extraTipMult :: number) > 0
+		then (extraTipMult :: number)
+		else 1.0
+	local vipTipMult = if order.isVIP then 2.0 else 1.0
+
+	local tip = math.floor(
+		baseCommission
+			* satisfactionFactor
+			* safeArchTip
+			* (acTier.tipMult or 1.0)
+			* vipTipMult
+			* safeExtraTip
+			* rebirthMult
+	)
 
 	local manualBonus = if usedManualIdpel then 500 else 0
-	local totalCashEarned = finalCommission + tip + manualBonus
 
 	local repGain = 2
-	if clampedRatio >= 0.5 then
+	if safeRatio >= 0.5 then
 		repGain += 1
 	end
 	if billCountMatched and order.billCount >= 2 then
 		repGain += 1
 	end
+	if order.isVIP then
+		repGain += 2
+	end
 
-	data.cash += totalCashEarned
-	data.lifetimeCommission += totalCashEarned
-	data.reputation += repGain
-	data.tutorialsCompleted += 1
+	local payout, _net = EconomyService.grantTransactionPayout(
+		player,
+		finalCommission + manualBonus,
+		tip,
+		repGain,
+		permenCount or order.permenCount
+	)
+	local permenUsed = if payout then payout.permenCount else 0
+	local permenCost = if payout then payout.permenCost else 0
+	local netEarned = if payout then payout.totalCashEarned else (finalCommission + tip + manualBonus)
 
 	return {
 		commission = finalCommission,
 		tip = tip,
 		manualBonus = manualBonus,
-		totalCashEarned = totalCashEarned,
+		permenCount = permenUsed,
+		permenCost = permenCost,
+		totalCashEarned = netEarned,
 		reputationGain = repGain,
 	}
+end
+
+-- Memotong gaji periodik pegawai R15 secara aman (tidak pernah membuat saldo minus).
+function EconomyService.deductEmployeeWage(player: Player, amount: number): (boolean, number)
+	local data = playerStore[player]
+	if not data then
+		return false, 0
+	end
+	if not isFiniteNumber(amount) then
+		return false, 0
+	end
+	local wage = math.floor(amount)
+	if wage <= 0 then
+		return true, 0
+	end
+	if data.cash < wage then
+		return false, 0
+	end
+	data.cash -= wage
+	return true, wage
+end
+
+-- Menambah uang hasil kerja pegawai R15 ke nampan kas counter (`Counter_2` / `Counter_3`) hingga batas MaxTrayCashPerCounter.
+function EconomyService.addEmployeeTrayCash(player: Player, counterIndex: number, amount: number): (number, boolean)
+	local data = playerStore[player]
+	if not data or not isFiniteWholeNumber(counterIndex) or not isFiniteNumber(amount) then
+		return 0, false
+	end
+	local addAmt = math.max(0, math.floor(amount))
+	if addAmt == 0 then
+		return 0, false
+	end
+	if typeof(data.pendingTrayCash) ~= "table" then
+		data.pendingTrayCash = { ["1"] = 0, ["2"] = 0, ["3"] = 0 }
+	end
+	local key = tostring(counterIndex)
+	local current = math.max(0, math.floor(data.pendingTrayCash[key] or 0))
+	local cap = EmployeesConfig.MaxTrayCashPerCounter
+	local nextVal = math.min(cap, current + addAmt)
+	local added = math.max(0, nextVal - current)
+	data.pendingTrayCash[key] = nextVal
+
+	local totalTray = computePendingTrayTotal(data.pendingTrayCash)
+	EconomyService.setPlayerMeta(player, { employeeTrayCash = totalTray })
+	return added, nextVal >= cap
+end
+
+-- Mengambil uang dari nampan kas pegawai (`counterIndex` tertentu atau seluruh nampan jika `nil`) ke `data.cash`.
+function EconomyService.collectEmployeeTrayCash(player: Player, counterIndex: number?): (number, string?)
+	local data = playerStore[player]
+	if not data then
+		return 0, "Data pemain tidak ditemukan."
+	end
+	if typeof(data.pendingTrayCash) ~= "table" then
+		data.pendingTrayCash = { ["1"] = 0, ["2"] = 0, ["3"] = 0 }
+		return 0, "Belum ada komisi pegawai di nampan."
+	end
+
+	local collected = 0
+	if counterIndex ~= nil then
+		if not isFiniteWholeNumber(counterIndex) then
+			return 0, "Nomor loket tidak valid."
+		end
+		local key = tostring(counterIndex)
+		local amt = math.max(0, math.floor(data.pendingTrayCash[key] or 0))
+		data.pendingTrayCash[key] = 0
+		collected = amt
+	else
+		for key, rawAmt in pairs(data.pendingTrayCash) do
+			local amt = if isFiniteNumber(rawAmt) then math.max(0, math.floor(rawAmt)) else 0
+			collected += amt
+			data.pendingTrayCash[key] = 0
+		end
+	end
+
+	if collected <= 0 then
+		return 0, "Nampan komisi pegawai masih kosong."
+	end
+
+	data.cash += collected
+	data.lifetimeCommission += collected
+	local remainingTotal = computePendingTrayTotal(data.pendingTrayCash)
+	EconomyService.setPlayerMeta(player, { employeeTrayCash = remainingTotal })
+	return collected, nil
 end
 
 function EconomyService.penalizeAngryLeave(player: Player)
@@ -338,6 +1136,370 @@ function EconomyService.penalizeAngryLeave(player: Player)
 	data.reputation = math.max(0, data.reputation - 1)
 end
 
+-- Validasi jarak server-authoritative terhadap `Workspace.Map.ExchangePoints[pointId]` (<= 22 studs!).
+local function validatePlayerDistanceToExchangePoint(
+	player: Player,
+	pointId: string,
+	pointCfg: DenominationsConfig.ExchangePointConfig
+): (boolean, string?)
+	local character = player.Character
+	if not character then
+		return false, "Karakter belum siap."
+	end
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	local hrp = character:FindFirstChild("HumanoidRootPart")
+	if not hum or hum.Health <= 0 or not hrp or not hrp:IsA("BasePart") then
+		return false, "Karakter tidak aktif."
+	end
+
+	local hrpPos = hrp.Position
+	if not isFiniteNumber(hrpPos.X) or not isFiniteNumber(hrpPos.Y) or not isFiniteNumber(hrpPos.Z) then
+		return false, "Posisi karakter tidak valid."
+	end
+
+	local maxRadius = pointCfg.radius or DenominationsConfig.ValidationRadiusStuds or 22
+	local mapFolder = Workspace:FindFirstChild("Map")
+	local exFolder = mapFolder and mapFolder:FindFirstChild("ExchangePoints")
+	local pointInst = exFolder and exFolder:FindFirstChild(pointId)
+
+	local bestDist = math.huge
+	if pointInst then
+		local promptPart = pointInst:FindFirstChild("PromptPart", true)
+		if promptPart and promptPart:IsA("BasePart") then
+			bestDist = math.min(bestDist, (hrpPos - promptPart.Position).Magnitude)
+		end
+		local npcAnchor = pointInst:FindFirstChild("NPCAnchor", true)
+		if npcAnchor and npcAnchor:IsA("BasePart") then
+			bestDist = math.min(bestDist, (hrpPos - npcAnchor.Position).Magnitude)
+		end
+		if pointInst:IsA("Model") then
+			bestDist = math.min(bestDist, (hrpPos - pointInst:GetPivot().Position).Magnitude)
+		elseif pointInst:IsA("BasePart") then
+			bestDist = math.min(bestDist, (hrpPos - pointInst.Position).Magnitude)
+		end
+	end
+
+	-- Fallback ke koordinat kontrak jika instance belum dimuat di mode tes terisolasi
+	if bestDist == math.huge then
+		bestDist = (hrpPos - pointCfg.position).Magnitude
+	end
+
+	if bestDist > maxRadius then
+		return false, string.format(
+			"Terlalu jauh dari %s! Jalan mendekat ke petugasnya dulu (maks %d studs).",
+			pointCfg.displayName,
+			maxRadius
+		)
+	end
+
+	return true, nil
+end
+
+-- Penukaran uang pecahan server-authoritative di 4 ExchangePoints kampung.
+-- Mendukung 3 pola pemanggilan:
+--   1) `handleExchangeCash(player, pointId, desiredDenom, batchCount)` (kontrak utama M2)
+--   2) `handleExchangeCash(player, pointId, giveDenom, count, receiveDenom)` (pola eksplisit 4-arg)
+--   3) `handleExchangeCash(player, { pointId = ..., desiredDenom = ..., batchCount = ... })`
+function EconomyService.handleExchangeCash(
+	player: Player,
+	arg1: any,
+	arg2: any,
+	arg3: any,
+	arg4: any
+): (boolean, string?, Types.DrawerStock?)
+	local data = playerStore[player]
+	if not data then
+		return false, "Data pemain tidak ditemukan.", nil
+	end
+	normalizeUpgrades(data.upgrades)
+
+	local pointId: any = arg1
+	local isExplicitFourArg = false
+	local desiredDenomRaw: any = arg2
+	local batchCountRaw: any = arg3
+	local explicitGiveDenomRaw: any = nil
+	local explicitGiveCountRaw: any = nil
+
+	if typeof(arg1) == "table" then
+		pointId = arg1.pointId
+		if arg1.giveDenom ~= nil and arg1.receiveDenom ~= nil then
+			isExplicitFourArg = true
+			explicitGiveDenomRaw = arg1.giveDenom
+			explicitGiveCountRaw = arg1.count or arg1.giveCount or 1
+			desiredDenomRaw = arg1.receiveDenom
+		else
+			desiredDenomRaw = arg1.desiredDenom or arg1.targetDenom or arg1.receiveDenom or arg1.denom
+			batchCountRaw = arg1.batchCount or arg1.batches or arg1.count or 1
+		end
+	elseif arg4 ~= nil then
+		isExplicitFourArg = true
+		explicitGiveDenomRaw = arg2
+		explicitGiveCountRaw = arg3
+		desiredDenomRaw = arg4
+	end
+
+	if typeof(pointId) ~= "string" then
+		return false, "Titik penukaran tidak valid.", nil
+	end
+	local pointCfg = DenominationsConfig.ExchangePoints[pointId]
+	if not pointCfg then
+		return false, "Lokasi tukar uang tidak dikenali.", nil
+	end
+
+	if data.upgrades.plot_expand < (pointCfg.minPlotExpand or 0) then
+		return false, string.format(
+			"%s baru melayani penukaran setelah perluasan loket Lv.%d!",
+			pointCfg.displayName,
+			pointCfg.minPlotExpand
+		), nil
+	end
+
+	local nearOk, nearErr = validatePlayerDistanceToExchangePoint(player, pointId, pointCfg)
+	if not nearOk then
+		return false, nearErr, nil
+	end
+
+	-- Cooldown anti-spam per titik penukaran
+	local now = os.clock()
+	local cdBucket = exchangeCooldowns[player]
+	if not cdBucket then
+		cdBucket = {}
+		exchangeCooldowns[player] = cdBucket
+	end
+	local lastAt = cdBucket[pointId] or 0
+	local cdSec = math.max(0.4, pointCfg.cooldownSec or 1.5)
+	if now - lastAt < cdSec then
+		local waitSec = math.max(1, math.ceil(cdSec - (now - lastAt)))
+		return false, string.format("Petugas %s sedang menghitung uang, tunggu %d dtk ya!", pointCfg.displayName, waitSec), nil
+	end
+
+	local desiredNum = if typeof(desiredDenomRaw) == "string" then tonumber(desiredDenomRaw) else desiredDenomRaw
+	if not isFiniteWholeNumber(desiredNum) then
+		return false, "Pecahan tujuan tidak valid.", nil
+	end
+	local desiredDenom = desiredNum :: number
+	local desiredKey = tostring(desiredDenom)
+	if not validDenomMap[desiredKey] then
+		return false, "Pecahan Rupiah tujuan tidak dikenali.", nil
+	end
+
+	local allowed = false
+	for _, allowedVal in ipairs(pointCfg.allowedReceive) do
+		if allowedVal == desiredDenom then
+			allowed = true
+			break
+		end
+	end
+	if not allowed then
+		return false, string.format(
+			"%s tidak menyediakan pecahan %s.",
+			pointCfg.displayName,
+			FormatUtil.formatRupiah(desiredDenom)
+		), nil
+	end
+
+	local adminFee = math.max(0, math.floor(pointCfg.adminFee or pointCfg.fee or 0))
+	if adminFee > 0 and data.cash < adminFee then
+		return false, string.format(
+			"Saldo komisi kurang untuk biaya admin %s (%s). Kamu bisa tukar gratis di Tukang Parkir atau Bank Kampung!",
+			pointCfg.displayName,
+			FormatUtil.formatRupiah(adminFee)
+		), nil
+	end
+
+	local drawerTier = UpgradesConfig.drawer_level.tiers[data.upgrades.drawer_level]
+		or UpgradesConfig.drawer_level.tiers[1]
+	local capMult = drawerTier.capMult or 1.0
+	local maxCapForTarget = math.floor((DenominationsConfig.BaseMaxPerDenom[desiredKey] or 35) * capMult)
+	local currentTargetStock = data.drawerStock[desiredKey] or 0
+
+	if isExplicitFourArg then
+		local giveNum = if typeof(explicitGiveDenomRaw) == "string"
+			then tonumber(explicitGiveDenomRaw)
+			else explicitGiveDenomRaw
+		local countNum = if typeof(explicitGiveCountRaw) == "string"
+			then tonumber(explicitGiveCountRaw)
+			else explicitGiveCountRaw
+
+		if not isFiniteWholeNumber(giveNum) or not isFiniteWholeNumber(countNum) then
+			return false, "Data pecahan yang diserahkan tidak valid.", nil
+		end
+		local giveDenom = giveNum :: number
+		local giveCount = countNum :: number
+		local giveKey = tostring(giveDenom)
+		if not validDenomMap[giveKey] or giveCount < 1 or giveCount > MAX_NOTES_PER_TX then
+			return false, "Jumlah pecahan yang diserahkan tidak valid.", nil
+		end
+		if giveDenom <= desiredDenom then
+			return false, "Pilih pecahan yang lebih besar untuk dipecah ke pecahan kecil!", nil
+		end
+		local totalValue = giveDenom * giveCount
+		if totalValue > pointCfg.maxValuePerVisit then
+			return false, string.format(
+				"Melebihi batas tukar %s (%s per transaksi).",
+				pointCfg.displayName,
+				FormatUtil.formatRupiah(pointCfg.maxValuePerVisit)
+			), nil
+		end
+		if totalValue % desiredDenom ~= 0 then
+			return false, "Nilai pecahan tidak habis dibagi pecahan tujuan.", nil
+		end
+		local availGive = data.drawerStock[giveKey] or 0
+		if availGive < giveCount then
+			return false, string.format(
+				"Stok pecahan %s di lacimu kurang (tersedia %d lembar).",
+				FormatUtil.formatRupiah(giveDenom),
+				availGive
+			), nil
+		end
+		local receiveNotes = math.floor(totalValue / desiredDenom)
+		if currentTargetStock + receiveNotes > maxCapForTarget then
+			return false, string.format(
+				"Sekat pecahan %s di laci penuh (maks %d lembar, upgrade Laci Kas untuk perbesar!).",
+				FormatUtil.formatRupiah(desiredDenom),
+				maxCapForTarget
+			), nil
+		end
+
+		data.drawerStock[giveKey] = availGive - giveCount
+		data.drawerStock[desiredKey] = currentTargetStock + receiveNotes
+		if adminFee > 0 then
+			data.cash = math.max(0, data.cash - adminFee)
+		end
+		cdBucket[pointId] = now
+		EconomyService.syncState(player)
+		return true, string.format(
+			"Berhasil memecah %d× %s menjadi %d× %s di %s!",
+			giveCount,
+			FormatUtil.formatRupiah(giveDenom),
+			receiveNotes,
+			FormatUtil.formatRupiah(desiredDenom),
+			pointCfg.displayName
+		), cloneDrawerStock(data.drawerStock)
+	end
+
+	-- Kontrak utama M2: `handleExchangeCash(player, pointId, desiredDenom, batchCount)`
+	local parsedBatch = if batchCountRaw == nil
+		then 1
+		elseif typeof(batchCountRaw) == "string" then tonumber(batchCountRaw)
+		else batchCountRaw
+	if not isFiniteWholeNumber(parsedBatch) then
+		return false, "Jumlah paket tukar harus bilangan bulat.", nil
+	end
+	local batchCount = parsedBatch :: number
+	local maxBatches = pointCfg.stockBatchesPerVisit or 5
+	if batchCount < 1 or batchCount > maxBatches then
+		return false, string.format(
+			"Jumlah tukar di %s harus antara 1 sampai %d paket.",
+			pointCfg.displayName,
+			maxBatches
+		), nil
+	end
+
+	local notesPerBatch = (pointCfg.batchNotes and pointCfg.batchNotes[desiredKey])
+		or math.max(1, math.floor((pointCfg.defaultBatchValue or 10000) / desiredDenom))
+	local requestedValue = desiredDenom * notesPerBatch * batchCount
+
+	-- Kumpulkan uang pecahan di laci yang nilainya > desiredDenom (mulai dari 100k -> 50k -> 20k -> dst.)
+	local takenNotes: Types.DrawerStock = {}
+	local collectedValue = 0
+	local highestTakenDenom = 0
+
+	for _, denom in ipairs(sortedDenomsDesc) do
+		if denom > desiredDenom and collectedValue < requestedValue then
+			local key = tostring(denom)
+			local avail = data.drawerStock[key] or 0
+			if avail > 0 then
+				local stillNeeded = requestedValue - collectedValue
+				local takeQty = math.min(avail, math.ceil(stillNeeded / denom))
+				if takeQty > 0 then
+					takenNotes[key] = takeQty
+					collectedValue += takeQty * denom
+					if denom > highestTakenDenom then
+						highestTakenDenom = denom
+					end
+				end
+			end
+		end
+	end
+
+	-- Anti-softlock: bila pemain minta 1 batch tapi total uang besarnya lebih kecil dari 1 batch penuh
+	-- (mis. hanya punya 1x Rp5.000 dan minta receh Rp1.000), pecah sebanyak yang ia punya!
+	local actualTargetValue = requestedValue
+	if collectedValue < requestedValue then
+		if batchCount == 1 and collectedValue >= desiredDenom then
+			actualTargetValue = math.floor(collectedValue / desiredDenom) * desiredDenom
+		else
+			return false, string.format(
+				"Pecahan uang besar (>%s) di lacimu belum cukup untuk ditukar.",
+				FormatUtil.formatRupiah(desiredDenom)
+			), nil
+		end
+	end
+
+	if actualTargetValue <= 0 or actualTargetValue > pointCfg.maxValuePerVisit then
+		return false, "Nominal penukaran melebihi batas kunjungan.", nil
+	end
+
+	local receiveNotesCount = math.floor(actualTargetValue / desiredDenom)
+	if currentTargetStock + receiveNotesCount > maxCapForTarget then
+		local roomLeft = math.max(0, maxCapForTarget - currentTargetStock)
+		if roomLeft <= 0 then
+			return false, string.format(
+				"Sekat laci untuk pecahan %s sudah penuh (%d/%d lembar)! Upgrade Laci Kas untuk menambah kapasitas.",
+				FormatUtil.formatRupiah(desiredDenom),
+				currentTargetStock,
+				maxCapForTarget
+			), nil
+		end
+		return false, string.format(
+			"Sekat pecahan %s hanya muat +%d lembar lagi (maks %d lembar).",
+			FormatUtil.formatRupiah(desiredDenom),
+			roomLeft,
+			maxCapForTarget
+		), nil
+	end
+
+	-- Kembalian selisih pecahan besar (mis. pecah 1x 50k untuk 20k receh -> sisa 30k kembali sebagai 20k + 10k)
+	local overage = collectedValue - actualTargetValue
+	local maxRemainderDenom = if highestTakenDenom > 1000 then (highestTakenDenom - 1) else 1000
+	local remainderNotes = EconomyService.decomposeAmountToNotes(overage, maxRemainderDenom)
+
+	-- Verifikasi ketat konservasi 1:1 nilai fisik drawerStock sebelum commit!
+	local beforeTotal = sumDrawerValue(data.drawerStock)
+	local nextDrawer = cloneDrawerStock(data.drawerStock)
+	for denomKey, qty in pairs(takenNotes) do
+		nextDrawer[denomKey] = math.max(0, (nextDrawer[denomKey] or 0) - qty)
+	end
+	nextDrawer[desiredKey] = (nextDrawer[desiredKey] or 0) + receiveNotesCount
+	for denomKey, qty in pairs(remainderNotes) do
+		nextDrawer[denomKey] = (nextDrawer[denomKey] or 0) + qty
+	end
+
+	if sumDrawerValue(nextDrawer) ~= beforeTotal then
+		return false, "Gagal memverifikasi keseimbangan pecahan kas. Coba jumlah lain.", nil
+	end
+
+	data.drawerStock = nextDrawer
+	if adminFee > 0 then
+		data.cash = math.max(0, data.cash - adminFee)
+	end
+	cdBucket[pointId] = now
+
+	EconomyService.syncState(player)
+	local feeSuffix = if adminFee > 0
+		then string.format(" (Admin -%s)", FormatUtil.formatRupiah(adminFee))
+		else " (Gratis Admin)"
+	return true, string.format(
+		"Tukar uang berhasil! +%d lembar %s dari %s%s.",
+		receiveNotesCount,
+		FormatUtil.formatRupiah(desiredDenom),
+		pointCfg.displayName,
+		feeSuffix
+	), cloneDrawerStock(data.drawerStock)
+end
+
+-- Pembelian seluruh 12 upgrade server-authoritative dengan pengecekan prerequisite, maxLevel, saldo, dan anti-NaN.
 function EconomyService.buyUpgrade(player: Player, upgradeId: any): (boolean, string?, number?)
 	local data = playerStore[player]
 	if not data then
@@ -346,43 +1508,54 @@ function EconomyService.buyUpgrade(player: Player, upgradeId: any): (boolean, st
 	if typeof(upgradeId) ~= "string" then
 		return false, "ID upgrade tidak valid.", nil
 	end
-	if not EconomyService.M1_ENABLED_UPGRADES[upgradeId] then
-		return false, "Upgrade ini belum dibuka di Milestone 1.", nil
+	if not EconomyService.M2_ENABLED_UPGRADES[upgradeId] then
+		return false, "Upgrade tersebut tidak tersedia.", nil
 	end
 
-	local upgradeDef = (UpgradesConfig :: any)[upgradeId]
+	local upgradeDef = UpgradesConfig.getDefinition(upgradeId)
 	if not upgradeDef then
 		return false, "Upgrade tidak ditemukan.", nil
 	end
 
-	local currentLevel = (data.upgrades :: any)[upgradeId] :: number?
-	if currentLevel == nil then
+	local normUpgrades = normalizeUpgrades(data.upgrades)
+	local currentLevel = (normUpgrades :: any)[upgradeId] :: number?
+	if currentLevel == nil or not isFiniteWholeNumber(currentLevel) then
 		return false, "Level upgrade tidak valid.", nil
 	end
 	if currentLevel >= upgradeDef.maxLevel then
-		return false, upgradeDef.displayName .. " sudah level maksimal!", nil
+		return false, upgradeDef.displayName .. " sudah mencapai level maksimal!", nil
 	end
 
 	local nextLevel = currentLevel + 1
+	local prereqOk, prereqErr = UpgradesConfig.checkPrerequisite(upgradeId, normUpgrades :: any, nextLevel)
+	if not prereqOk then
+		return false, prereqErr or "Syarat upgrade sebelumnya belum terpenuhi.", nil
+	end
+
 	local nextTier = upgradeDef.tiers[nextLevel]
 	if not nextTier then
 		return false, "Tier upgrade berikutnya tidak ditemukan.", nil
 	end
 
-	local cost = nextTier.cost :: number
-	if data.cash < cost then
-		return false, string.format(
-			"Saldo kurang! Butuh %s lagi.",
-			FormatUtil.formatRupiah(cost - data.cash)
-		), nil
+	local cost = nextTier.cost
+	if not isFiniteNumber(cost) or cost < 0 then
+		return false, "Harga upgrade tidak valid.", nil
+	end
+	if not isFiniteNumber(data.cash) or data.cash < cost then
+		local deficit = math.max(1, cost - (if isFiniteNumber(data.cash) then data.cash else 0))
+		return false, string.format("Saldo komisi kurang! Butuh %s lagi.", FormatUtil.formatRupiah(deficit)), nil
 	end
 
 	data.cash -= cost
-	local upgradesMap = data.upgrades :: { [string]: number }
+	local upgradesMap = data.upgrades :: any
 	upgradesMap[upgradeId] = nextLevel
+	normalizeUpgrades(data.upgrades)
 
 	return true, string.format("Berhasil upgrade %s ke %s!", upgradeDef.displayName, nextTier.name), nextLevel
 end
+
+-- Alias untuk kontrak lintas service (`m2-gameplay` & `TransactionService`)
+EconomyService.purchaseUpgrade = EconomyService.buyUpgrade
 
 function EconomyService.setLoketName(player: Player, rawInput: any): (boolean, string?)
 	local data = playerStore[player]

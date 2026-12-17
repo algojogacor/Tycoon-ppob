@@ -10,6 +10,7 @@ local Workspace = game:GetService("Workspace")
 
 local Types = require(ReplicatedStorage.Shared.Types)
 local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
+local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
 
 local PlotService = {}
 
@@ -18,6 +19,7 @@ local BUNDARAN_SPAWN_RADIUS = 19.5
 local MAX_CASHIER_DIST_XZ = 8.8
 local MIN_BEHIND_DESK_DEPTH = 1.6
 local MAX_CASHIER_VERTICAL_DIFF = 6.5
+local REST_TOGGLE_COOLDOWN_SEC = 0.6
 
 local DEFAULT_GANG_NAMES: { [number]: string } = {
 	[1] = "Gg. Masjid",
@@ -42,7 +44,13 @@ local INVISIBLE_ANCHOR_NAMES: { [string]: boolean } = {
 	SpawnPoint = true,
 	ExitPoint = true,
 	RouterAnchor = true,
+	MCBAnchor = true,
+	StatusSignAnchor = true,
 	SignSlot = true,
+	SignAnchor = true,
+	ACSlot_1 = true,
+	ACSlot_2 = true,
+	Pivot = true,
 }
 
 local STOREFRONT_SIGN_CONTAINERS: { [string]: boolean } = {
@@ -61,9 +69,13 @@ local STOREFRONT_SIGN_CONTAINERS: { [string]: boolean } = {
 local plotOwners: { [number]: Player } = {}
 local playerToPlot: { [Player]: number } = {}
 local plotCustomNames: { [number]: string } = {}
+local plotRestMode: { [number]: boolean } = {}
+local plotLightsDimmed: { [number]: boolean } = {}
+local lastRestToggleAt: { [Player]: number } = {}
 local playerConnections: { [Player]: { RBXScriptConnection } } = {}
 local loggedMissingAssets: { [string]: boolean } = {}
 local promptTriggeredCallback: ((Player, number) -> ())? = nil
+local restModeListeners: { (Player, number, boolean) -> () } = {}
 
 local function getPlotsFolder(): Folder?
 	local folder = Workspace:FindFirstChild("Plots")
@@ -112,6 +124,14 @@ function PlotService.onCounterPromptTriggered(callback: (Player, number) -> ())
 	promptTriggeredCallback = callback
 end
 
+function PlotService.onRestModeChanged(callback: (Player, number, boolean) -> ())
+	table.insert(restModeListeners, callback)
+end
+
+function PlotService.isRestMode(plotIndex: number): boolean
+	return plotRestMode[plotIndex] == true
+end
+
 local function getCounterFolder(plot: Model, counterIndex: number): Instance?
 	local targetName = "Counter_" .. tostring(counterIndex)
 	local counters = plot:FindFirstChild("Counters")
@@ -129,6 +149,153 @@ local function getCounterFolder(plot: Model, counterIndex: number): Instance?
 		end
 	end
 	return nil
+end
+
+function PlotService.getCounterFolder(plotIndex: number, counterIndex: number): Instance?
+	local plot = PlotService.getPlotModel(plotIndex)
+	if not plot then
+		return nil
+	end
+	return getCounterFolder(plot, counterIndex)
+end
+
+function PlotService.getAnchorPart(plotIndex: number, anchorName: string, counterIndex: number?): BasePart?
+	local plot = PlotService.getPlotModel(plotIndex)
+	if not plot then
+		return nil
+	end
+	if counterIndex then
+		local cFolder = getCounterFolder(plot, counterIndex)
+		if cFolder then
+			local found = cFolder:FindFirstChild(anchorName)
+			if found and found:IsA("BasePart") then
+				return found
+			end
+		end
+	end
+	local direct = plot:FindFirstChild(anchorName)
+	if direct and direct:IsA("BasePart") then
+		return direct
+	end
+	local deep = plot:FindFirstChild(anchorName, true)
+	if deep and deep:IsA("BasePart") then
+		return deep
+	end
+	return nil
+end
+
+function PlotService.isCounterUnlocked(upgrades: any, counterIndex: number): boolean
+	if counterIndex == 1 then
+		return true
+	end
+	if typeof(upgrades) ~= "table" then
+		return false
+	end
+	local cUnlock = tonumber(upgrades.counter_unlock) or 1
+	local hireKasir = math.max(tonumber(upgrades.hire_kasir) or 0, tonumber(upgrades.employee_count) or 0)
+	if counterIndex == 2 then
+		return cUnlock >= 2 or hireKasir >= 1
+	elseif counterIndex == 3 then
+		return cUnlock >= 3 or hireKasir >= 2
+	end
+	return false
+end
+
+function PlotService.isPlayerNearPlotAnchor(
+	player: Player,
+	anchorName: string,
+	maxDist: number,
+	counterIndex: number?
+): (boolean, string?)
+	local plotIndex = playerToPlot[player]
+	if not plotIndex then
+		return false, "Kamu belum memiliki loket."
+	end
+	local character = player.Character
+	local hum = character and character:FindFirstChildOfClass("Humanoid")
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	if not hum or hum.Health <= 0 or not hrp or not hrp:IsA("BasePart") then
+		return false, "Karakter belum aktif."
+	end
+	local anchor = PlotService.getAnchorPart(plotIndex, anchorName, counterIndex)
+	if not anchor then
+		return false, "Objek interaksi tidak ditemukan di loketmu."
+	end
+	local dist = (hrp.Position - anchor.Position).Magnitude
+	if dist > maxDist then
+		return false, "Terlalu jauh! Dekati loketmu dulu ya."
+	end
+	return true, nil
+end
+
+function PlotService.isPlayerInsideOwnPlot(player: Player, maxDist: number?): (boolean, string?)
+	local plotIndex = playerToPlot[player]
+	if not plotIndex then
+		return false, "Kamu belum memiliki loket."
+	end
+	local plot = PlotService.getPlotModel(plotIndex)
+	if not plot then
+		return false, "Loket tidak ditemukan."
+	end
+	local character = player.Character
+	local hum = character and character:FindFirstChildOfClass("Humanoid")
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	if not hum or hum.Health <= 0 or not hrp or not hrp:IsA("BasePart") then
+		return false, "Karakter belum aktif."
+	end
+	local refPart = plot:FindFirstChild("PlotGround") or plot.PrimaryPart
+	if not refPart or not refPart:IsA("BasePart") then
+		return true, nil
+	end
+	local limit = maxDist or 46
+	local dx = hrp.Position.X - refPart.Position.X
+	local dz = hrp.Position.Z - refPart.Position.Z
+	if math.sqrt(dx * dx + dz * dz) > limit then
+		return false, "Kembali ke area kavling loketmu dulu ya!"
+	end
+	return true, nil
+end
+
+function PlotService.getAvailableSeatNodes(plotIndex: number, seatingLevel: number): { BasePart }
+	local result: { BasePart } = {}
+	if typeof(seatingLevel) ~= "number" or seatingLevel <= 0 then
+		return result
+	end
+	local plot = PlotService.getPlotModel(plotIndex)
+	if not plot then
+		return result
+	end
+	local seatFolder = plot:FindFirstChild("SeatNodes")
+	if not seatFolder then
+		return result
+	end
+
+	local seatCount = 0
+	local seatCfg = (UpgradesConfig :: any).seating_level
+	if seatCfg and seatCfg.tiers then
+		local clampedLv = math.clamp(math.floor(seatingLevel), 0, seatCfg.maxLevel or 3)
+		local tier = seatCfg.tiers[clampedLv]
+		if tier and typeof(tier.seats) == "number" then
+			seatCount = tier.seats
+		end
+	end
+	if seatCount <= 0 then
+		if seatingLevel >= 3 then
+			seatCount = 8
+		elseif seatingLevel == 2 then
+			seatCount = 6
+		else
+			seatCount = 4
+		end
+	end
+
+	for i = 1, math.min(8, seatCount) do
+		local node = seatFolder:FindFirstChild(string.format("SeatNode_%02d", i))
+		if node and node:IsA("BasePart") then
+			table.insert(result, node)
+		end
+	end
+	return result
 end
 
 -- Validasi posisi server-authoritative: pemain WAJIB berdiri di belakang meja kasir loketnya sendiri.
@@ -195,7 +362,13 @@ function PlotService.isPlayerBehindOwnCounter(player: Player, counterIndex: numb
 	return true, nil
 end
 
-local function findAssetPrefab(category: string, preferredName: string, fallbackPrefix: string?, maxFallbackLevel: number?): Model?
+local function findAssetPrefab(
+	category: string,
+	preferredName: string,
+	fallbackPrefix: string?,
+	maxFallbackLevel: number?,
+	altFallbackPrefix: string?
+): Model?
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	if not assets then
 		return nil
@@ -216,12 +389,19 @@ local function findAssetPrefab(category: string, preferredName: string, fallback
 			if candidate and candidate:IsA("Model") then
 				return candidate
 			end
+			if altFallbackPrefix then
+				local altCandidate = catFolder:FindFirstChild(altFallbackPrefix .. tostring(lv))
+				if altCandidate and altCandidate:IsA("Model") then
+					return altCandidate
+				end
+			end
 		end
 	end
 
 	local key = category .. "/" .. preferredName
 	if not loggedMissingAssets[key] then
 		loggedMissingAssets[key] = true
+		warn("[PlotService] Prefab tidak ditemukan di ReplicatedStorage.Assets:", key)
 	end
 
 	return nil
@@ -617,7 +797,13 @@ local function ensureCounterPrompt(plot: Model, plotIndex: number, counterIndex:
 	return prompt
 end
 
-function PlotService.setCounterPromptStatus(plotIndex: number, counterIndex: number, hasCustomerReady: boolean, subtitle: string?)
+function PlotService.setCounterPromptStatus(
+	plotIndex: number,
+	counterIndex: number,
+	hasCustomerReady: boolean,
+	subtitle: string?,
+	enabledOverride: boolean?
+)
 	local plot = PlotService.getPlotModel(plotIndex)
 	if not plot then
 		return
@@ -628,7 +814,15 @@ function PlotService.setCounterPromptStatus(plotIndex: number, counterIndex: num
 	end
 
 	local isOwned = plotOwners[plotIndex] ~= nil
-	prompt.Enabled = isOwned
+	if enabledOverride ~= nil then
+		prompt.Enabled = isOwned and enabledOverride
+	elseif counterIndex == 1 then
+		prompt.Enabled = isOwned
+	else
+		local cFolder = getCounterFolder(plot, counterIndex)
+		local isUnlocked = cFolder ~= nil and cFolder:GetAttribute("CounterUnlocked") == true
+		prompt.Enabled = isOwned and isUnlocked
+	end
 	prompt.ActionText = if hasCustomerReady then "Layani Pelanggan" else "Buka Komputer Kasir"
 	prompt.ObjectText = subtitle or (if hasCustomerReady then "Pelanggan Menunggu!" else "Meja Kasir Loket " .. tostring(counterIndex))
 end
@@ -772,7 +966,7 @@ local function applyExpansionZones(plot: Model, plotExpandLevel: number)
 						break
 					end
 				end
-				if hasTaggedParts or expansionZones ~= nil then
+				if hasTaggedParts then
 					setExpansionNodeVisible(cFolder, isOpen, false)
 				end
 			end
@@ -780,7 +974,275 @@ local function applyExpansionZones(plot: Model, plotExpandLevel: number)
 	end
 end
 
-local function syncCounterEquipment(plot: Model, counterIndex: number, unlocked: boolean, upgrades: Types.UpgradeLevels?)
+local function updateStatusSignVisual(plot: Model, isRest: boolean)
+	plot:SetAttribute("RestMode", isRest)
+	local statusAnchor = plot:FindFirstChild("StatusSignAnchor")
+	if statusAnchor then
+		local prompt = statusAnchor:FindFirstChild("RestModePrompt")
+		if prompt and prompt:IsA("ProximityPrompt") then
+			prompt.ActionText = if isRest then "Buka Kembali Loket" else "Tutup Sementara (Istirahat)"
+			prompt.ObjectText = if isRest then "Status: ISTIRAHAT" else "Status: BUKA"
+		end
+	end
+
+	local vis = plot:FindFirstChild("Stage0_StatusSignVisual", true)
+	if not vis then
+		return
+	end
+	local plaque = vis:FindFirstChild("StatusPlaque")
+	if not plaque or not plaque:IsA("BasePart") then
+		return
+	end
+
+	plaque:SetAttribute("StatusMode", if isRest then "ISTIRAHAT" else "BUKA")
+	local bgCol = if isRest then Color3.fromRGB(214, 148, 22) else Color3.fromRGB(22, 134, 76)
+	local titleText = if isRest then "ISTIRAHAT" else "BUKA"
+	local subText = if isRest then "TUTUP SEBENTAR" else "MELAYANI PPOB"
+	local subCol = if isRest then Color3.fromRGB(255, 246, 208) else Color3.fromRGB(228, 255, 232)
+
+	for _, sg in ipairs(plaque:GetChildren()) do
+		if sg:IsA("SurfaceGui") then
+			local bg = sg:FindFirstChild("Background")
+			if bg and bg:IsA("Frame") then
+				bg.BackgroundColor3 = bgCol
+				local t = bg:FindFirstChild("Title")
+				if t and t:IsA("TextLabel") then
+					t.AutoLocalize = false
+					t.Text = titleText
+					t.TextColor3 = Color3.fromRGB(255, 252, 236)
+				end
+				local s = bg:FindFirstChild("Subtitle")
+				if s and s:IsA("TextLabel") then
+					s.AutoLocalize = false
+					s.Text = subText
+					s.TextColor3 = subCol
+				end
+			end
+		end
+	end
+end
+
+function PlotService.setRestMode(plotIndex: number, isRest: boolean)
+	plotRestMode[plotIndex] = isRest
+	local plot = PlotService.getPlotModel(plotIndex)
+	if plot then
+		updateStatusSignVisual(plot, isRest)
+	end
+end
+
+function PlotService.toggleRestMode(player: Player): (boolean, boolean?)
+	local plotIndex = playerToPlot[player]
+	if not plotIndex then
+		return false, nil
+	end
+	local now = os.clock()
+	local last = lastRestToggleAt[player] or 0
+	if now - last < REST_TOGGLE_COOLDOWN_SEC then
+		return false, plotRestMode[plotIndex] == true
+	end
+	lastRestToggleAt[player] = now
+
+	local nextState = not (plotRestMode[plotIndex] == true)
+	PlotService.setRestMode(plotIndex, nextState)
+	for _, cb in ipairs(restModeListeners) do
+		task.spawn(cb, player, plotIndex, nextState)
+	end
+	return true, nextState
+end
+
+local function ensureRestModePrompt(plot: Model, plotIndex: number): ProximityPrompt?
+	local statusAnchor = plot:FindFirstChild("StatusSignAnchor")
+	if not statusAnchor or not statusAnchor:IsA("BasePart") then
+		return nil
+	end
+
+	local prompt = statusAnchor:FindFirstChild("RestModePrompt") :: ProximityPrompt?
+	if not prompt then
+		local newPrompt = Instance.new("ProximityPrompt")
+		newPrompt.Name = "RestModePrompt"
+		newPrompt.ActionText = "Tutup Sementara (Istirahat)"
+		newPrompt.ObjectText = "Status: BUKA"
+		newPrompt.KeyboardKeyCode = Enum.KeyCode.E
+		newPrompt.HoldDuration = 0
+		newPrompt.MaxActivationDistance = 9.5
+		newPrompt.ClickablePrompt = false
+		newPrompt.RequiresLineOfSight = false
+		newPrompt.Enabled = false
+		newPrompt.Parent = statusAnchor
+		prompt = newPrompt
+	end
+
+	if prompt and prompt:GetAttribute("PlotServiceBound") ~= true then
+		prompt:SetAttribute("PlotServiceBound", true)
+		prompt.ClickablePrompt = false
+		prompt.Triggered:Connect(function(triggerPlayer: Player)
+			if plotOwners[plotIndex] ~= triggerPlayer then
+				return
+			end
+			local nearOk = PlotService.isPlayerNearPlotAnchor(triggerPlayer, "StatusSignAnchor", 14.5)
+			if not nearOk then
+				return
+			end
+			PlotService.toggleRestMode(triggerPlayer)
+		end)
+	end
+
+	return prompt
+end
+
+function PlotService.setPrinterVisualState(plotIndex: number, counterIndex: number, status: "ok" | "printing" | "jammed")
+	local cFolder = PlotService.getCounterFolder(plotIndex, counterIndex)
+	if not cFolder then
+		return
+	end
+	local printerAnchor = cFolder:FindFirstChild("PrinterAnchor")
+	local activePrinter = printerAnchor and printerAnchor:FindFirstChild("ActivePrinter")
+	if not activePrinter then
+		return
+	end
+	activePrinter:SetAttribute("PrinterStatus", status)
+	local led = activePrinter:FindFirstChild("StatusLED", true)
+	if led and led:IsA("BasePart") then
+		if status == "jammed" then
+			led.Color = Color3.fromRGB(235, 52, 52)
+		elseif status == "printing" then
+			led.Color = Color3.fromRGB(245, 178, 38)
+		else
+			led.Color = Color3.fromRGB(46, 204, 113)
+		end
+	end
+end
+
+function PlotService.setRouterVisualStatus(plotIndex: number, isDown: boolean)
+	local plot = PlotService.getPlotModel(plotIndex)
+	if not plot then
+		return
+	end
+	plot:SetAttribute("RouterDown", isDown)
+	local wallBox = plot:FindFirstChild("Stage0_RouterWallBox", true)
+	if wallBox then
+		local statusLed = wallBox:FindFirstChild("StatusLED", true)
+		if statusLed and statusLed:IsA("BasePart") then
+			statusLed.Color = if isDown then Color3.fromRGB(235, 52, 52) else Color3.fromRGB(46, 214, 114)
+		end
+		local sigLed = wallBox:FindFirstChild("SignalLED", true)
+		if sigLed and sigLed:IsA("BasePart") then
+			sigLed.Color = if isDown then Color3.fromRGB(245, 150, 38) else Color3.fromRGB(58, 178, 242)
+		end
+	end
+	local routerAnchor = plot:FindFirstChild("RouterAnchor")
+	if routerAnchor then
+		local mounted = routerAnchor:FindFirstChild("ActiveRouter")
+		if mounted then
+			local led = mounted:FindFirstChild("StatusLED", true)
+			if led and led:IsA("BasePart") then
+				led.Color = if isDown then Color3.fromRGB(235, 52, 52) else Color3.fromRGB(46, 214, 114)
+			end
+		end
+	end
+end
+
+function PlotService.setPlotInteriorLightsDimmed(plotIndex: number, dimmed: boolean)
+	plotLightsDimmed[plotIndex] = dimmed
+	local plot = PlotService.getPlotModel(plotIndex)
+	if not plot then
+		return
+	end
+	plot:SetAttribute("MCBTripped", dimmed)
+
+	for _, desc in ipairs(plot:GetDescendants()) do
+		if desc:IsA("Light") then
+			local origB = desc:GetAttribute("OrigPlotLightBrightness")
+			local origE = desc:GetAttribute("OrigPlotLightEnabled")
+			if typeof(origB) ~= "number" then
+				origB = desc.Brightness
+				desc:SetAttribute("OrigPlotLightBrightness", origB)
+			end
+			if typeof(origE) ~= "boolean" then
+				origE = desc.Enabled
+				desc:SetAttribute("OrigPlotLightEnabled", origE)
+			end
+			if dimmed then
+				desc.Brightness = math.min(0.08, (origB :: number) * 0.12)
+				desc.Enabled = false
+			else
+				desc.Brightness = origB :: number
+				desc.Enabled = origE :: boolean
+			end
+		end
+	end
+
+	local mcbBox = plot:FindFirstChild("Stage0_MCBBoxVisual", true)
+	if mcbBox then
+		local led = mcbBox:FindFirstChild("MCBLed", true)
+		if led and led:IsA("BasePart") then
+			led.Color = if dimmed then Color3.fromRGB(235, 52, 52) else Color3.fromRGB(46, 214, 114)
+		end
+		for i = 1, 3 do
+			local sw = mcbBox:FindFirstChild("MCBSwitch_" .. tostring(i), true)
+			if sw and sw:IsA("BasePart") then
+				sw.Color = if dimmed then Color3.fromRGB(204, 58, 52) else Color3.fromRGB(38, 86, 152)
+			end
+		end
+	end
+end
+
+function PlotService.setCashTrayVisual(plotIndex: number, counterIndex: number, amount: number)
+	local cFolder = PlotService.getCounterFolder(plotIndex, counterIndex)
+	if not cFolder then
+		return
+	end
+
+	local cleanAmount = math.max(0, math.floor(amount))
+	cFolder:SetAttribute("TrayCash", cleanAmount)
+
+	local trayAnchor = cFolder:FindFirstChild("CashTrayAnchor")
+	if trayAnchor and trayAnchor:IsA("BasePart") then
+		if cleanAmount <= 0 then
+			local oldStack = trayAnchor:FindFirstChild("CashStackVisual")
+			if oldStack then
+				oldStack:Destroy()
+			end
+		else
+			local wantedPrefabName = if cleanAmount >= 40000 then "cash_stack_big" else "cash_stack_small"
+			local existing = trayAnchor:FindFirstChild("CashStackVisual")
+			if not existing or existing:GetAttribute("PrefabName") ~= wantedPrefabName then
+				local prefab = findAssetPrefab("Misc", wantedPrefabName, nil, nil, nil)
+				local mounted = mountModelAtCFrame(trayAnchor, prefab, trayAnchor.CFrame, "CashStackVisual")
+				if mounted then
+					mounted:SetAttribute("PrefabName", wantedPrefabName)
+				end
+			end
+		end
+	end
+
+	local collectPad = cFolder:FindFirstChild("CollectPad")
+	if collectPad and collectPad:IsA("BasePart") then
+		local prompt = collectPad:FindFirstChild("CollectPrompt")
+		if prompt and prompt:IsA("ProximityPrompt") then
+			local hasOwner = plotOwners[plotIndex] ~= nil
+			prompt.Enabled = hasOwner and cleanAmount > 0
+			prompt.ActionText = "Ambil Komisi Kasir"
+			prompt.ObjectText = if cleanAmount > 0
+				then ("Nampan Loket " .. tostring(counterIndex) .. " • " .. FormatUtil.formatRupiah(cleanAmount))
+				else "Nampan Kas Karyawan"
+		end
+	end
+end
+
+local function ensurePaperExitOnPrinter(printerModel: Model)
+	if not printerModel:FindFirstChild("PaperExit", true) then
+		local body = printerModel:FindFirstChild("PrinterBody") or printerModel.PrimaryPart or printerModel:FindFirstChildWhichIsA("BasePart", true)
+		if body and body:IsA("BasePart") then
+			local att = Instance.new("Attachment")
+			att.Name = "PaperExit"
+			att.Position = Vector3.new(0, body.Size.Y * 0.5 + 0.05, 0)
+			att.Parent = body
+		end
+	end
+end
+
+local function syncCounterEquipment(plot: Model, plotIndex: number, counterIndex: number, revealed: boolean, upgrades: any?)
 	local counterFolder = getCounterFolder(plot, counterIndex)
 	if not counterFolder then
 		return
@@ -791,11 +1253,38 @@ local function syncCounterEquipment(plot: Model, counterIndex: number, unlocked:
 		staticEq:Destroy()
 	end
 
+	-- Sembunyikan blok placeholder statis PC/Printer di ExpansionWing_1/2 saat ActivePC/ActivePrinter dipasang
+	if counterIndex == 2 or counterIndex == 3 then
+		local expZones = plot:FindFirstChild("ExpansionZones")
+		local wingName = if counterIndex == 2 then "ExpansionWing_1" else "ExpansionWing_2"
+		local prefix = if counterIndex == 2 then "Wing1_" else "Wing2_"
+		local wing = expZones and expZones:FindFirstChild(wingName)
+		if wing then
+			for _, placeholderName in ipairs({ prefix .. "Monitor", prefix .. "Printer" }) do
+				local ph = wing:FindFirstChild(placeholderName)
+				if ph and ph:IsA("BasePart") then
+					ph:SetAttribute("OrigTransparency", 1)
+					ph:SetAttribute("OrigCanCollide", false)
+					ph:SetAttribute("OrigCanQuery", false)
+					ph.Transparency = 1
+					ph.CanCollide = false
+					ph.CanQuery = false
+				end
+			end
+		end
+	end
+
+	local pcLevel = if upgrades then (tonumber(upgrades.pc_level) or 1) else 1
+	local printerLevel = if upgrades then (tonumber(upgrades.printer_level) or 1) else 1
+	local qrisUnlock = if upgrades then (tonumber(upgrades.qris_unlock) or 0) else 0
+
 	local pcAnchor = counterFolder:FindFirstChild("PCAnchor")
 	if pcAnchor and pcAnchor:IsA("BasePart") then
-		if unlocked and upgrades then
-			local pcTier = UpgradesConfig.pc_level.tiers[upgrades.pc_level] or UpgradesConfig.pc_level.tiers[1]
-			local pcPrefab = findAssetPrefab("Computers", pcTier.asset or "pc_level_1", "pc_level_", upgrades.pc_level)
+		if revealed and upgrades then
+			local pcCfg = (UpgradesConfig :: any).pc_level
+			local pcTier = pcCfg and pcCfg.tiers and (pcCfg.tiers[pcLevel] or pcCfg.tiers[1])
+			local preferredPc = (pcTier and pcTier.asset) or ("pc_" .. tostring(pcLevel))
+			local pcPrefab = findAssetPrefab("Computers", preferredPc, "pc_", pcLevel, "pc_level_")
 			mountModelAtCFrame(pcAnchor, pcPrefab, pcAnchor.CFrame, "ActivePC")
 		else
 			local activePc = pcAnchor:FindFirstChild("ActivePC")
@@ -807,15 +1296,186 @@ local function syncCounterEquipment(plot: Model, counterIndex: number, unlocked:
 
 	local printerAnchor = counterFolder:FindFirstChild("PrinterAnchor")
 	if printerAnchor and printerAnchor:IsA("BasePart") then
-		if unlocked and upgrades then
-			local printerTier = UpgradesConfig.printer_level.tiers[upgrades.printer_level] or UpgradesConfig.printer_level.tiers[1]
-			local printerPrefab = findAssetPrefab("Printers", printerTier.asset or "printer_level_1", "printer_level_", upgrades.printer_level)
-			mountModelAtCFrame(printerAnchor, printerPrefab, printerAnchor.CFrame, "ActivePrinter")
+		if revealed and upgrades then
+			local prCfg = (UpgradesConfig :: any).printer_level
+			local printerTier = prCfg and prCfg.tiers and (prCfg.tiers[printerLevel] or prCfg.tiers[1])
+			local preferredPr = (printerTier and printerTier.asset) or ("printer_" .. tostring(printerLevel))
+			local printerPrefab = findAssetPrefab("Printers", preferredPr, "printer_", printerLevel, "printer_level_")
+			local mounted = mountModelAtCFrame(printerAnchor, printerPrefab, printerAnchor.CFrame, "ActivePrinter")
+			if mounted then
+				ensurePaperExitOnPrinter(mounted)
+			end
 		else
 			local activePrinter = printerAnchor:FindFirstChild("ActivePrinter")
 			if activePrinter then
 				activePrinter:Destroy()
 			end
+		end
+	end
+
+	-- QRIS Standee di Counter saat qris_unlock >= 1
+	local qrisAnchor = counterFolder:FindFirstChild("QRISAnchor")
+	if qrisAnchor and qrisAnchor:IsA("BasePart") then
+		if revealed and upgrades and qrisUnlock >= 1 then
+			local qrisPrefab = findAssetPrefab("Misc", "qris_standee", nil, nil, nil)
+			mountModelAtCFrame(qrisAnchor, qrisPrefab, qrisAnchor.CFrame, "ActiveQRIS")
+		else
+			local activeQris = qrisAnchor:FindFirstChild("ActiveQRIS")
+			if activeQris then
+				activeQris:Destroy()
+			end
+		end
+	end
+
+	-- Pastikan CashierPromptAnchor & CounterPrompt tersedia saat Counter terbuka
+	local activeUnlocked = revealed and upgrades ~= nil and PlotService.isCounterUnlocked(upgrades, counterIndex)
+	counterFolder:SetAttribute("CounterUnlocked", counterIndex == 1 or activeUnlocked)
+	if revealed then
+		local prompt = ensureCounterPrompt(plot, plotIndex, counterIndex)
+		if prompt then
+			if counterIndex == 1 then
+				prompt.Enabled = plotOwners[plotIndex] ~= nil
+			else
+				local hasEmployee = counterFolder:GetAttribute("HasEmployee") == true
+				prompt.Enabled = plotOwners[plotIndex] ~= nil and activeUnlocked and not hasEmployee
+			end
+		end
+	else
+		local promptHost = counterFolder:FindFirstChild("CashierPromptAnchor")
+		local prompt = promptHost and promptHost:FindFirstChild("CounterPrompt")
+		if prompt and prompt:IsA("ProximityPrompt") then
+			prompt.Enabled = false
+		end
+	end
+end
+
+local function computeSeatingMountCFrame(plot: Model): CFrame?
+	local seatFolder = plot:FindFirstChild("SeatNodes")
+	if not seatFolder then
+		return nil
+	end
+	local s1 = seatFolder:FindFirstChild("SeatNode_01")
+	local s4 = seatFolder:FindFirstChild("SeatNode_04")
+	local s5 = seatFolder:FindFirstChild("SeatNode_05")
+	local s8 = seatFolder:FindFirstChild("SeatNode_08")
+	if not (s1 and s1:IsA("BasePart")) then
+		return nil
+	end
+
+	local row1Pos = if s4 and s4:IsA("BasePart") then (s1.Position + s4.Position) * 0.5 else s1.Position
+	local floorY = s1.Position.Y - s1.Size.Y * 0.5
+	local pg = plot:FindFirstChild("PlotGround")
+	if pg and pg:IsA("BasePart") then
+		floorY = math.max(floorY, pg.Position.Y + pg.Size.Y * 0.5)
+	end
+	local basePos = Vector3.new(row1Pos.X, floorY, row1Pos.Z)
+
+	-- Arah LookVector (-Z lokal prefab seating_2/3) menuju barisan kedua (SeatNode_05..08)
+	local lookDir = Vector3.new(s1.CFrame.LookVector.X, 0, s1.CFrame.LookVector.Z)
+	if s5 and s5:IsA("BasePart") then
+		local row2Pos = if s8 and s8:IsA("BasePart") then (s5.Position + s8.Position) * 0.5 else s5.Position
+		local delta = Vector3.new(row2Pos.X - row1Pos.X, 0, row2Pos.Z - row1Pos.Z)
+		if delta.Magnitude > 0.25 then
+			lookDir = delta.Unit
+		end
+	end
+	if lookDir.Magnitude < 0.01 then
+		lookDir = Vector3.new(0, 0, -1)
+	else
+		lookDir = lookDir.Unit
+	end
+
+	return CFrame.lookAt(basePos, basePos + lookDir)
+end
+
+local function syncACMount(plot: Model, visualMounts: Instance, acLevel: number)
+	local acMount = visualMounts:FindFirstChild("AC")
+	if not acMount then
+		return
+	end
+	acMount:ClearAllChildren()
+	if acLevel <= 0 then
+		return
+	end
+
+	local acSlots = plot:FindFirstChild("ACSlots")
+	local acSlot1 = acSlots and acSlots:FindFirstChild("ACSlot_1")
+	local acSlot2 = acSlots and acSlots:FindFirstChild("ACSlot_2")
+
+	local pg = plot:FindFirstChild("PlotGround")
+	local floorY = if pg and pg:IsA("BasePart") then (pg.Position.Y + pg.Size.Y * 0.5 + 0.12) else 0.62
+
+	if acLevel == 1 then
+		local fanPrefab = findAssetPrefab("AC", "ac_1", "ac_", 1, nil)
+		if fanPrefab and acSlot1 and acSlot1:IsA("BasePart") then
+			local targetCf = acSlot1.CFrame
+			if targetCf.Position.Y - floorY > 2.5 then
+				-- Proyeksi kipas angin berdiri agar menapak rapi di lantai, bukan melayang di dinding
+				local groundedPos = Vector3.new(targetCf.Position.X, floorY, targetCf.Position.Z)
+				targetCf = CFrame.new(groundedPos) * targetCf.Rotation
+			end
+			mountModelAtCFrame(acMount, fanPrefab, targetCf, "ActiveAC_1")
+		end
+	elseif acLevel == 2 then
+		local ac2Prefab = findAssetPrefab("AC", "ac_2", "ac_", 2, nil)
+		if ac2Prefab and acSlot1 and acSlot1:IsA("BasePart") then
+			mountModelAtCFrame(acMount, ac2Prefab, acSlot1.CFrame, "ActiveAC_1")
+		end
+	else
+		local ac3Prefab = findAssetPrefab("AC", "ac_3", "ac_", 3, nil)
+		local targetSlot = if acSlot2 and acSlot2:IsA("BasePart") then acSlot2 elseif acSlot1 and acSlot1:IsA("BasePart") then acSlot1 else nil
+		if ac3Prefab and targetSlot then
+			mountModelAtCFrame(acMount, ac3Prefab, targetSlot.CFrame, "ActiveAC_2")
+		end
+		if acSlot1 and acSlot1:IsA("BasePart") and acSlot1 ~= targetSlot then
+			local ac2Prefab = findAssetPrefab("AC", "ac_2", "ac_", 2, nil)
+			if ac2Prefab then
+				mountModelAtCFrame(acMount, ac2Prefab, acSlot1.CFrame, "ActiveAC_1")
+			end
+		end
+	end
+end
+
+local function syncSeatingMount(plot: Model, visualMounts: Instance, seatingLevel: number)
+	local seatingMount = visualMounts:FindFirstChild("Seating")
+	if not seatingMount then
+		return
+	end
+	seatingMount:ClearAllChildren()
+	if seatingLevel <= 0 then
+		return
+	end
+
+	local clampedLv = math.clamp(math.floor(seatingLevel), 1, 3)
+	local seatCfg = (UpgradesConfig :: any).seating_level
+	local seatTier = seatCfg and seatCfg.tiers and seatCfg.tiers[clampedLv]
+	local preferredName = (seatTier and seatTier.asset) or ("seating_" .. tostring(clampedLv))
+	local seatPrefab = findAssetPrefab("Seating", preferredName, "seating_", clampedLv, nil)
+	local mountCf = computeSeatingMountCFrame(plot)
+	if seatPrefab and mountCf then
+		mountModelAtCFrame(seatingMount, seatPrefab, mountCf, "ActiveSeating")
+	end
+end
+
+local function syncRouterMount(plot: Model, upgrades: any)
+	local routerAnchor = plot:FindFirstChild("RouterAnchor")
+	if not routerAnchor or not routerAnchor:IsA("BasePart") then
+		return
+	end
+	local hasBackup = (tonumber(upgrades.router_backup) or 0) >= 1 or (tonumber(upgrades.wifi_router) or 1) >= 2
+	plot:SetAttribute("HasRouterBackup", hasBackup)
+	if hasBackup then
+		-- Pasang router backup tambahan di samping kotak router dinding jika belum ada
+		if not routerAnchor:FindFirstChild("ActiveRouter") then
+			local prefab = findAssetPrefab("Misc", "router_box", nil, nil, nil)
+			if prefab then
+				mountModelAtCFrame(routerAnchor, prefab, routerAnchor.CFrame * CFrame.new(1.75, 0, 0), "ActiveRouter")
+			end
+		end
+	else
+		local old = routerAnchor:FindFirstChild("ActiveRouter")
+		if old then
+			old:Destroy()
 		end
 	end
 end
@@ -826,8 +1486,14 @@ function PlotService.applyUpgrades(plotIndex: number, upgrades: Types.UpgradeLev
 		return
 	end
 
+	local upgAny = upgrades :: any
+	local plotExpand = tonumber(upgAny.plot_expand) or 0
+	local signLevel = tonumber(upgAny.sign_level) or 0
+	local acLevel = tonumber(upgAny.ac_level) or 0
+	local seatingLevel = tonumber(upgAny.seating_level) or 0
+
 	-- 1. Toggle lahan ekspansi kavling 68x56 (LahanEkspansi_1/2 vs ExpansionWing_1/2)
-	applyExpansionZones(plot, upgrades.plot_expand)
+	applyExpansionZones(plot, plotExpand)
 
 	local visualMounts = plot:FindFirstChild("VisualMounts")
 	if visualMounts then
@@ -836,9 +1502,10 @@ function PlotService.applyUpgrades(plotIndex: number, upgrades: Types.UpgradeLev
 			local buildingMount = visualMounts:FindFirstChild("Building")
 			local basePivot = plot.PrimaryPart
 			if buildingMount and basePivot then
-				local expandTier = UpgradesConfig.plot_expand.tiers[upgrades.plot_expand] or UpgradesConfig.plot_expand.tiers[0]
-				local buildingAssetName = expandTier.asset or "plot_expand_0"
-				local buildingPrefab = findAssetPrefab("Buildings", buildingAssetName, "plot_expand_", upgrades.plot_expand)
+				local expandCfg = (UpgradesConfig :: any).plot_expand
+				local expandTier = expandCfg and expandCfg.tiers and (expandCfg.tiers[plotExpand] or expandCfg.tiers[0])
+				local buildingAssetName = (expandTier and expandTier.asset) or ("plot_expand_" .. tostring(plotExpand))
+				local buildingPrefab = findAssetPrefab("Buildings", buildingAssetName, "plot_expand_", plotExpand, nil)
 				if buildingPrefab then
 					local plotOriginCf = basePivot.CFrame * CFrame.new(0, -0.15, -8.5)
 					mountModelAtCFrame(buildingMount, buildingPrefab, plotOriginCf, "ActiveBuilding")
@@ -846,29 +1513,46 @@ function PlotService.applyUpgrades(plotIndex: number, upgrades: Types.UpgradeLev
 			end
 		end
 
-		-- 3. Papan Nama (sign_level)
+		-- 3. Papan Nama (sign_0..4 -> SignSlot / SignAnchor; selalu jaga CustomLoketName!)
 		local signMount = visualMounts:FindFirstChild("Sign")
-		local signSlot = plot:FindFirstChild("SignSlot")
+		local signSlot = plot:FindFirstChild("SignSlot") or plot:FindFirstChild("SignAnchor")
 		if signMount and signSlot and signSlot:IsA("BasePart") then
 			for _, child in ipairs(signMount:GetChildren()) do
 				if child.Name ~= "ActiveSign" then
 					child:Destroy()
 				end
 			end
-			local signTier = UpgradesConfig.sign_level.tiers[upgrades.sign_level]
-			local signAssetName = (signTier and signTier.asset) or ("sign_level_" .. tostring(upgrades.sign_level))
-			local signPrefab = findAssetPrefab("Signs", signAssetName, "sign_level_", upgrades.sign_level)
+			local signCfg = (UpgradesConfig :: any).sign_level
+			local signTier = signCfg and signCfg.tiers and signCfg.tiers[signLevel]
+			local signAssetName = (signTier and signTier.asset) or ("sign_" .. tostring(signLevel))
+			local signPrefab = findAssetPrefab("Signs", signAssetName, "sign_", signLevel, "sign_level_")
 			mountModelAtCFrame(signMount, signPrefab, signSlot.CFrame, "ActiveSign")
 		end
+
+		-- 4. AC / Kipas Angin (ac_1..3 -> ACSlot_1..2)
+		syncACMount(plot, visualMounts, acLevel)
+
+		-- 5. Kursi Tunggu (seating_1..3 -> SeatNode_01..08)
+		syncSeatingMount(plot, visualMounts, seatingLevel)
 	end
 
-	-- 4. Segarkan teks nama loket pemain & nama gang di ActiveSign + PapanDepanKasir
+	-- 6. Router Backup visual
+	syncRouterMount(plot, upgAny)
+
+	-- 7. Segarkan teks nama loket pemain & nama gang di ActiveSign + PapanDepanKasir
 	PlotService.refreshPlotSignage(plotIndex)
 
-	-- 5. PC & Printer di Counter_1 (serta Counter_2/Counter_3 saat sayap ekspansi terbuka)
-	syncCounterEquipment(plot, 1, true, upgrades)
-	syncCounterEquipment(plot, 2, upgrades.plot_expand >= 1, upgrades)
-	syncCounterEquipment(plot, 3, upgrades.plot_expand >= 2, upgrades)
+	-- 8. PC, Printer, QRIS Standee & CashierPrompt di Counter_1..3
+	local c2Revealed = plotExpand >= 1 or PlotService.isCounterUnlocked(upgAny, 2)
+	local c3Revealed = plotExpand >= 2 or PlotService.isCounterUnlocked(upgAny, 3)
+	syncCounterEquipment(plot, plotIndex, 1, true, upgAny)
+	syncCounterEquipment(plot, plotIndex, 2, c2Revealed, upgAny)
+	syncCounterEquipment(plot, plotIndex, 3, c3Revealed, upgAny)
+
+	-- Re-apply MCB dim state jika listrik sedang jeglek saat upgrade dibeli
+	if plotLightsDimmed[plotIndex] then
+		PlotService.setPlotInteriorLightsDimmed(plotIndex, true)
+	end
 end
 
 -- Spawn di tepi luar Alun-Alun BundaranCobblePlaza (diameter 48 studs, radius 19.5 studs dari BundaranSpawn)
@@ -900,8 +1584,19 @@ end
 
 local function mountVacantPlotVisuals(plotIndex: number, plot: Model)
 	applyExpansionZones(plot, 0)
-	syncCounterEquipment(plot, 2, false, nil)
-	syncCounterEquipment(plot, 3, false, nil)
+	syncCounterEquipment(plot, plotIndex, 2, false, nil)
+	syncCounterEquipment(plot, plotIndex, 3, false, nil)
+	PlotService.setCashTrayVisual(plotIndex, 1, 0)
+	PlotService.setCashTrayVisual(plotIndex, 2, 0)
+	PlotService.setCashTrayVisual(plotIndex, 3, 0)
+	PlotService.setRestMode(plotIndex, false)
+	PlotService.setPlotInteriorLightsDimmed(plotIndex, false)
+	PlotService.setRouterVisualStatus(plotIndex, false)
+
+	local restPrompt = ensureRestModePrompt(plot, plotIndex)
+	if restPrompt then
+		restPrompt.Enabled = false
+	end
 
 	local visualMounts = plot:FindFirstChild("VisualMounts")
 	if visualMounts then
@@ -909,7 +1604,7 @@ local function mountVacantPlotVisuals(plotIndex: number, plot: Model)
 			local buildingMount = visualMounts:FindFirstChild("Building")
 			local basePivot = plot.PrimaryPart
 			if buildingMount and basePivot then
-				local prefab = findAssetPrefab("Buildings", "plot_expand_0", "plot_expand_", 0)
+				local prefab = findAssetPrefab("Buildings", "plot_expand_0", "plot_expand_", 0, nil)
 				if prefab then
 					local plotOriginCf = basePivot.CFrame * CFrame.new(0, -0.15, -8.5)
 					mountModelAtCFrame(buildingMount, prefab, plotOriginCf, "ActiveBuilding")
@@ -917,15 +1612,23 @@ local function mountVacantPlotVisuals(plotIndex: number, plot: Model)
 			end
 		end
 		local signMount = visualMounts:FindFirstChild("Sign")
-		local signSlot = plot:FindFirstChild("SignSlot")
+		local signSlot = plot:FindFirstChild("SignSlot") or plot:FindFirstChild("SignAnchor")
 		if signMount and signSlot and signSlot:IsA("BasePart") then
 			for _, child in ipairs(signMount:GetChildren()) do
 				if child.Name ~= "ActiveSign" then
 					child:Destroy()
 				end
 			end
-			local signPrefab = findAssetPrefab("Signs", "sign_level_0", "sign_level_", 0)
+			local signPrefab = findAssetPrefab("Signs", "sign_0", "sign_", 0, "sign_level_")
 			mountModelAtCFrame(signMount, signPrefab, signSlot.CFrame, "ActiveSign")
+		end
+		local acMount = visualMounts:FindFirstChild("AC")
+		if acMount then
+			acMount:ClearAllChildren()
+		end
+		local seatingMount = visualMounts:FindFirstChild("Seating")
+		if seatingMount then
+			seatingMount:ClearAllChildren()
 		end
 	end
 
@@ -965,6 +1668,12 @@ function PlotService.assignPlot(player: Player, initialUpgrades: Types.UpgradeLe
 	plot:SetAttribute("OwnerUserId", player.UserId)
 	plot:SetAttribute("CustomLoketName", plotCustomNames[chosenIndex])
 
+	PlotService.setRestMode(chosenIndex, false)
+	local restPrompt = ensureRestModePrompt(plot, chosenIndex)
+	if restPrompt then
+		restPrompt.Enabled = true
+	end
+
 	PlotService.applyUpgrades(chosenIndex, initialUpgrades)
 	PlotService.setCounterPromptStatus(chosenIndex, 1, false, "Meja Kasir Loket 1")
 
@@ -994,6 +1703,7 @@ function PlotService.assignPlot(player: Player, initialUpgrades: Types.UpgradeLe
 end
 
 function PlotService.releasePlot(player: Player)
+	lastRestToggleAt[player] = nil
 	local conns = playerConnections[player]
 	if conns then
 		for _, conn in ipairs(conns) do
@@ -1034,11 +1744,17 @@ end
 function PlotService.init()
 	for idx = 1, MAX_PLOT_SLOTS do
 		plotCustomNames[idx] = ""
+		plotRestMode[idx] = false
+		plotLightsDimmed[idx] = false
 		local plot = PlotService.getPlotModel(idx)
 		if plot then
 			plot:SetAttribute("OwnerUserId", 0)
 			plot:SetAttribute("CustomLoketName", "")
+			plot:SetAttribute("RestMode", false)
 			ensureCounterPrompt(plot, idx, 1)
+			ensureCounterPrompt(plot, idx, 2)
+			ensureCounterPrompt(plot, idx, 3)
+			ensureRestModePrompt(plot, idx)
 			mountVacantPlotVisuals(idx, plot)
 		end
 	end

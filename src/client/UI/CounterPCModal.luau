@@ -1,41 +1,58 @@
 --!strict
 -- CounterPCModal.luau
--- Bottom-docked cashier drawer Tahap 1 (<=36.5% tinggi layar, tanpa backdrop fullscreen!)
--- Membiarkan 63%+ tampilan 3D loket & pelanggan tetap terlihat hidup saat input IDPEL & multi-tagihan.
+-- Bottom-docked cashier drawer Tahap 1 (940x256 = 35.6% di 720p, 37.5% di iPhone SE -> <= 38% batas keras!).
+-- Milestone 2:
+--   - Input 4 digit IDPEL (keyboard fisik + numpad laptop + numpad layar) & multi-tagihan
+--   - Aksi "Proses Ngebut! (+25%)" selama fase PROCESSING_PC -> RequestAskExactCash(counter, "SPEED_BOOST")
+--   - Deteksi & tombol "Terindikasi Kasbon/Modusan — Tolak Pelanggan" -> RequestAskExactCash(counter, "REJECT_FRAUD")
+--   - Panel cepat perbaikan saat PC_STALLED -> RequestFixMachine("PC_STALLED", counter)
 
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
+local CustomersConfig = require(ReplicatedStorage.Shared.Config.CustomersConfig)
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
 local TransactionsConfig = require(ReplicatedStorage.Shared.Config.TransactionsConfig)
 
-local ClientState = require(script.Parent.Parent.ClientState)
 local AudioController = require(script.Parent.Parent.AudioController)
+local ClientState = require(script.Parent.Parent.ClientState)
 local Theme = require(script.Parent.Theme)
 
 local CounterPCModal = {}
 
 local drawer: Frame? = nil
+local leftColFrame: Frame? = nil
+local leftColStroke: UIStroke? = nil
 local custNameLabel: TextLabel? = nil
 local greetingLabel: TextLabel? = nil
 local serviceBadgeLabel: TextLabel? = nil
+local fraudAlertBanner: Frame? = nil
+local fraudAlertTextLabel: TextLabel? = nil
 local idpelHeadLabel: TextLabel? = nil
 local idpelTailLabel: TextLabel? = nil
 local billSummaryLabel: TextLabel? = nil
+local rejectFraudBtn: TextButton? = nil
 local inputDisplayLabel: TextLabel? = nil
 local stepperValueLabel: TextLabel? = nil
 local submitBtn: TextButton? = nil
 local loadingPanel: Frame? = nil
 local loadingFill: Frame? = nil
+local loadingStatusLabel: TextLabel? = nil
+local speedBoostBtn: TextButton? = nil
+local stalledPanel: Frame? = nil
+local fixStalledBtn: TextButton? = nil
 
 local activeCounterIndex = 1
 local activeCustomerId: string? = nil
+local activeCustomerIsFraud = false
+local speedBoostUsedThisCustomer = false
 local typedDigits = ""
 local selectedBillCount = 1
 local usedQuickCopy = false
+local loadingTween: Tween? = nil
 local onCloseCallback: (() -> ())? = nil
 local keyboardConn: RBXScriptConnection? = nil
 
@@ -67,6 +84,57 @@ function CounterPCModal.onClosed(cb: () -> ())
 	onCloseCallback = cb
 end
 
+local function isFraudCustomer(customer: ClientState.ClientCustomer): boolean
+	return customer.archetypeId == "penipu_kasbon"
+		or customer.isFraud == true
+		or customer.fraudSuspected == true
+end
+
+local function getSpeedBoostCooldownRemaining(): number
+	return ClientState.getSpeedBoostCooldownRemaining()
+end
+
+local function refreshStalledProgress()
+	if not fixStalledBtn then
+		return
+	end
+	local tapTag = ""
+	for _, item in ipairs(ClientState.getActiveDisruptions()) do
+		if item.kind == "PC_STALLED" and item.counterIndex == activeCounterIndex then
+			if item.tapsRequired and item.tapsRequired > 1 then
+				tapTag = string.format(" (%d/%d)", item.tapsDone or 0, item.tapsRequired)
+			end
+			break
+		end
+	end
+	fixStalledBtn.Text = "🔧 GEBRAK / REFRESH PC" .. tapTag
+end
+
+local function refreshSpeedBoostButton()
+	if not speedBoostBtn then
+		return
+	end
+	if speedBoostUsedThisCustomer then
+		speedBoostBtn.Active = false
+		speedBoostBtn.BackgroundColor3 = Theme.Colors.PrimarySoft
+		speedBoostBtn.TextColor3 = Theme.Colors.PrimaryDark
+		speedBoostBtn.Text = "⚡ NGEBUT AKTIF! (+25%)"
+		return
+	end
+	local cd = getSpeedBoostCooldownRemaining()
+	if cd > 0.5 then
+		speedBoostBtn.Active = false
+		speedBoostBtn.BackgroundColor3 = Theme.Colors.SurfaceSubtle
+		speedBoostBtn.TextColor3 = Theme.Colors.TextMuted
+		speedBoostBtn.Text = string.format("Ngebut Siap (%dd)", math.ceil(cd))
+	else
+		speedBoostBtn.Active = true
+		speedBoostBtn.BackgroundColor3 = Theme.Colors.Gold
+		speedBoostBtn.TextColor3 = Theme.Colors.TextMain
+		speedBoostBtn.Text = "⚡ PROSES NGEBUT! (+25%)"
+	end
+end
+
 local function refreshInputDisplay()
 	if inputDisplayLabel then
 		if #typedDigits == 0 then
@@ -89,6 +157,18 @@ local function refreshInputDisplay()
 	end
 end
 
+local function showActionMode(mode: "INPUT" | "PROCESSING" | "STALLED")
+	if submitBtn then
+		submitBtn.Visible = (mode == "INPUT")
+	end
+	if loadingPanel then
+		loadingPanel.Visible = (mode == "PROCESSING")
+	end
+	if stalledPanel then
+		stalledPanel.Visible = (mode == "STALLED")
+	end
+end
+
 function CounterPCModal.open(counterIndex: number, customer: ClientState.ClientCustomer)
 	if not drawer then
 		return
@@ -101,19 +181,63 @@ function CounterPCModal.open(counterIndex: number, customer: ClientState.ClientC
 		typedDigits = ""
 		selectedBillCount = 1
 		usedQuickCopy = false
+		speedBoostUsedThisCustomer = (customer.speedBoostUsed == true or customer.timingBonusApplied == true)
+	elseif customer.speedBoostUsed == true or customer.timingBonusApplied == true then
+		speedBoostUsedThisCustomer = true
 	end
 
-	local svc = TransactionsConfig.Services[customer.order.serviceId]
-	local unitWord = FormatUtil.getBillUnitLabel(customer.order.serviceId)
+	local canonicalSvcId = CustomersConfig.resolveServiceId(customer.order.serviceId)
+	local svc = TransactionsConfig.Services[canonicalSvcId] or TransactionsConfig.Services[customer.order.serviceId]
+	local unitWord = FormatUtil.getBillUnitLabel(canonicalSvcId)
+	local isFraud = isFraudCustomer(customer)
+	activeCustomerIsFraud = isFraud
 
 	if custNameLabel then
 		custNameLabel.Text = customer.displayName
 	end
 	if greetingLabel then
 		greetingLabel.Text = '"' .. customer.greeting .. '"'
+		greetingLabel.Visible = not isFraud
 	end
 	if serviceBadgeLabel then
-		serviceBadgeLabel.Text = if svc then string.upper(svc.shortLabel) else "PPOB"
+		if isFraud then
+			serviceBadgeLabel.Text = "⚠ MODUSAN"
+			serviceBadgeLabel.BackgroundColor3 = Theme.Colors.Danger
+		elseif customer.order.isVIP then
+			serviceBadgeLabel.Text = "★ VIP"
+			serviceBadgeLabel.BackgroundColor3 = Theme.Colors.Gold
+		else
+			serviceBadgeLabel.Text = if svc then string.upper(svc.shortLabel) else "PPOB"
+			serviceBadgeLabel.BackgroundColor3 = Theme.Colors.Primary
+		end
+	end
+
+	if fraudAlertBanner then
+		fraudAlertBanner.Visible = isFraud
+	end
+	if fraudAlertTextLabel and isFraud then
+		local hint = customer.fraudHint
+		fraudAlertTextLabel.Text = if typeof(hint) == "string" and hint ~= ""
+			then "⚠ " .. hint
+			else "⚠ Terindikasi Kasbon / Modusan! Tolak pelanggan ini untuk bonus Reputasi."
+	end
+	if leftColStroke then
+		leftColStroke.Color = if isFraud then Theme.Colors.Danger else Theme.Colors.Border
+		leftColStroke.Thickness = if isFraud then 2.2 else 1.5
+	end
+	if rejectFraudBtn then
+		rejectFraudBtn.Visible = isFraud
+	end
+	if billSummaryLabel then
+		billSummaryLabel.Visible = not isFraud
+		billSummaryLabel.Text = string.format(
+			"%d %s × %s = %s  (Komisi +%s)",
+			customer.order.billCount,
+			unitWord,
+			FormatUtil.formatRupiah(customer.order.unitAmount),
+			FormatUtil.formatRupiah(customer.order.totalBill),
+			FormatUtil.formatRupiah(customer.order.baseCommission)
+		)
 	end
 
 	local rawIdpel = customer.order.idpel
@@ -126,29 +250,18 @@ function CounterPCModal.open(counterIndex: number, customer: ClientState.ClientC
 		idpelTailLabel.Text = tailPart
 	end
 
-	if billSummaryLabel then
-		billSummaryLabel.Text = string.format(
-			"%d %s × %s = %s  (Komisi +%s)",
-			customer.order.billCount,
-			unitWord,
-			FormatUtil.formatRupiah(customer.order.unitAmount),
-			FormatUtil.formatRupiah(customer.order.totalBill),
-			FormatUtil.formatRupiah(customer.order.baseCommission)
-		)
-	end
-
-	if customer.state == "PROCESSING_PC" then
-		CounterPCModal.showProcessing(1.5)
+	local isStalled = customer.state == "PC_STALLED" or ClientState.hasActiveDisruption("PC_STALLED", counterIndex)
+	if isStalled then
+		showActionMode("STALLED")
+	elseif customer.state == "PROCESSING_PC" then
+		CounterPCModal.showProcessing(1.6)
 	else
-		if loadingPanel then
-			loadingPanel.Visible = false
-		end
-		if submitBtn then
-			submitBtn.Visible = true
-		end
+		showActionMode("INPUT")
 	end
 
 	refreshInputDisplay()
+	refreshSpeedBoostButton()
+	refreshStalledProgress()
 	drawer.Visible = true
 end
 
@@ -156,19 +269,37 @@ function CounterPCModal.showProcessing(durationSec: number)
 	if not loadingPanel or not loadingFill or not submitBtn then
 		return
 	end
-	submitBtn.Visible = false
-	loadingPanel.Visible = true
-	loadingFill.Size = UDim2.fromScale(0.05, 1)
+	showActionMode("PROCESSING")
+	refreshSpeedBoostButton()
+
+	if loadingStatusLabel then
+		loadingStatusLabel.Text = "Mengecek IDPEL ke server PPOB..."
+	end
+
+	if loadingTween then
+		loadingTween:Cancel()
+		loadingTween = nil
+	end
+	loadingFill.Size = UDim2.fromScale(0.06, 1)
 	local tw = TweenService:Create(
 		loadingFill,
 		TweenInfo.new(math.max(0.25, durationSec), Enum.EasingStyle.Linear),
 		{ Size = UDim2.fromScale(1, 1) }
 	)
+	loadingTween = tw
 	tw:Play()
 end
 
 function CounterPCModal.close()
+	if loadingTween then
+		loadingTween:Cancel()
+		loadingTween = nil
+	end
 	if drawer then
+		local selected = GuiService.SelectedObject
+		if selected and selected:IsDescendantOf(drawer) then
+			GuiService.SelectedObject = nil
+		end
 		drawer.Visible = false
 	end
 end
@@ -180,10 +311,10 @@ end
 function CounterPCModal.init(parentGui: ScreenGui)
 	local root = parentGui:FindFirstChild("HUDRoot") or parentGui
 
-	-- Bottom-docked drawer: 940x262 (36.4% tinggi di 720p -> sesuai batas maks 38% roblox-loket-art!)
+	-- Bottom-docked drawer: 940x262 (36.4% tinggi di 720p -> tetap <= 38% batas keras!)
 	local card = Instance.new("Frame")
 	card.Name = "CounterPCDrawer"
-	card.Size = UDim2.fromOffset(940, 262)
+	card.Size = UDim2.fromOffset(940, 256)
 	card.Position = UDim2.new(0.5, 0, 1, -10)
 	card.AnchorPoint = Vector2.new(0.5, 1)
 	card.BackgroundColor3 = Theme.Colors.PCBackdrop
@@ -250,15 +381,16 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	body.BackgroundTransparency = 1
 	body.Parent = card
 
-	-- === ZONA KIRI (35%): NOTA PELANGGAN ===
+	-- === ZONA KIRI (35%): NOTA PELANGGAN + DETEKSI MODUSAN ===
 	local leftCol = Instance.new("Frame")
 	leftCol.Name = "CustomerNoteCol"
 	leftCol.Size = UDim2.new(0.35, -5, 1, 0)
 	leftCol.BackgroundColor3 = Theme.Colors.Surface
 	leftCol.Parent = body
 	Theme.addCorner(leftCol, 10)
-	Theme.addStroke(leftCol, Theme.Colors.Border, 1.5)
+	leftColStroke = Theme.addStroke(leftCol, Theme.Colors.Border, 1.5)
 	Theme.addPadding(leftCol, 8, 8, 10, 10)
+	leftColFrame = leftCol
 
 	local nameRow = Instance.new("Frame")
 	nameRow.Size = UDim2.new(1, 0, 0, 24)
@@ -268,10 +400,12 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	local cName = Instance.new("TextLabel")
 	cName.Size = UDim2.new(0.62, 0, 1, 0)
 	cName.BackgroundTransparency = 1
+	cName.AutoLocalize = false
 	cName.Text = "Bu Sari"
 	cName.TextColor3 = Theme.Colors.TextMain
 	cName.Font = Theme.Fonts.Heading
 	cName.TextSize = 17
+	cName.TextTruncate = Enum.TextTruncate.AtEnd
 	cName.TextXAlignment = Enum.TextXAlignment.Left
 	cName.Parent = nameRow
 	custNameLabel = cName
@@ -283,7 +417,7 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	svcBadge.Text = "TOKEN"
 	svcBadge.TextColor3 = Theme.Colors.TextInverse
 	svcBadge.Font = Theme.Fonts.Heading
-	svcBadge.TextSize = 12
+	svcBadge.TextSize = 11
 	svcBadge.Parent = nameRow
 	Theme.addCorner(svcBadge, 6)
 	serviceBadgeLabel = svcBadge
@@ -292,6 +426,7 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	greet.Size = UDim2.new(1, 0, 0, 34)
 	greet.Position = UDim2.new(0, 0, 0, 26)
 	greet.BackgroundTransparency = 1
+	greet.AutoLocalize = false
 	greet.Text = '"Bang cepetan dong..."'
 	greet.TextColor3 = Theme.Colors.TextMuted
 	greet.Font = Theme.Fonts.Body
@@ -302,10 +437,37 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	greet.Parent = leftCol
 	greetingLabel = greet
 
+	-- Banner peringatan merah saat penipu_kasbon terdeteksi
+	local fBanner = Instance.new("Frame")
+	fBanner.Name = "FraudAlertBanner"
+	fBanner.Size = UDim2.new(1, 0, 0, 34)
+	fBanner.Position = UDim2.new(0, 0, 0, 26)
+	fBanner.BackgroundColor3 = Theme.Colors.DangerSoft
+	fBanner.BorderSizePixel = 0
+	fBanner.Visible = false
+	fBanner.Parent = leftCol
+	Theme.addCorner(fBanner, 7)
+	Theme.addStroke(fBanner, Theme.Colors.Danger, 1.4)
+	Theme.addPadding(fBanner, 3, 3, 7, 7)
+	fraudAlertBanner = fBanner
+
+	local fBannerTxt = Instance.new("TextLabel")
+	fBannerTxt.Size = UDim2.fromScale(1, 1)
+	fBannerTxt.BackgroundTransparency = 1
+	fBannerTxt.AutoLocalize = false
+	fBannerTxt.Text = "⚠ Terindikasi Kasbon / Modusan! Tolak pelanggan ini untuk bonus Reputasi."
+	fBannerTxt.TextColor3 = Theme.Colors.Danger
+	fBannerTxt.Font = Theme.Fonts.Heading
+	fBannerTxt.TextSize = 10
+	fBannerTxt.TextWrapped = true
+	fBannerTxt.TextXAlignment = Enum.TextXAlignment.Left
+	fBannerTxt.Parent = fBanner
+	fraudAlertTextLabel = fBannerTxt
+
 	-- Sorotan IDPEL (4 digit terakhir hijau)
 	local idpelBox = Instance.new("Frame")
-	idpelBox.Size = UDim2.new(1, 0, 0, 68)
-	idpelBox.Position = UDim2.new(0, 0, 0, 64)
+	idpelBox.Size = UDim2.new(1, 0, 0, 62)
+	idpelBox.Position = UDim2.new(0, 0, 0, 63)
 	idpelBox.BackgroundColor3 = Theme.Colors.GoldSoft
 	idpelBox.Parent = leftCol
 	Theme.addCorner(idpelBox, 8)
@@ -323,8 +485,8 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	idpelCap.Parent = idpelBox
 
 	local idpelHead = Instance.new("TextLabel")
-	idpelHead.Size = UDim2.new(0.54, 0, 0, 34)
-	idpelHead.Position = UDim2.new(0, 0, 0, 20)
+	idpelHead.Size = UDim2.new(0.54, 0, 0, 33)
+	idpelHead.Position = UDim2.new(0, 0, 0, 17)
 	idpelHead.BackgroundTransparency = 1
 	idpelHead.Text = "3214 882"
 	idpelHead.TextColor3 = Theme.Colors.TextMuted
@@ -336,8 +498,8 @@ function CounterPCModal.init(parentGui: ScreenGui)
 
 	local idpelTail = Instance.new("TextLabel")
 	idpelTail.Name = "IdpelTail4"
-	idpelTail.Size = UDim2.new(0.42, 0, 0, 34)
-	idpelTail.Position = UDim2.new(0.58, 0, 0, 20)
+	idpelTail.Size = UDim2.new(0.42, 0, 0, 33)
+	idpelTail.Position = UDim2.new(0.58, 0, 0, 17)
 	idpelTail.BackgroundColor3 = Theme.Colors.Primary
 	idpelTail.Text = "9042"
 	idpelTail.TextColor3 = Theme.Colors.TextInverse
@@ -348,7 +510,7 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	idpelTailLabel = idpelTail
 
 	local bSum = Instance.new("TextLabel")
-	bSum.Size = UDim2.new(1, 0, 0, 48)
+	bSum.Size = UDim2.new(1, 0, 0, 46)
 	bSum.Position = UDim2.new(0, 0, 1, 0)
 	bSum.AnchorPoint = Vector2.new(0, 1)
 	bSum.BackgroundColor3 = Theme.Colors.SurfaceWhite
@@ -361,6 +523,27 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	Theme.addCorner(bSum, 8)
 	Theme.addStroke(bSum, Theme.Colors.Border, 1)
 	billSummaryLabel = bSum
+
+	-- Tombol Tolak Pelanggan khusus penipu_kasbon (gantikan slot bawah leftCol agar tetap <= 38%!)
+	local rejBtn = Theme.createButton({
+		Name = "RejectFraudBtn",
+		Text = "🚫 TOLAK PELANGGAN (MODUSAN)",
+		Size = UDim2.new(1, 0, 0, 46),
+		Position = UDim2.new(0, 0, 1, 0),
+		AnchorPoint = Vector2.new(0, 1),
+		BgColor = Theme.Colors.Danger,
+		TextColor = Theme.Colors.TextInverse,
+		Font = Theme.Fonts.Heading,
+		TextSize = 13,
+		Radius = 9,
+		Parent = leftCol,
+	})
+	rejBtn.Visible = false
+	rejBtn.MouseButton1Click:Connect(function()
+		AudioController.play("sfx_ui_click")
+		ClientState.requestAskExactCash(activeCounterIndex, "REJECT_FRAUD")
+	end)
+	rejectFraudBtn = rejBtn
 
 	-- === ZONA TENGAH (41%): INPUT + NUMPAD LANSKAP 6x2 BESAR ===
 	local midCol = Instance.new("Frame")
@@ -420,11 +603,10 @@ function CounterPCModal.init(parentGui: ScreenGui)
 		refreshInputDisplay()
 	end)
 
-	-- Grid 6x2 ramah jempol HP (setiap tombol ~54x68px!)
 	local numpad = Instance.new("Frame")
 	numpad.Name = "NumpadGrid"
-	numpad.Size = UDim2.new(1, 0, 1, -50)
-	numpad.Position = UDim2.new(0, 0, 0, 50)
+	numpad.Size = UDim2.new(1, 0, 1, -48)
+	numpad.Position = UDim2.new(0, 0, 0, 48)
 	numpad.BackgroundTransparency = 1
 	numpad.Parent = midCol
 
@@ -470,7 +652,7 @@ function CounterPCModal.init(parentGui: ScreenGui)
 		end)
 	end
 
-	-- === ZONA KANAN (24%): MULTI-TAGIHAN STEPPER + TOMBOL PROSES ===
+	-- === ZONA KANAN (24%): MULTI-TAGIHAN STEPPER + TOMBOL PROSES / NGEBUT / PERBAIKI PC ===
 	local rightCol = Instance.new("Frame")
 	rightCol.Name = "ActionCol"
 	rightCol.Size = UDim2.new(0.24, -4, 1, 0)
@@ -491,8 +673,8 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	stCap.Parent = rightCol
 
 	local stepRow = Instance.new("Frame")
-	stepRow.Size = UDim2.new(1, 0, 0, 52)
-	stepRow.Position = UDim2.new(0, 0, 0, 24)
+	stepRow.Size = UDim2.new(1, 0, 0, 48)
+	stepRow.Position = UDim2.new(0, 0, 0, 20)
 	stepRow.BackgroundColor3 = Theme.Colors.Surface
 	stepRow.Parent = rightCol
 	Theme.addCorner(stepRow, 9)
@@ -501,7 +683,7 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	local minusBtn = Theme.createButton({
 		Name = "BillMinusBtn",
 		Text = "−",
-		Size = UDim2.fromOffset(50, 44),
+		Size = UDim2.fromOffset(48, 40),
 		Position = UDim2.new(0, 4, 0.5, 0),
 		AnchorPoint = Vector2.new(0, 0.5),
 		BgColor = Theme.Colors.SurfaceWhite,
@@ -518,8 +700,8 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	end)
 
 	local valLbl = Instance.new("TextLabel")
-	valLbl.Size = UDim2.new(1, -116, 1, 0)
-	valLbl.Position = UDim2.new(0, 58, 0, 0)
+	valLbl.Size = UDim2.new(1, -112, 1, 0)
+	valLbl.Position = UDim2.new(0, 56, 0, 0)
 	valLbl.BackgroundTransparency = 1
 	valLbl.Text = "1"
 	valLbl.TextColor3 = Theme.Colors.PrimaryDark
@@ -531,7 +713,7 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	local plusBtn = Theme.createButton({
 		Name = "BillPlusBtn",
 		Text = "+",
-		Size = UDim2.fromOffset(50, 44),
+		Size = UDim2.fromOffset(48, 40),
 		Position = UDim2.new(1, -4, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.SurfaceWhite,
@@ -547,20 +729,22 @@ function CounterPCModal.init(parentGui: ScreenGui)
 		refreshInputDisplay()
 	end)
 
+	-- 1) Tombol Submit Normal
 	local actionBtn = Theme.createButton({
 		Name = "SubmitIdpelBtn",
 		Text = "CEK & PROSES\nTAGIHAN",
-		Size = UDim2.new(1, 0, 0, 102),
+		Size = UDim2.new(1, 0, 0, 104),
 		Position = UDim2.new(0, 0, 1, 0),
 		AnchorPoint = Vector2.new(0, 1),
 		BgColor = Theme.Colors.Primary,
 		TextColor = Theme.Colors.TextInverse,
-		TextSize = 17,
+		TextSize = 16,
 		Radius = 11,
 		Parent = rightCol,
 	})
+
 	local function submitVerification()
-		if loadingPanel and loadingPanel.Visible then
+		if (loadingPanel and loadingPanel.Visible) or (stalledPanel and stalledPanel.Visible) then
 			return
 		end
 		AudioController.play("sfx_ui_click")
@@ -576,15 +760,119 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	actionBtn.MouseButton1Click:Connect(submitVerification)
 	submitBtn = actionBtn
 
-	-- Input keyboard fisik + Numpad laptop/PC saat drawer kasir terbuka (REVISI-V1.1-UPDATE.md Bug #1)
+	-- 2) Panel Processing + Tombol "Proses Ngebut! (+25%)"
+	local loadPanel = Instance.new("Frame")
+	loadPanel.Name = "ProcessingPanel"
+	loadPanel.Size = UDim2.new(1, 0, 0, 104)
+	loadPanel.Position = UDim2.new(0, 0, 1, 0)
+	loadPanel.AnchorPoint = Vector2.new(0, 1)
+	loadPanel.BackgroundColor3 = Theme.Colors.PrimarySoft
+	loadPanel.Visible = false
+	loadPanel.Parent = rightCol
+	Theme.addCorner(loadPanel, 11)
+	Theme.addStroke(loadPanel, Theme.Colors.Primary, 1.5)
+	Theme.addPadding(loadPanel, 6, 6, 8, 8)
+	loadingPanel = loadPanel
+
+	local loadTxt = Instance.new("TextLabel")
+	loadTxt.Size = UDim2.new(1, 0, 0, 24)
+	loadTxt.BackgroundTransparency = 1
+	loadTxt.Text = "Mengecek IDPEL..."
+	loadTxt.TextColor3 = Theme.Colors.PrimaryDark
+	loadTxt.Font = Theme.Fonts.Heading
+	loadTxt.TextSize = 12
+	loadTxt.TextWrapped = true
+	loadTxt.Parent = loadPanel
+	loadingStatusLabel = loadTxt
+
+	local loadBarBg = Instance.new("Frame")
+	loadBarBg.Size = UDim2.new(1, 0, 0, 11)
+	loadBarBg.Position = UDim2.new(0, 0, 0, 28)
+	loadBarBg.BackgroundColor3 = Theme.Colors.SurfaceWhite
+	loadBarBg.Parent = loadPanel
+	Theme.addCorner(loadBarBg, 6)
+
+	local loadFill = Instance.new("Frame")
+	loadFill.Size = UDim2.fromScale(0.1, 1)
+	loadFill.BackgroundColor3 = Theme.Colors.Primary
+	loadFill.BorderSizePixel = 0
+	loadFill.Parent = loadBarBg
+	Theme.addCorner(loadFill, 6)
+	loadingFill = loadFill
+
+	local boostBtn = Theme.createButton({
+		Name = "SpeedBoostBtn",
+		Text = "⚡ PROSES NGEBUT! (+25%)",
+		Size = UDim2.new(1, 0, 0, 44),
+		Position = UDim2.new(0, 0, 1, 0),
+		AnchorPoint = Vector2.new(0, 1),
+		BgColor = Theme.Colors.Gold,
+		TextColor = Theme.Colors.TextMain,
+		Font = Theme.Fonts.Heading,
+		TextSize = 12,
+		Radius = 9,
+		Parent = loadPanel,
+	})
+	boostBtn.MouseButton1Click:Connect(function()
+		if not boostBtn.Active then
+			return
+		end
+		speedBoostUsedThisCustomer = true
+		AudioController.play("sfx_pc_ding")
+		ClientState.requestAskExactCash(activeCounterIndex, "SPEED_BOOST")
+		refreshSpeedBoostButton()
+	end)
+	speedBoostBtn = boostBtn
+
+	-- 3) Panel PC_STALLED (perbaikan cepat langsung di drawer PC!)
+	local stallPanel = Instance.new("Frame")
+	stallPanel.Name = "PCStalledPanel"
+	stallPanel.Size = UDim2.new(1, 0, 0, 104)
+	stallPanel.Position = UDim2.new(0, 0, 1, 0)
+	stallPanel.AnchorPoint = Vector2.new(0, 1)
+	stallPanel.BackgroundColor3 = Theme.Colors.DangerSoft
+	stallPanel.Visible = false
+	stallPanel.Parent = rightCol
+	Theme.addCorner(stallPanel, 11)
+	Theme.addStroke(stallPanel, Theme.Colors.Danger, 1.8)
+	Theme.addPadding(stallPanel, 6, 6, 8, 8)
+	stalledPanel = stallPanel
+
+	local stallTxt = Instance.new("TextLabel")
+	stallTxt.Size = UDim2.new(1, 0, 0, 32)
+	stallTxt.BackgroundTransparency = 1
+	stallTxt.Text = "⚠ PC LEMOT / HANG!\nKlik untuk gebrak & segarkan."
+	stallTxt.TextColor3 = Theme.Colors.Danger
+	stallTxt.Font = Theme.Fonts.Heading
+	stallTxt.TextSize = 11
+	stallTxt.TextWrapped = true
+	stallTxt.Parent = stallPanel
+
+	local fixPcBtn = Theme.createButton({
+		Name = "FixStalledPCBtn",
+		Text = "🔧 GEBRAK / REFRESH PC",
+		Size = UDim2.new(1, 0, 0, 48),
+		Position = UDim2.new(0, 0, 1, 0),
+		AnchorPoint = Vector2.new(0, 1),
+		BgColor = Theme.Colors.Danger,
+		TextColor = Theme.Colors.TextInverse,
+		Font = Theme.Fonts.Heading,
+		TextSize = 12,
+		Radius = 9,
+		Parent = stallPanel,
+	})
+	fixPcBtn.MouseButton1Click:Connect(function()
+		AudioController.play("sfx_pc_lag")
+		ClientState.requestFixMachine("PC_STALLED", activeCounterIndex)
+	end)
+	fixStalledBtn = fixPcBtn
+
+	-- Input keyboard fisik + Numpad laptop/PC + shortcut Ngebut / Tolak Modusan / Perbaiki PC
 	if keyboardConn then
 		keyboardConn:Disconnect()
 	end
 	keyboardConn = UserInputService.InputBegan:Connect(function(input: InputObject, _gameProcessed: boolean)
 		if not CounterPCModal.isVisible() then
-			return
-		end
-		if loadingPanel and loadingPanel.Visible then
 			return
 		end
 		if UserInputService:GetFocusedTextBox() ~= nil or GuiService.MenuIsOpen then
@@ -595,6 +883,30 @@ function CounterPCModal.init(parentGui: ScreenGui)
 		end
 
 		local kc = input.KeyCode
+		if stalledPanel and stalledPanel.Visible then
+			if kc == Enum.KeyCode.E or kc == Enum.KeyCode.F or kc == Enum.KeyCode.Return or kc == Enum.KeyCode.Space then
+				AudioController.play("sfx_pc_lag")
+				ClientState.requestFixMachine("PC_STALLED", activeCounterIndex)
+			end
+			return
+		end
+
+		if loadingPanel and loadingPanel.Visible then
+			if (kc == Enum.KeyCode.Space or kc == Enum.KeyCode.Return or kc == Enum.KeyCode.KeypadEnter) and speedBoostBtn and speedBoostBtn.Active then
+				speedBoostUsedThisCustomer = true
+				AudioController.play("sfx_pc_ding")
+				ClientState.requestAskExactCash(activeCounterIndex, "SPEED_BOOST")
+				refreshSpeedBoostButton()
+			end
+			return
+		end
+
+		if activeCustomerIsFraud and kc == Enum.KeyCode.R then
+			AudioController.play("sfx_ui_click")
+			ClientState.requestAskExactCash(activeCounterIndex, "REJECT_FRAUD")
+			return
+		end
+
 		local digit = KEYCODE_TO_DIGIT[kc]
 		if digit then
 			if #typedDigits < 4 then
@@ -632,42 +944,12 @@ function CounterPCModal.init(parentGui: ScreenGui)
 		end
 	end)
 
-	local loadPanel = Instance.new("Frame")
-	loadPanel.Name = "ProcessingPanel"
-	loadPanel.Size = UDim2.new(1, 0, 0, 102)
-	loadPanel.Position = UDim2.new(0, 0, 1, 0)
-	loadPanel.AnchorPoint = Vector2.new(0, 1)
-	loadPanel.BackgroundColor3 = Theme.Colors.PrimarySoft
-	loadPanel.Visible = false
-	loadPanel.Parent = rightCol
-	Theme.addCorner(loadPanel, 11)
-	Theme.addStroke(loadPanel, Theme.Colors.Primary, 1.5)
-	loadingPanel = loadPanel
-
-	local loadTxt = Instance.new("TextLabel")
-	loadTxt.Size = UDim2.new(1, -16, 0, 44)
-	loadTxt.Position = UDim2.new(0, 8, 0, 14)
-	loadTxt.BackgroundTransparency = 1
-	loadTxt.Text = "Mengecek IDPEL\nke server PPOB..."
-	loadTxt.TextColor3 = Theme.Colors.PrimaryDark
-	loadTxt.Font = Theme.Fonts.Heading
-	loadTxt.TextSize = 14
-	loadTxt.Parent = loadPanel
-
-	local loadBarBg = Instance.new("Frame")
-	loadBarBg.Size = UDim2.new(1, -20, 0, 14)
-	loadBarBg.Position = UDim2.new(0, 10, 1, -26)
-	loadBarBg.BackgroundColor3 = Theme.Colors.SurfaceWhite
-	loadBarBg.Parent = loadPanel
-	Theme.addCorner(loadBarBg, 7)
-
-	local loadFill = Instance.new("Frame")
-	loadFill.Size = UDim2.fromScale(0.1, 1)
-	loadFill.BackgroundColor3 = Theme.Colors.Primary
-	loadFill.BorderSizePixel = 0
-	loadFill.Parent = loadBarBg
-	Theme.addCorner(loadFill, 7)
-	loadingFill = loadFill
+	ClientState.onStateChanged(function()
+		if CounterPCModal.isVisible() then
+			refreshSpeedBoostButton()
+			refreshStalledProgress()
+		end
+	end)
 end
 
 return CounterPCModal

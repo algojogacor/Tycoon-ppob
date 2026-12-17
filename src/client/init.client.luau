@@ -1,8 +1,9 @@
 --!strict
 -- init.client.luau
--- Bootstrap sisi Client untuk Tycoon Loket PPOB (Pivot v1.1: Spawn Bundaran Tengah & Skala Lega).
+-- Bootstrap sisi Client untuk Tycoon Loket PPOB (Milestone 2: UI Lengkap, Audio SoundGroup, Shop & Exchange).
 
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local ClientState = require(script.ClientState)
@@ -15,6 +16,8 @@ local HUDController = require(script.UI.HUDController)
 local CounterPCModal = require(script.UI.CounterPCModal)
 local PaymentModal = require(script.UI.PaymentModal)
 local ReceiptModal = require(script.UI.ReceiptModal)
+local ShopModal = require(script.UI.ShopModal)
+local ExchangeModal = require(script.UI.ExchangeModal)
 local LoketNameModal = require(script.UI.LoketNameModal)
 
 -- Framing kamera awal di Bundaran Tengah menghadap lurus ke Loket pemain di seberang Zebra Cross
@@ -49,20 +52,22 @@ local function frameSpawnCamera(character: Model)
 	end
 end
 
--- 1. Inisialisasi koneksi state & audio
+-- 1. Inisialisasi koneksi state & audio SoundGroup + SoundBank 3-take rotation
 if not ClientState.init() then
 	return
 end
 AudioController.init()
 
--- 2. Bangun UI utama & seluruh drawer transaksi + kartu nama loket
+-- 2. Bangun UI utama, seluruh drawer transaksi (<=38%), ShopModal, ExchangeModal, & LoketNameModal
 local mainGui = HUDController.init()
 CounterPCModal.init(mainGui)
 PaymentModal.init(mainGui)
 ReceiptModal.init(mainGui)
+ShopModal.init(mainGui)
+ExchangeModal.init(mainGui)
 LoketNameModal.init(mainGui)
 
--- 3. Aktifkan controller visual 3D (NPC R15 pool + efek printer dot matrix) & routing interaksi
+-- 3. Aktifkan controller visual 3D (NPC R15 antrean + duduk + karyawan + 54 warga ambient + efek printer) & interaksi
 CustomerVisualController.init()
 PrinterFXController.init()
 InteractionController.init()
@@ -78,3 +83,94 @@ end
 
 -- 5. Minta snapshot state awal + antrean aktif dari server
 ClientState.requestInitialSync()
+
+-- 6. Studio-Only Client UI Bridge (untuk verifikasi otomatis Playtest & staging 5 screenshot M2; tidak pernah aktif di live!)
+if RunService:IsStudio() then
+	local playerGui = localPlayer:WaitForChild("PlayerGui")
+	local oldBridge = playerGui:FindFirstChild("_StudioClientBridge")
+	if oldBridge then
+		oldBridge:Destroy()
+	end
+	local clientBridge = Instance.new("BindableFunction")
+	clientBridge.Name = "_StudioClientBridge"
+	clientBridge.OnInvoke = function(action: string, arg1: any, arg2: any): (any, any)
+		if action == "getUIState" then
+			return {
+				shopVisible = ShopModal.isVisible(),
+				exchangeVisible = ExchangeModal.isVisible(),
+				exchangePointId = ExchangeModal.getActivePointId(),
+				pcVisible = CounterPCModal.isVisible(),
+				paymentVisible = PaymentModal.isVisible(),
+				receiptVisible = ReceiptModal.isVisible(),
+				nameModalVisible = LoketNameModal.isVisible(),
+				anyModalOpen = HUDController.isAnyModalOpen(),
+			}, nil
+		elseif action == "openShop" then
+			CounterPCModal.close()
+			PaymentModal.close()
+			ReceiptModal.close()
+			HUDController.setTransactionModalOpen(false)
+			ExchangeModal.close()
+			LoketNameModal.close()
+			local tab = if typeof(arg1) == "string" then (arg1 :: any) else nil
+			ShopModal.open(tab)
+			return ShopModal.isVisible(), nil
+		elseif action == "closeShop" then
+			ShopModal.close()
+			return true, nil
+		elseif action == "openExchange" then
+			if typeof(arg1) ~= "string" or arg1 == "" then
+				return false, "pointId wajib string"
+			end
+			CounterPCModal.close()
+			PaymentModal.close()
+			ReceiptModal.close()
+			HUDController.setTransactionModalOpen(false)
+			ShopModal.close()
+			LoketNameModal.close()
+			ExchangeModal.open(arg1)
+			return ExchangeModal.isVisible(), ExchangeModal.getActivePointId()
+		elseif action == "closeExchange" then
+			ExchangeModal.close()
+			return true, nil
+		elseif action == "submitLoketName" then
+			if typeof(arg1) == "string" and arg1 ~= "" then
+				LoketNameModal.submitName(arg1)
+				return true, nil
+			end
+			return false, "nama kosong"
+		elseif action == "closeNameModal" then
+			LoketNameModal.close()
+			return true, nil
+		elseif action == "openPaymentForCounter" then
+			local cIdx = tonumber(arg1) or 1
+			local forceQris = arg2 == true
+			local cust = ClientState.getMyCounterCustomer(cIdx)
+			if not cust then
+				return false, "tidak ada pelanggan di Counter_" .. tostring(cIdx)
+			end
+			ShopModal.close()
+			ExchangeModal.close()
+			LoketNameModal.close()
+			CounterPCModal.close()
+			ReceiptModal.close()
+			PaymentModal.open(cIdx, cust)
+			if forceQris then
+				PaymentModal.setQrisView(true)
+			end
+			HUDController.setTransactionModalOpen(true)
+			return PaymentModal.isVisible(), cust.id
+		elseif action == "closeAllModals" then
+			ShopModal.close()
+			ExchangeModal.close()
+			LoketNameModal.close()
+			CounterPCModal.close()
+			PaymentModal.close()
+			ReceiptModal.close()
+			HUDController.setTransactionModalOpen(false)
+			return true, nil
+		end
+		return false, "unknown client bridge action: " .. tostring(action)
+	end
+	clientBridge.Parent = playerGui
+end
