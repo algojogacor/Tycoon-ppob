@@ -156,10 +156,34 @@ export type UpgradeLevels = {
 
 export type QuestState = {
 	questId: string,
+	id: string?,
+	kind: string?,
+	category: string?,
+	isStory: boolean?,
+	title: string?,
+	description: string?,
 	progress: number,
 	target: number,
 	rewardCash: number,
+	rewardRep: number?,
 	claimed: boolean,
+}
+
+export type CustomerpediaEntry = {
+	unlocked: boolean,
+	servedCount: number,
+	manualIdpelCount: number?,
+	goldenUnlocked: boolean?,
+	firstSeenAt: number?,
+}
+
+export type OfflineEarningsInfo = {
+	amount: number,
+	offlineSeconds: number,
+	cappedSeconds: number,
+	employeeCount: number,
+	rebirthMultiplier: number,
+	timestamp: number,
 }
 
 export type PlayerSettings = {
@@ -184,6 +208,7 @@ export type PlayerData = {
 	lastDailyClaimAt: number,
 	questDayKey: string,
 	dailyQuests: { QuestState },
+	storyQuestsClaimed: { [string]: boolean }?,
 	redeemedCodes: { [string]: boolean },
 	processedReceiptIds: { string },
 	lastLogoutAt: number,
@@ -191,6 +216,12 @@ export type PlayerData = {
 	permenUsedCount: number?,
 	restMode: boolean?,
 	speedBoostCooldownUntil: number?,
+	-- Milestone 3 + v1.1 Retention fields
+	customerpedia: { [string]: CustomerpediaEntry }?,
+	goldenReceipts: { [string]: boolean }?,
+	goldenReceiptCount: number?,
+	offlineEarningsLast: number?,
+	totalCustomersServed: number?,
 }
 
 export type SyncedState = {
@@ -215,6 +246,25 @@ export type SyncedState = {
 	restMode: boolean,
 	speedBoostCooldownUntil: number,
 	permenUsedCount: number,
+	-- Milestone 3 + v1.1 Retention synced fields
+	rebirthMultiplier: number?,
+	rebirthTitle: string?,
+	nextRebirthCost: number?,
+	dailyStreak: number?,
+	canClaimDaily: boolean?,
+	dailyCooldownRemainingSec: number?,
+	questDayKey: string?,
+	dailyQuests: { QuestState }?,
+	storyQuestsClaimed: { [string]: boolean }?,
+	redeemedCodes: { [string]: boolean }?,
+	customerpedia: { [string]: CustomerpediaEntry }?,
+	goldenReceipts: { [string]: boolean }?,
+	goldenReceiptCount: number?,
+	goldenReceiptBonusMult: number?,
+	offlineEarningsInfo: OfflineEarningsInfo?,
+	totalCustomersServed: number?,
+	boostExpiresAt: number?,
+	activeBoostRemainingSec: number?,
 }
 
 return nil

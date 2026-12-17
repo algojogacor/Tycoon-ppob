@@ -1,9 +1,11 @@
 --!strict
 -- init.client.luau
--- Bootstrap sisi Client untuk Tycoon Loket PPOB (Milestone 2: UI Lengkap, Audio SoundGroup, Shop & Exchange).
+-- Bootstrap sisi Client untuk Tycoon Loket PPOB (Milestone 3 + v1.1 Retention: QuestModal, RebirthModal, HUD M3).
 
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local ClientState = require(script.ClientState)
@@ -19,6 +21,8 @@ local ReceiptModal = require(script.UI.ReceiptModal)
 local ShopModal = require(script.UI.ShopModal)
 local ExchangeModal = require(script.UI.ExchangeModal)
 local LoketNameModal = require(script.UI.LoketNameModal)
+local QuestModal = require(script.UI.QuestModal)
+local RebirthModal = require(script.UI.RebirthModal)
 
 -- Framing kamera awal di Bundaran Tengah menghadap lurus ke Loket pemain di seberang Zebra Cross
 local function frameSpawnCamera(character: Model)
@@ -58,7 +62,7 @@ if not ClientState.init() then
 end
 AudioController.init()
 
--- 2. Bangun UI utama, seluruh drawer transaksi (<=38%), ShopModal, ExchangeModal, & LoketNameModal
+-- 2. Bangun UI utama, seluruh drawer transaksi (<=38%), ShopModal, ExchangeModal, LoketNameModal, QuestModal & RebirthModal
 local mainGui = HUDController.init()
 CounterPCModal.init(mainGui)
 PaymentModal.init(mainGui)
@@ -66,6 +70,86 @@ ReceiptModal.init(mainGui)
 ShopModal.init(mainGui)
 ExchangeModal.init(mainGui)
 LoketNameModal.init(mainGui)
+QuestModal.init(mainGui)
+RebirthModal.init(mainGui)
+
+-- Mutual exclusion bersih untuk modal M3 (QuestModal & RebirthModal) terhadap seluruh modal & drawer transaksi
+local function closeNonM3Modals()
+	if CounterPCModal.isVisible() then
+		CounterPCModal.close()
+	end
+	if PaymentModal.isVisible() then
+		PaymentModal.close()
+	end
+	if ReceiptModal.isVisible() then
+		ReceiptModal.close()
+	end
+	if HUDController.isTransactionModalOpen() then
+		HUDController.setTransactionModalOpen(false)
+	end
+	if ShopModal.isVisible() then
+		ShopModal.close()
+	end
+	if ExchangeModal.isVisible() then
+		ExchangeModal.close()
+	end
+	if LoketNameModal.isVisible() then
+		LoketNameModal.close()
+	end
+end
+
+QuestModal.onOpened(function()
+	closeNonM3Modals()
+	if RebirthModal.isVisible() then
+		RebirthModal.close()
+	end
+	HUDController.setQuestModalOpen(true)
+end)
+QuestModal.onClosed(function()
+	HUDController.setQuestModalOpen(false)
+end)
+
+RebirthModal.onOpened(function()
+	closeNonM3Modals()
+	if QuestModal.isVisible() then
+		QuestModal.close()
+	end
+	HUDController.setRebirthModalOpen(true)
+end)
+RebirthModal.onClosed(function()
+	HUDController.setRebirthModalOpen(false)
+end)
+
+HUDController.onCloseM3Modals(function()
+	if QuestModal.isVisible() then
+		QuestModal.close()
+	end
+	if RebirthModal.isVisible() then
+		RebirthModal.close()
+	end
+end)
+
+HUDController.onQuestButtonClicked(function()
+	QuestModal.toggle()
+end)
+
+HUDController.onRebirthButtonClicked(function()
+	RebirthModal.toggle()
+end)
+
+-- Tutup QuestModal / RebirthModal lewat Gamepad ButtonB (selaras roblox-ui)
+UserInputService.InputBegan:Connect(function(input: InputObject)
+	if UserInputService:GetFocusedTextBox() ~= nil or GuiService.MenuIsOpen then
+		return
+	end
+	if input.KeyCode == Enum.KeyCode.ButtonB then
+		if RebirthModal.isVisible() then
+			RebirthModal.close()
+		elseif QuestModal.isVisible() then
+			QuestModal.close()
+		end
+	end
+end)
 
 -- 3. Aktifkan controller visual 3D (NPC R15 antrean + duduk + karyawan + 54 warga ambient + efek printer) & interaksi
 CustomerVisualController.init()
@@ -84,7 +168,7 @@ end
 -- 5. Minta snapshot state awal + antrean aktif dari server
 ClientState.requestInitialSync()
 
--- 6. Studio-Only Client UI Bridge (untuk verifikasi otomatis Playtest & staging 5 screenshot M2; tidak pernah aktif di live!)
+-- 6. Studio-Only Client UI Bridge (untuk verifikasi otomatis Playtest & staging screenshot M2/M3; tidak pernah aktif di live!)
 if RunService:IsStudio() then
 	local playerGui = localPlayer:WaitForChild("PlayerGui")
 	local oldBridge = playerGui:FindFirstChild("_StudioClientBridge")
@@ -103,6 +187,9 @@ if RunService:IsStudio() then
 				paymentVisible = PaymentModal.isVisible(),
 				receiptVisible = ReceiptModal.isVisible(),
 				nameModalVisible = LoketNameModal.isVisible(),
+				questVisible = QuestModal.isVisible(),
+				questTab = QuestModal.getActiveTab(),
+				rebirthVisible = RebirthModal.isVisible(),
 				anyModalOpen = HUDController.isAnyModalOpen(),
 			}, nil
 		elseif action == "openShop" then
@@ -112,11 +199,30 @@ if RunService:IsStudio() then
 			HUDController.setTransactionModalOpen(false)
 			ExchangeModal.close()
 			LoketNameModal.close()
+			QuestModal.close()
+			RebirthModal.close()
 			local tab = if typeof(arg1) == "string" then (arg1 :: any) else nil
 			ShopModal.open(tab)
 			return ShopModal.isVisible(), nil
 		elseif action == "closeShop" then
 			ShopModal.close()
+			return true, nil
+		elseif action == "openQuest" then
+			closeNonM3Modals()
+			RebirthModal.close()
+			local tabId = if typeof(arg1) == "string" then arg1 else nil
+			QuestModal.open(tabId)
+			return QuestModal.isVisible(), QuestModal.getActiveTab()
+		elseif action == "closeQuest" then
+			QuestModal.close()
+			return true, nil
+		elseif action == "openRebirth" then
+			closeNonM3Modals()
+			QuestModal.close()
+			RebirthModal.open()
+			return RebirthModal.isVisible(), nil
+		elseif action == "closeRebirth" then
+			RebirthModal.close()
 			return true, nil
 		elseif action == "openExchange" then
 			if typeof(arg1) ~= "string" or arg1 == "" then
@@ -128,6 +234,8 @@ if RunService:IsStudio() then
 			HUDController.setTransactionModalOpen(false)
 			ShopModal.close()
 			LoketNameModal.close()
+			QuestModal.close()
+			RebirthModal.close()
 			ExchangeModal.open(arg1)
 			return ExchangeModal.isVisible(), ExchangeModal.getActivePointId()
 		elseif action == "closeExchange" then
@@ -152,6 +260,8 @@ if RunService:IsStudio() then
 			ShopModal.close()
 			ExchangeModal.close()
 			LoketNameModal.close()
+			QuestModal.close()
+			RebirthModal.close()
 			CounterPCModal.close()
 			ReceiptModal.close()
 			PaymentModal.open(cIdx, cust)
@@ -164,6 +274,8 @@ if RunService:IsStudio() then
 			ShopModal.close()
 			ExchangeModal.close()
 			LoketNameModal.close()
+			QuestModal.close()
+			RebirthModal.close()
 			CounterPCModal.close()
 			PaymentModal.close()
 			ReceiptModal.close()

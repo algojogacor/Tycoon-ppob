@@ -7,18 +7,23 @@
 -- 4. Penukaran uang pecahan di 4 `Workspace.Map.ExchangePoints` (validasi jarak Character <= 22 studs, konservasi nilai 1:1, biaya admin).
 -- 5. Gaji periodik karyawan R15, nampan kas pegawai (`employeeTrayCash`), dan `syncState` dengan metadata dinamis M2.
 
+local BadgeService = game:GetService("BadgeService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TextService = game:GetService("TextService")
 local Workspace = game:GetService("Workspace")
 
 local Types = require(ReplicatedStorage.Shared.Types)
+local CustomersConfig = require(ReplicatedStorage.Shared.Config.CustomersConfig)
 local DenominationsConfig = require(ReplicatedStorage.Shared.Config.DenominationsConfig)
 local EmployeesConfig = require(ReplicatedStorage.Shared.Config.EmployeesConfig)
+local QuestsConfig = require(ReplicatedStorage.Shared.Config.QuestsConfig)
+local TransactionsConfig = require(ReplicatedStorage.Shared.Config.TransactionsConfig)
 local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
 
 local DataTemplate = require(script.Parent.DataTemplate)
+local DataService = require(script.Parent.DataService)
 local PlotService = require(script.Parent.PlotService)
 
 local EconomyService = {}
@@ -59,6 +64,21 @@ local PRESET_NAME_COOLDOWN_SEC = 0.5
 local MAX_NOTES_PER_TX = 500
 local MAX_DP_CHANGE_UNITS = 2500 -- hingga Rp2.500.000 dalam satuan ribuan
 
+local OFFLINE_MIN_SEC = 300 -- minimal 5 menit offline
+local OFFLINE_MAX_CAP_SEC = 14400 -- maksimal 4 jam (14.400 detik)
+local OFFLINE_BASE_RATE_PER_MIN = 12000 -- menghasilkan Rp3.000/menit/kasir sebelum rebirthMultiplier
+local MAX_LEADERSTAT_INT = 2_000_000_000
+
+-- ID Badge draft (0 = belum dipublikasikan; awardBadgeSafe otomatis no-op tanpa error!)
+EconomyService.BADGE_IDS = {
+	first_receipt = 0,
+	first_exchange = 0,
+	go_qris = 0,
+	cabang_ruko = 0,
+	juragan_kampung = 0,
+	serve_vip = 0,
+}
+
 local DEFAULT_SURGE_INFO: Types.SurgeInfo = {
 	dayName = "Hari Biasa",
 	title = "Info Warga: Tagihan listrik & pulsa warga kampung ramai lancar!",
@@ -83,11 +103,14 @@ local globalWorldMeta: { [string]: any } = {
 	surgeInfo = DEFAULT_SURGE_INFO,
 }
 local metaProviders: { (Player, number?) -> { [string]: any }? } = {}
+local rebirthResetCallbacks: { (Player, number?, number) -> () } = {}
+local goldenReceiptBonusProvider: ((Player) -> number)? = nil
 
 local lastCustomNameAt: { [Player]: number } = {}
 local lastPresetNameAt: { [Player]: number } = {}
 local nameFilterInFlight: { [Player]: boolean } = {}
 local exchangeCooldowns: { [Player]: { [string]: number } } = {}
+local awardedBadgesSession: { [Player]: { [string]: boolean } } = {}
 
 local validDenomMap: { [string]: number } = {}
 local sortedDenomsDesc: { number } = {}
@@ -281,33 +304,391 @@ local function normalizeSurgeInfo(rawSurge: any): Types.SurgeInfo
 	return (out :: any) :: Types.SurgeInfo
 end
 
+function EconomyService.nextRebirthCost(rebirthCount: number): number
+	local count = if isFiniteNumber(rebirthCount) then math.max(0, math.floor(rebirthCount)) else 0
+	return math.floor(1_000_000 * (2.25 ^ count))
+end
+
+EconomyService.getNextRebirthCost = EconomyService.nextRebirthCost
+
+function EconomyService.getRebirthMultiplier(rebirthCount: number): number
+	local count = if isFiniteNumber(rebirthCount) then math.max(0, math.floor(rebirthCount)) else 0
+	return 1 + (count * 0.75) + (math.floor(count / 5) * 0.5)
+end
+
+function EconomyService.getRebirthTitle(rebirthCount: number): string
+	local count = if isFiniteNumber(rebirthCount) then math.max(0, math.floor(rebirthCount)) else 0
+	if count <= 0 then
+		return "Juragan Pemula"
+	elseif count == 1 then
+		return "Juragan Kampung"
+	elseif count == 2 then
+		return "Juragan Kecamatan"
+	elseif count <= 4 then
+		return "Juragan Kota"
+	elseif count <= 9 then
+		return "Juragan Provinsi"
+	end
+	return "Juragan Nasional"
+end
+
+local function computeGoldenMultFromData(data: Types.PlayerData?): number
+	if not data then
+		return 1.0
+	end
+	local count = 0
+	if typeof(data.goldenReceipts) == "table" then
+		for archId, val in pairs(data.goldenReceipts) do
+			if typeof(archId) == "string" and val == true then
+				count += 1
+			end
+		end
+	elseif isFiniteNumber(data.goldenReceiptCount) then
+		count = math.max(0, math.floor(data.goldenReceiptCount :: number))
+	end
+	return 1.0 + math.min(
+		QuestsConfig.GoldenReceiptMaxBonus,
+		count * QuestsConfig.GoldenReceiptBonusPerUnlock
+	)
+end
+
+function EconomyService.setGoldenReceiptBonusProvider(provider: (Player) -> number)
+	if typeof(provider) == "function" then
+		goldenReceiptBonusProvider = provider
+	end
+end
+
+function EconomyService.getGoldenReceiptBonusMult(player: Player): number
+	if goldenReceiptBonusProvider then
+		local ok, val = pcall(goldenReceiptBonusProvider, player)
+		if ok and isFiniteNumber(val) and val >= 1.0 then
+			return val
+		end
+	end
+	return computeGoldenMultFromData(playerStore[player])
+end
+
+function EconomyService.getActiveBoostMultiplier(player: Player): (number, number)
+	local data = playerStore[player]
+	if not data then
+		return 1.0, 0
+	end
+	local now = os.time()
+	local exp = if isFiniteNumber(data.boostExpiresAt) then math.floor(data.boostExpiresAt) else 0
+	if exp > now then
+		return 2.0, (exp - now)
+	end
+	return 1.0, 0
+end
+
+-- Wrapper aman pcall BadgeService (jika ID badge <= 0 tidak pernah memanggil backend atau error).
+function EconomyService.awardBadgeSafe(player: Player, badgeKey: string): boolean
+	if typeof(badgeKey) ~= "string" or not player.Parent then
+		return false
+	end
+	local badgeMap = EconomyService.BADGE_IDS :: { [string]: number }
+	local badgeId = badgeMap[badgeKey]
+	if not isFiniteWholeNumber(badgeId) or badgeId <= 0 then
+		return false
+	end
+
+	local sessionCache = awardedBadgesSession[player]
+	if not sessionCache then
+		sessionCache = {}
+		awardedBadgesSession[player] = sessionCache
+	end
+	if sessionCache[badgeKey] then
+		return true
+	end
+
+	local hasOk, alreadyHas = pcall(function()
+		return BadgeService:UserHasBadgeAsync(player.UserId, badgeId)
+	end)
+	if hasOk and alreadyHas == true then
+		sessionCache[badgeKey] = true
+		return true
+	end
+
+	local awardOk, awarded = pcall(function()
+		return BadgeService:AwardBadge(player.UserId, badgeId)
+	end)
+	if awardOk and awarded == true then
+		sessionCache[badgeKey] = true
+		return true
+	end
+	return false
+end
+
+function EconomyService.refreshLeaderstats(player: Player)
+	local data = playerStore[player]
+	if not data or not player.Parent then
+		return
+	end
+
+	local ls = player:FindFirstChild("leaderstats")
+	local folder: Folder
+	if ls and ls:IsA("Folder") then
+		folder = ls
+	else
+		folder = Instance.new("Folder")
+		folder.Name = "leaderstats"
+		folder.Parent = player
+	end
+
+	local komisiInst = folder:FindFirstChild("Komisi")
+	local komisiVal: IntValue
+	if komisiInst and komisiInst:IsA("IntValue") then
+		komisiVal = komisiInst
+	else
+		if komisiInst then
+			komisiInst:Destroy()
+		end
+		komisiVal = Instance.new("IntValue")
+		komisiVal.Name = "Komisi"
+		komisiVal.Parent = folder
+	end
+
+	local rebirthInst = folder:FindFirstChild("Rebirth")
+	local rebirthVal: IntValue
+	if rebirthInst and rebirthInst:IsA("IntValue") then
+		rebirthVal = rebirthInst
+	else
+		if rebirthInst then
+			rebirthInst:Destroy()
+		end
+		rebirthVal = Instance.new("IntValue")
+		rebirthVal.Name = "Rebirth"
+		rebirthVal.Parent = folder
+	end
+
+	local cleanCash = if isFiniteNumber(data.cash) then math.clamp(math.floor(data.cash), 0, MAX_LEADERSTAT_INT) else 0
+	local cleanRebirth = if isFiniteNumber(data.rebirthCount)
+		then math.clamp(math.floor(data.rebirthCount), 0, MAX_LEADERSTAT_INT)
+		else 0
+	komisiVal.Value = cleanCash
+	rebirthVal.Value = cleanRebirth
+end
+
+-- Menghitung Offline Earnings (aktif bila memiliki >= 1 kasir pegawai & offline >= 300 dtk, capped 14.400 dtk / 4 jam).
+function EconomyService.computeOfflineEarnings(data: Types.PlayerData, rawOfflineSec: number): Types.OfflineEarningsInfo
+	normalizeUpgrades(data.upgrades)
+	local empCount = math.clamp(
+		math.max(data.upgrades.hire_kasir or 0, data.upgrades.employee_count or 0),
+		0,
+		EmployeesConfig.MaxEmployees
+	)
+	local rebirthMult = EconomyService.getRebirthMultiplier(data.rebirthCount)
+	local cleanRawSec = if isFiniteNumber(rawOfflineSec) then math.max(0, math.floor(rawOfflineSec)) else 0
+
+	if empCount < 1 or cleanRawSec < OFFLINE_MIN_SEC then
+		return {
+			amount = 0,
+			offlineSeconds = cleanRawSec,
+			cappedSeconds = 0,
+			employeeCount = empCount,
+			rebirthMultiplier = rebirthMult,
+			timestamp = os.time(),
+		}
+	end
+
+	local cappedSec = math.min(OFFLINE_MAX_CAP_SEC, cleanRawSec)
+	local offlineMinutes = cappedSec / 60.0
+	local goldenMult = computeGoldenMultFromData(data)
+	local expandTier = UpgradesConfig.plot_expand.tiers[data.upgrades.plot_expand] or UpgradesConfig.plot_expand.tiers[0]
+	local branchMult = expandTier.commissionMult or 1.0
+
+	local amount = math.max(
+		1000,
+		math.floor(empCount * OFFLINE_BASE_RATE_PER_MIN * offlineMinutes * 0.25 * branchMult * rebirthMult * goldenMult)
+	)
+
+	return {
+		amount = amount,
+		offlineSeconds = cleanRawSec,
+		cappedSeconds = cappedSec,
+		employeeCount = empCount,
+		rebirthMultiplier = rebirthMult,
+		timestamp = os.time(),
+	}
+end
+
+-- QA Helper untuk menyimulasikan pemberian Offline Earnings secara deterministik.
+function EconomyService.applyOfflineEarningsForTest(player: Player, simulatedOfflineSec: number): Types.OfflineEarningsInfo?
+	local data = playerStore[player]
+	if not data then
+		return nil
+	end
+	local info = EconomyService.computeOfflineEarnings(data, simulatedOfflineSec)
+	if info.amount > 0 then
+		data.cash += info.amount
+		data.lifetimeCommission += info.amount
+		data.offlineEarningsLast = info.amount
+	end
+	EconomyService.setPlayerMeta(player, { offlineEarningsInfo = info })
+	EconomyService.refreshLeaderstats(player)
+	return info
+end
+
+function EconomyService.onRebirthReset(callback: (Player, number?, number) -> ())
+	if typeof(callback) == "function" then
+		table.insert(rebirthResetCallbacks, callback)
+	end
+end
+
+-- Rebirth Simpan QoL (v1.1): mempertahankan QRIS, Laci Kas, Nama Loket, Reputasi, Customerpedia, Struk Emas, Streak, Kode Promo, & Pengaturan.
+function EconomyService.handleRebirth(player: Player): (boolean, string?, number?)
+	local data = playerStore[player]
+	if not data then
+		return false, "Data pemain belum siap.", nil
+	end
+	normalizeUpgrades(data.upgrades)
+
+	local currentRebirth = math.max(0, math.floor(data.rebirthCount or 0))
+	local cost = EconomyService.nextRebirthCost(currentRebirth)
+	if not isFiniteNumber(data.cash) or data.cash < cost then
+		local deficit = math.max(1, cost - (if isFiniteNumber(data.cash) then math.floor(data.cash) else 0))
+		return false, string.format(
+			"Saldo komisi belum cukup untuk Rebirth! Butuh %s lagi.",
+			FormatUtil.formatRupiah(deficit)
+		), nil
+	end
+
+	-- Simpan level QoL yang dipertahankan lintas Rebirth (Revisi v1.1)
+	local keptQrisLv = math.clamp(math.floor(data.upgrades.qris_unlock or 0), 0, 1)
+	local keptDrawerLv = math.clamp(
+		math.floor(data.upgrades.drawer_level or data.upgrades.cash_drawer_cap or 1),
+		1,
+		3
+	)
+
+	local nextRebirth = currentRebirth + 1
+	data.rebirthCount = nextRebirth
+	data.cash = 0
+	data.pendingTrayCash = {
+		["1"] = 0,
+		["2"] = 0,
+		["3"] = 0,
+	}
+
+	data.upgrades = normalizeUpgrades({
+		sign_level = 0,
+		pc_level = 1,
+		printer_level = 1,
+		ac_level = 0,
+		seating_level = 0,
+		drawer_level = keptDrawerLv,
+		cash_drawer_cap = keptDrawerLv,
+		counter_unlock = 1,
+		plot_expand = 0,
+		hire_kasir = 0,
+		employee_count = 0,
+		employee_speed = 1,
+		qris_unlock = keptQrisLv,
+		router_backup = 0,
+		wifi_router = 1,
+		stabilizer_listrik = 0,
+	})
+
+	-- Refill drawerStock ke StarterFloat (+50% lembar jika rebirthCount >= 2), dibatasi kapasitas laci
+	local floatMult = if nextRebirth >= 2 then 1.5 else 1.0
+	local drawerTier = UpgradesConfig.drawer_level.tiers[keptDrawerLv] or UpgradesConfig.drawer_level.tiers[1]
+	local capMult = drawerTier.capMult or 1.0
+	local nextStock: Types.DrawerStock = {}
+	for _, denomVal in ipairs(DenominationsConfig.Values) do
+		local key = tostring(denomVal)
+		local baseFloat = DenominationsConfig.StarterFloat[key] or 0
+		local maxCap = math.floor((DenominationsConfig.BaseMaxPerDenom[key] or 40) * capMult)
+		nextStock[key] = math.clamp(math.floor(baseFloat * floatMult), 0, math.max(baseFloat, maxCap))
+	end
+	data.drawerStock = nextStock
+
+	EconomyService.setPlayerMeta(player, {
+		employeeTrayCash = 0,
+		pendingTrayCash = { ["1"] = 0, ["2"] = 0, ["3"] = 0 },
+		activeEmployees = 0,
+	})
+	EconomyService.refreshLeaderstats(player)
+	EconomyService.awardBadgeSafe(player, "juragan_kampung")
+
+	local plotIndex = PlotService.getPlayerPlotIndex(player)
+	for _, cb in ipairs(rebirthResetCallbacks) do
+		local ok, cbErr = pcall(cb, player, plotIndex, nextRebirth)
+		if not ok then
+			warn("[EconomyService] onRebirthReset callback gagal: " .. tostring(cbErr))
+		end
+	end
+
+	local newTitle = EconomyService.getRebirthTitle(nextRebirth)
+	local newMult = EconomyService.getRebirthMultiplier(nextRebirth)
+	return true, string.format(
+		"REBIRTH Lv.%d BERHASIL! Gelar baru: %s (Multiplier %.2fx Komisi Permanen)!",
+		nextRebirth,
+		newTitle,
+		newMult
+	), nextRebirth
+end
+
 function EconomyService.init(remotes: Folder)
 	remotesFolder = remotes
+	DataService.init()
 end
 
 function EconomyService.initPlayer(player: Player): Types.PlayerData
-	local data = DataTemplate.createDefault() :: Types.PlayerData
+	DataService.init()
+	local loadedData, _isFirstLoad = DataService.loadPlayer(player)
+	local data = DataTemplate.reconcile(loadedData) :: Types.PlayerData
 	data.upgrades = normalizeUpgrades(data.upgrades)
 	data.drawerStock = cloneDrawerStock(data.drawerStock)
-	data.permenUsedCount = 0
+	data.permenUsedCount = if isFiniteNumber(data.permenUsedCount) then math.max(0, math.floor(data.permenUsedCount :: number)) else 0
 	data.restMode = false
 	data.speedBoostCooldownUntil = 0
 	if typeof(data.pendingTrayCash) ~= "table" then
 		data.pendingTrayCash = { ["1"] = 0, ["2"] = 0, ["3"] = 0 }
 	end
 
+	-- Hitung Offline Earnings satu kali saat sesi dimuat lalu perbarui lastLogoutAt agar tidak bisa diklaim ganda
+	local now = os.time()
+	local prevLogoutAt = if isFiniteNumber(data.lastLogoutAt) then math.floor(data.lastLogoutAt) else 0
+	local rawOfflineSec = if prevLogoutAt > 0 and now > prevLogoutAt then (now - prevLogoutAt) else 0
+	data.lastLogoutAt = now
+
+	local offlineInfo = EconomyService.computeOfflineEarnings(data, rawOfflineSec)
+	if offlineInfo.amount > 0 then
+		data.cash += offlineInfo.amount
+		data.lifetimeCommission += offlineInfo.amount
+		data.offlineEarningsLast = offlineInfo.amount
+	end
+
 	playerStore[player] = data
-	playerDynamicMeta[player] = {}
+	playerDynamicMeta[player] = {
+		offlineEarningsInfo = offlineInfo,
+	}
+	DataService.bindPlayerData(player, data)
+	EconomyService.refreshLeaderstats(player)
+
+	if offlineInfo.amount > 0 then
+		task.spawn(function()
+			pcall(DataService.savePlayer, player, false)
+		end)
+	end
+
 	return data
 end
 
 function EconomyService.cleanupPlayer(player: Player)
+	local data = playerStore[player]
+	if data then
+		DataService.bindPlayerData(player, data)
+	end
+	DataService.releasePlayer(player)
+
 	playerStore[player] = nil
 	playerDynamicMeta[player] = nil
 	lastCustomNameAt[player] = nil
 	lastPresetNameAt[player] = nil
 	nameFilterInFlight[player] = nil
 	exchangeCooldowns[player] = nil
+	awardedBadgesSession[player] = nil
 end
 
 function EconomyService.getPlayerData(player: Player): Types.PlayerData?
@@ -458,14 +839,84 @@ function EconomyService.syncState(player: Player, plotIndex: number?, extraMeta:
 		then math.max(0, math.floor(mergedMeta.permenUsedCount))
 		else math.max(0, math.floor(data.permenUsedCount or 0))
 
+	local rebirthCount = math.max(0, math.floor(data.rebirthCount or 0))
+	local rebirthMultiplier = EconomyService.getRebirthMultiplier(rebirthCount)
+	local rebirthTitle = EconomyService.getRebirthTitle(rebirthCount)
+	local nextRebirthCost = EconomyService.nextRebirthCost(rebirthCount)
+	local goldenReceiptBonusMult = if isFiniteNumber(mergedMeta.goldenReceiptBonusMult)
+		then (mergedMeta.goldenReceiptBonusMult :: number)
+		else EconomyService.getGoldenReceiptBonusMult(player)
+	local _, activeBoostRemSec = EconomyService.getActiveBoostMultiplier(player)
+
+	local nowUnix = os.time()
+	local lastDaily = if isFiniteNumber(data.lastDailyClaimAt) then math.max(0, math.floor(data.lastDailyClaimAt)) else 0
+	local fallbackCanClaimDaily = (lastDaily <= 0) or ((nowUnix - lastDaily) >= QuestsConfig.DailyCooldownSec)
+	local fallbackDailyRem = if fallbackCanClaimDaily then 0 else math.max(0, QuestsConfig.DailyCooldownSec - (nowUnix - lastDaily))
+
+	local resolvedDailyStreak = if isFiniteNumber(mergedMeta.dailyStreak)
+		then math.max(0, math.floor(mergedMeta.dailyStreak))
+		else math.max(0, math.floor(data.dailyStreak or 0))
+	local resolvedCanClaimDaily = if typeof(mergedMeta.canClaimDaily) == "boolean"
+		then mergedMeta.canClaimDaily
+		else fallbackCanClaimDaily
+	local resolvedDailyRemSec = if isFiniteNumber(mergedMeta.dailyCooldownRemainingSec)
+		then math.max(0, math.floor(mergedMeta.dailyCooldownRemainingSec))
+		else fallbackDailyRem
+	local resolvedQuestDayKey = if typeof(mergedMeta.questDayKey) == "string" and mergedMeta.questDayKey ~= ""
+		then mergedMeta.questDayKey
+		elseif typeof(data.questDayKey) == "string" and data.questDayKey ~= "" then data.questDayKey
+		else QuestsConfig.getUtcDayKey(nowUnix)
+	local resolvedDailyQuests = if typeof(mergedMeta.dailyQuests) == "table"
+		then mergedMeta.dailyQuests
+		elseif typeof(data.dailyQuests) == "table" then data.dailyQuests
+		else {}
+	local resolvedStoryClaimed = if typeof(mergedMeta.storyQuestsClaimed) == "table"
+		then mergedMeta.storyQuestsClaimed
+		elseif typeof(data.storyQuestsClaimed) == "table" then table.clone(data.storyQuestsClaimed)
+		else {}
+	local resolvedRedeemed = if typeof(mergedMeta.redeemedCodes) == "table"
+		then mergedMeta.redeemedCodes
+		elseif typeof(data.redeemedCodes) == "table" then table.clone(data.redeemedCodes)
+		else {}
+	local resolvedCustomerpedia = if typeof(mergedMeta.customerpedia) == "table"
+		then mergedMeta.customerpedia
+		elseif typeof(data.customerpedia) == "table" then table.clone(data.customerpedia)
+		else {}
+	local resolvedGoldenReceipts = if typeof(mergedMeta.goldenReceipts) == "table"
+		then mergedMeta.goldenReceipts
+		elseif typeof(data.goldenReceipts) == "table" then table.clone(data.goldenReceipts)
+		else {}
+	local resolvedGoldenCount = if isFiniteNumber(mergedMeta.goldenReceiptCount)
+		then math.max(0, math.floor(mergedMeta.goldenReceiptCount))
+		else math.max(0, math.floor(data.goldenReceiptCount or 0))
+	local resolvedTotalServed = if isFiniteNumber(mergedMeta.totalCustomersServed)
+		then math.max(0, math.floor(mergedMeta.totalCustomersServed))
+		else math.max(0, math.floor(data.totalCustomersServed or data.tutorialsCompleted or 0))
+	local resolvedOfflineInfo = if typeof(mergedMeta.offlineEarningsInfo) == "table"
+		then mergedMeta.offlineEarningsInfo
+		else {
+			amount = 0,
+			offlineSeconds = 0,
+			cappedSeconds = 0,
+			employeeCount = data.upgrades.hire_kasir or 0,
+			rebirthMultiplier = rebirthMultiplier,
+			timestamp = nowUnix,
+		}
+
+	EconomyService.refreshLeaderstats(player)
+
 	stateSync:FireClient(player, {
 		loketName = data.loketName,
 		gangName = gangName,
 		cash = data.cash,
 		lifetimeCommission = data.lifetimeCommission,
 		reputation = data.reputation,
-		rebirthCount = data.rebirthCount,
+		rebirthCount = rebirthCount,
+		rebirthMultiplier = rebirthMultiplier,
+		rebirthTitle = rebirthTitle,
+		nextRebirthCost = nextRebirthCost,
 		tutorialsCompleted = data.tutorialsCompleted,
+		totalCustomersServed = resolvedTotalServed,
 		drawerStock = cloneDrawerStock(data.drawerStock),
 		upgrades = cloneUpgrades(data.upgrades),
 		settings = {
@@ -489,6 +940,21 @@ function EconomyService.syncState(player: Player, plotIndex: number?, extraMeta:
 		restMode = resolvedRestMode,
 		speedBoostCooldownUntil = resolvedSpeedCooldown,
 		permenUsedCount = resolvedPermenCount,
+		-- Kontrak Milestone 3 + v1.1 Retention untuk `m3-ui`
+		dailyStreak = resolvedDailyStreak,
+		canClaimDaily = resolvedCanClaimDaily,
+		dailyCooldownRemainingSec = resolvedDailyRemSec,
+		questDayKey = resolvedQuestDayKey,
+		dailyQuests = resolvedDailyQuests,
+		storyQuestsClaimed = resolvedStoryClaimed,
+		redeemedCodes = resolvedRedeemed,
+		customerpedia = resolvedCustomerpedia,
+		goldenReceipts = resolvedGoldenReceipts,
+		goldenReceiptCount = resolvedGoldenCount,
+		goldenReceiptBonusMult = goldenReceiptBonusMult,
+		offlineEarningsInfo = resolvedOfflineInfo,
+		boostExpiresAt = data.boostExpiresAt or 0,
+		activeBoostRemainingSec = activeBoostRemSec,
 	})
 end
 
@@ -950,6 +1416,7 @@ function EconomyService.grantTransactionPayout(
 		data.permenUsedCount = (data.permenUsedCount or 0) + safePermen
 	end
 	data.reputation = math.max(0, data.reputation + safeRepDelta)
+	EconomyService.refreshLeaderstats(player)
 
 	return {
 		commission = safeCommission,
@@ -982,11 +1449,20 @@ function EconomyService.awardTransactionReward(
 	local acTier = UpgradesConfig.ac_level.tiers[data.upgrades.ac_level] or UpgradesConfig.ac_level.tiers[0]
 
 	local branchMult = expandTier.commissionMult or 1.0
-	local rebirthMult = 1 + (data.rebirthCount * 0.75)
-	local vipMult = if order.isVIP then 3.0 else 1.0
-	local baseCommission = if isFiniteNumber(order.baseCommission) then math.max(0, order.baseCommission) else 0
+	local rebirthMult = EconomyService.getRebirthMultiplier(data.rebirthCount)
+	local goldenMult = EconomyService.getGoldenReceiptBonusMult(player)
+	local boostMult, _ = EconomyService.getActiveBoostMultiplier(player)
 
-	local finalCommission = math.floor(baseCommission * vipMult * branchMult * rebirthMult)
+	local rawBaseCommission = if isFiniteNumber(order.baseCommission) then math.max(0, order.baseCommission) else 0
+	local svcCfg = TransactionsConfig.Services[order.serviceId]
+	local unscaledBase = if svcCfg then (svcCfg.commissionPerUnit * math.max(1, order.billCount or 1)) else rawBaseCommission
+	local vipCommMult = CustomersConfig.VIPCommissionMult or 3.0
+	-- Hindari penggandaan 3x ganda bila order.baseCommission dari CustomerService sudah mencakup 3x VIP
+	local effectiveBaseComm = if order.isVIP and rawBaseCommission < math.floor(unscaledBase * 2.5)
+		then math.floor(rawBaseCommission * vipCommMult)
+		else rawBaseCommission
+
+	local finalCommission = math.floor(effectiveBaseComm * branchMult * rebirthMult * goldenMult * boostMult)
 
 	local safeRatio = if isFiniteNumber(patienceRatio) then math.clamp(patienceRatio, 0, 1) else 0.5
 	local satisfactionFactor = 0.1 + (safeRatio * 0.25)
@@ -997,10 +1473,11 @@ function EconomyService.awardTransactionReward(
 	local safeExtraTip = if isFiniteNumber(extraTipMult) and (extraTipMult :: number) > 0
 		then (extraTipMult :: number)
 		else 1.0
-	local vipTipMult = if order.isVIP then 2.0 else 1.0
+	-- Jika safeArchTip untuk VIP belum menyertakan 2.5x, terapkan VIPTipMult = 2.5
+	local vipTipMult = if order.isVIP and safeArchTip < 2.0 then (CustomersConfig.VIPTipMult or 2.5) else 1.0
 
 	local tip = math.floor(
-		baseCommission
+		effectiveBaseComm
 			* satisfactionFactor
 			* safeArchTip
 			* (acTier.tipMult or 1.0)
@@ -1061,6 +1538,7 @@ function EconomyService.deductEmployeeWage(player: Player, amount: number): (boo
 		return false, 0
 	end
 	data.cash -= wage
+	EconomyService.refreshLeaderstats(player)
 	return true, wage
 end
 
@@ -1125,6 +1603,7 @@ function EconomyService.collectEmployeeTrayCash(player: Player, counterIndex: nu
 	data.lifetimeCommission += collected
 	local remainingTotal = computePendingTrayTotal(data.pendingTrayCash)
 	EconomyService.setPlayerMeta(player, { employeeTrayCash = remainingTotal })
+	EconomyService.refreshLeaderstats(player)
 	return collected, nil
 end
 
@@ -1550,6 +2029,7 @@ function EconomyService.buyUpgrade(player: Player, upgradeId: any): (boolean, st
 	local upgradesMap = data.upgrades :: any
 	upgradesMap[upgradeId] = nextLevel
 	normalizeUpgrades(data.upgrades)
+	EconomyService.refreshLeaderstats(player)
 
 	return true, string.format("Berhasil upgrade %s ke %s!", upgradeDef.displayName, nextTier.name), nextLevel
 end

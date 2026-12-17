@@ -1,10 +1,12 @@
 --!strict
 -- PrinterFXController.luau
--- Menangani efek 3D Printer Dot Matrix 9-Pin & umpan balik audio-visual Milestone 2:
+-- Menangani efek 3D Printer Dot Matrix 9-Pin & umpan balik audio-visual Milestone 2 + Milestone 3:
 --   - Kertas struk 3D keluar bertahap dari PaperExit lengkap dengan nama custom `loketName`
 --   - Partikel cetak halus & partikel selebrasi sukses saat serah terima struk
---   - Indikator LED printer/router & suara terpusat untuk QRIS, gangguan, tolak penipu, dan komisi pegawai.
+--   - Indikator LED printer/router & suara terpusat untuk QRIS, gangguan, tolak penipu, komisi pegawai
+--   - Selebrasi M3: Struk Emas baru, Rebirth berhasil, Klaim Misi, Hadiah Harian, dan Kode Promo.
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
@@ -230,7 +232,14 @@ local function emitBurstParticles(worldPos: Vector3, primaryColor: Color3, secon
 	end)
 end
 
-local function spawnFloatingPopup(worldPos: Vector3, mainText: string, mainColor: Color3, subText: string?, subColor: Color3?)
+local function spawnFloatingPopup(
+	worldPos: Vector3,
+	mainText: string,
+	mainColor: Color3,
+	subText: string?,
+	subColor: Color3?,
+	widthPx: number?
+)
 	local anchor = Instance.new("Part")
 	anchor.Name = "CashPopupAnchor"
 	anchor.Size = Vector3.new(0.2, 0.2, 0.2)
@@ -243,7 +252,7 @@ local function spawnFloatingPopup(worldPos: Vector3, mainText: string, mainColor
 	anchor.Parent = Workspace
 
 	local bb = Instance.new("BillboardGui")
-	bb.Size = UDim2.fromOffset(200, 60)
+	bb.Size = UDim2.fromOffset(widthPx or 200, 62)
 	bb.AlwaysOnTop = true
 	bb.MaxDistance = 85
 	bb.Adornee = anchor
@@ -287,6 +296,34 @@ local function spawnFloatingPopup(worldPos: Vector3, mainText: string, mainColor
 			anchor:Destroy()
 		end
 	end)
+end
+
+local function resolveEffectWorldPos(plotIndex: number, counterIndex: number, preferPlayer: boolean?): Vector3?
+	if preferPlayer then
+		local lp = Players.LocalPlayer
+		local char = lp and lp.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp and hrp:IsA("BasePart") then
+			return hrp.Position + Vector3.new(0, 3.8, 0)
+		end
+	end
+	if plotIndex > 0 then
+		local _, customerSpot = getCounterParts(plotIndex, counterIndex)
+		if customerSpot then
+			return customerSpot.Position + Vector3.new(0, 4.9, 0)
+		end
+		local plot = getPlotModel(plotIndex)
+		if plot and plot.PrimaryPart then
+			return plot.PrimaryPart.Position + Vector3.new(0, 5.5, 0)
+		end
+	end
+	local lp = Players.LocalPlayer
+	local char = lp and lp.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hrp and hrp:IsA("BasePart") then
+		return hrp.Position + Vector3.new(0, 3.8, 0)
+	end
+	return nil
 end
 
 local function spawnCashPopup(plotIndex: number, counterIndex: number, totalCash: number, tip: number)
@@ -546,6 +583,145 @@ function PrinterFXController.init()
 					Color3.fromRGB(255, 214, 72),
 					"Komisi Pegawai Diambil!",
 					Color3.fromRGB(38, 212, 134)
+				)
+			end
+		elseif kind == "golden_receipt_unlocked" then
+			local forSelf = isOwnPlot or plotIndex == 0
+			if forSelf then
+				AudioController.play("sfx_vip_spawn")
+				AudioController.play("sfx_coin_reward")
+			end
+			local fxPos = resolveEffectWorldPos(plotIndex, counterIndex, false)
+			if fxPos then
+				emitBurstParticles(fxPos, Color3.fromRGB(255, 214, 52), Color3.fromRGB(38, 212, 134), 22)
+				local archLabel = if typeof(payload.title) == "string" and payload.title ~= ""
+					then payload.title
+					elseif typeof(payload.roleLabel) == "string" and payload.roleLabel ~= "" then payload.roleLabel
+					elseif typeof(payload.archetypeName) == "string" and payload.archetypeName ~= "" then payload.archetypeName
+					elseif typeof(payload.displayName) == "string" and payload.displayName ~= "" then payload.displayName
+					else "Buku Warga Kampung"
+				spawnFloatingPopup(
+					fxPos + Vector3.new(0, 0.7, 0),
+					"★ STRUK EMAS BARU! (+1% Komisi)",
+					Color3.fromRGB(255, 216, 56),
+					archLabel,
+					Color3.fromRGB(160, 248, 206),
+					300
+				)
+			end
+		elseif kind == "rebirth_completed" then
+			local forSelf = isOwnPlot or plotIndex == 0
+			if forSelf then
+				AudioController.play("sfx_upgrade_buy")
+				AudioController.play("sfx_vip_spawn")
+			end
+			local fxPos = resolveEffectWorldPos(plotIndex, 1, forSelf)
+			if fxPos then
+				emitBurstParticles(fxPos, Color3.fromRGB(255, 212, 56), Color3.fromRGB(34, 208, 132), 26)
+				task.delay(0.25, function()
+					emitBurstParticles(fxPos + Vector3.new(0, 1.0, 0), Color3.fromRGB(255, 244, 180), Color3.fromRGB(255, 190, 28), 18)
+				end)
+				local rTitle = if typeof(payload.rebirthTitle) == "string" and payload.rebirthTitle ~= ""
+					then payload.rebirthTitle
+					elseif typeof(payload.title) == "string" and payload.title ~= "" then payload.title
+					else ClientState.getRebirthTitle()
+				local rMult = tonumber(payload.rebirthMultiplier) or tonumber(payload.multiplier) or ClientState.getRebirthMultiplier()
+				spawnFloatingPopup(
+					fxPos + Vector3.new(0, 0.8, 0),
+					"REBIRTH BERHASIL! " .. string.upper(rTitle),
+					Color3.fromRGB(255, 218, 62),
+					string.format("Komisi Permanen ×%.2f!", rMult),
+					Color3.fromRGB(142, 248, 198),
+					320
+				)
+			end
+		elseif kind == "quest_claimed" then
+			local forSelf = isOwnPlot or plotIndex == 0
+			if forSelf then
+				AudioController.play("sfx_coin_reward")
+			end
+			local fxPos = resolveEffectWorldPos(plotIndex, counterIndex, forSelf)
+			if fxPos then
+				emitBurstParticles(fxPos, Color3.fromRGB(38, 212, 134), Color3.fromRGB(255, 214, 68), 14)
+				local rewardCash = tonumber(payload.rewardCash) or tonumber(payload.cash) or 0
+				local rewardRep = tonumber(payload.rewardRep) or tonumber(payload.reputation) or 0
+				local boostSec = tonumber(payload.boostSec) or 0
+				local isPromoCode = typeof(payload.code) == "string" and payload.code ~= ""
+				local mainTxt: string
+				if isPromoCode then
+					mainTxt = if rewardCash > 0
+						then ("KODE PROMO! +" .. FormatUtil.formatRupiah(rewardCash))
+						else "KODE PROMO BERHASIL!"
+				elseif rewardCash > 0 then
+					mainTxt = "MISI SELESAI! +" .. FormatUtil.formatRupiah(rewardCash)
+				else
+					mainTxt = "MISI SELESAI!"
+				end
+				local subTxt: string
+				if boostSec > 0 then
+					subTxt = string.format("Boost Komisi 2x (%d Menit)!", math.max(1, math.floor(boostSec / 60)))
+				elseif rewardRep > 0 then
+					subTxt = string.format("+%d Reputasi Kampung", rewardRep)
+				elseif isPromoCode then
+					subTxt = "Kode: " .. tostring(payload.code)
+				elseif typeof(payload.title) == "string" and payload.title ~= "" then
+					subTxt = payload.title
+				else
+					subTxt = "Hadiah Misi Diklaim!"
+				end
+				spawnFloatingPopup(
+					fxPos + Vector3.new(0, 0.5, 0),
+					mainTxt,
+					Color3.fromRGB(48, 224, 144),
+					subTxt,
+					Color3.fromRGB(255, 216, 72),
+					275
+				)
+			end
+		elseif kind == "daily_claimed" then
+			local forSelf = isOwnPlot or plotIndex == 0
+			if forSelf then
+				AudioController.play("sfx_coin_reward")
+				AudioController.play("sfx_pc_ding")
+			end
+			local fxPos = resolveEffectWorldPos(plotIndex, counterIndex, forSelf)
+			if fxPos then
+				emitBurstParticles(fxPos, Color3.fromRGB(255, 212, 62), Color3.fromRGB(38, 212, 134), 18)
+				local dayNum = math.max(1, math.floor(tonumber(payload.day) or tonumber(payload.dailyStreak) or ClientState.getDailyStreak()))
+				local rewardCash = tonumber(payload.rewardCash) or tonumber(payload.cash) or 0
+				local subTxt = if typeof(payload.rewardLabel) == "string" and payload.rewardLabel ~= ""
+					then payload.rewardLabel
+					elseif typeof(payload.label) == "string" and payload.label ~= "" then payload.label
+					elseif rewardCash > 0 then ("+" .. FormatUtil.formatRupiah(rewardCash))
+					else "Streak Harian Bertambah!"
+				spawnFloatingPopup(
+					fxPos + Vector3.new(0, 0.6, 0),
+					string.format("★ HADIAH HARI KE-%d!", dayNum),
+					Color3.fromRGB(255, 216, 64),
+					subTxt,
+					Color3.fromRGB(142, 248, 198),
+					270
+				)
+			end
+		elseif kind == "code_redeemed" then
+			local forSelf = isOwnPlot or plotIndex == 0
+			if forSelf then
+				AudioController.play("sfx_coin_reward")
+			end
+			local fxPos = resolveEffectWorldPos(plotIndex, counterIndex, forSelf)
+			if fxPos then
+				emitBurstParticles(fxPos, Color3.fromRGB(255, 214, 68), Color3.fromRGB(38, 212, 134), 16)
+				local subTxt = if typeof(payload.rewardLabel) == "string" and payload.rewardLabel ~= ""
+					then payload.rewardLabel
+					elseif typeof(payload.code) == "string" and payload.code ~= "" then ("Kode: " .. payload.code)
+					else "Hadiah Promo Masuk!"
+				spawnFloatingPopup(
+					fxPos + Vector3.new(0, 0.5, 0),
+					"KODE PROMO BERHASIL!",
+					Color3.fromRGB(48, 224, 144),
+					subTxt,
+					Color3.fromRGB(255, 216, 72),
+					260
 				)
 			end
 		end

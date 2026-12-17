@@ -119,12 +119,12 @@ local FALLBACK_M2_ARCHETYPES: { [string]: any } = {
 		preferredServices = { "tagihan_pln", "pln_postpaid", "transfer_bank", "paket_cod", "bpjs", "pdam" },
 		patienceMin = 62,
 		patienceMax = 78,
-		tipMultiplier = 2.2,
+		tipMultiplier = 2.5,
 		multiBillChance = 0.95,
 		exactCashChance = 0.50,
 		qrisBias = 0.55,
 		isVIP = true,
-		weight = 5,
+		weight = 6,
 		greetings = {
 			"Halo Bos! Ini bayar tagihan ruko sama kontrakan sekalian, totalnya gede!",
 			"Tolong proses cepat ya, ini tagihan proyek semua, nanti ada tip kopi!",
@@ -629,7 +629,8 @@ local function generateOrder(
 
 	local baseComm = svc.commissionPerUnit * billCount
 	if isVip then
-		baseComm *= 3
+		local vipMult = CustomersConfig.VIPCommissionMult or 3.0
+		baseComm = math.floor(baseComm * vipMult)
 	end
 
 	return {
@@ -908,9 +909,13 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 	for k, v in pairs(tenderedNotes) do
 		origNotesCopy[k] = v
 	end
+	local rawArchTipMult = tonumber(arch.tipMultiplier) or 1.0
+	local resolvedArchTipMult = if order.isVIP
+		then math.max(rawArchTipMult, CustomersConfig.VIPTipMult or 2.5)
+		else rawArchTipMult
 	local rt: PlotCustomerRuntime = {
 		record = record,
-		archetypeTipMult = tonumber(arch.tipMultiplier) or 1.0,
+		archetypeTipMult = resolvedArchTipMult,
 		usedManualIdpel = false,
 		arriveAt = nil,
 		removeAt = nil,
@@ -1192,6 +1197,7 @@ export type SpawnTestCustomerOptions = {
 	expectedChange: number?,
 	billCount: number?,
 	unitAmount: number?,
+	isVIP: boolean?,
 	immediate: boolean?,
 	replaceCounter: boolean?,
 	pauseAutoSpawnSec: number?,
@@ -1229,7 +1235,7 @@ function CustomerService.spawnTestCustomer(
 		qState.nextSpawnAt = math.max(qState.nextSpawnAt, os.clock() + opts.pauseAutoSpawnSec)
 	end
 
-	-- 1. Pilih archetype
+	-- 1. Pilih archetype (mendukung opts.isVIP = true otomatis memakai vip_juragan bila archetypeId tidak disebut)
 	local arch: any = nil
 	if typeof(opts.archetypeId) == "string" and opts.archetypeId ~= "" then
 		local cfgArchs = (CustomersConfig :: any).Archetypes
@@ -1237,6 +1243,9 @@ function CustomerService.spawnTestCustomer(
 		if not arch then
 			return nil, "Archetype tidak dikenali: " .. tostring(opts.archetypeId)
 		end
+	elseif opts.isVIP == true then
+		local cfgArchs = (CustomersConfig :: any).Archetypes
+		arch = (cfgArchs and cfgArchs.vip_juragan) or FALLBACK_M2_ARCHETYPES.vip_juragan
 	else
 		arch = pickArchetype(playerData)
 	end
@@ -1254,8 +1263,8 @@ function CustomerService.spawnTestCustomer(
 	local chosenSvc = svc :: TransactionsConfig.ServiceConfig
 
 	-- 3. Susun TransactionOrder deterministik
-	local isVip = arch.isVIP == true or arch.id == "vip_juragan"
-	local isFraud = arch.isFraud == true or arch.id == "penipu_kasbon"
+	local isVip = (opts.isVIP == true) or (arch.isVIP == true) or (arch.id == "vip_juragan")
+	local isFraud = (not isVip) and (arch.isFraud == true or arch.id == "penipu_kasbon")
 	local billCount = if typeof(opts.billCount) == "number" and opts.billCount >= 1
 		then math.clamp(math.floor(opts.billCount), 1, 10)
 		else chosenSvc.minBills
@@ -1263,7 +1272,8 @@ function CustomerService.spawnTestCustomer(
 		then math.floor(opts.unitAmount)
 		else chosenSvc.unitAmounts[1]
 	local totalBill = unitAmount * billCount
-	local baseComm = chosenSvc.commissionPerUnit * billCount * (if isVip then 3 else 1)
+	local vipCommMult = CustomersConfig.VIPCommissionMult or 3.0
+	local baseComm = math.floor(chosenSvc.commissionPerUnit * billCount * (if isVip then vipCommMult else 1.0))
 
 	local rawMethod = if typeof(opts.paymentMethod) == "string" then string.lower(opts.paymentMethod) else "cash"
 	local wantQris = (rawMethod == "qris") and not isFraud
@@ -1346,10 +1356,14 @@ function CustomerService.spawnTestCustomer(
 	local origCashPaid = if wantQris then (math.ceil(totalBill / 50000) * 50000) else paidAmount
 	local origCashChange = origCashPaid - totalBill
 	local origNotesCopy = decomposeNotesSafe(origCashPaid)
+	local rawTestTipMult = tonumber(arch.tipMultiplier) or 1.0
+	local resolvedTestTipMult = if isVip
+		then math.max(rawTestTipMult, CustomersConfig.VIPTipMult or 2.5)
+		else rawTestTipMult
 
 	local rt: PlotCustomerRuntime = {
 		record = record,
-		archetypeTipMult = tonumber(arch.tipMultiplier) or 1.0,
+		archetypeTipMult = resolvedTestTipMult,
 		usedManualIdpel = false,
 		arriveAt = nil,
 		removeAt = nil,
@@ -1443,7 +1457,48 @@ function CustomerService.spawnTestCustomer(
 
 	local payload = serializeRecord(qState.plotIndex, rt)
 	fireAll("CustomerSpawned", payload)
+	if isVip then
+		fireFX(qState.owner, "vip_spawned", qState.plotIndex, targetCounter or 1, {
+			customerId = customerId,
+			displayName = displayName,
+		})
+	end
 	return payload, nil
+end
+
+-- Memunculkan 1 pelanggan VIP (`vip_juragan`) ke loket/antrean pemain tanpa menggusur pelanggan yang sedang dilayani.
+function CustomerService.spawnVIPCustomer(plotIndex: number): (boolean, string?)
+	local qState = plotQueues[plotIndex]
+	if not qState then
+		return false, "Loket belum aktif."
+	end
+	local playerData = EconomyService.getPlayerData(qState.owner)
+	if not playerData then
+		return false, "Data pemain tidak ditemukan."
+	end
+
+	local freeCounter = findFirstFreeCounter(qState, playerData)
+	local maxQueue = getMaxQueueCapacity(qState.plotIndex, playerData)
+	if not freeCounter and #qState.queueOrder >= maxQueue then
+		return false, "Antrean loket sedang penuh."
+	end
+
+	local payload, err = CustomerService.spawnTestCustomer(plotIndex, {
+		archetypeId = "vip_juragan",
+		isVIP = true,
+		immediate = false,
+		replaceCounter = false,
+	})
+	if not payload then
+		return false, err or "Gagal memanggil pelanggan VIP."
+	end
+
+	EconomyService.sendToast(
+		qState.owner,
+		"info",
+		string.format("★ Pelanggan VIP %s datang ke loketmu! Komisi ×3 & tip ×2.5 menanti!", tostring(payload.displayName))
+	)
+	return true, tostring(payload.id)
 end
 
 function CustomerService.registerPlot(plotIndex: number, owner: Player)

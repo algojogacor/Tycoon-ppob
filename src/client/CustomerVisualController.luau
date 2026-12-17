@@ -143,6 +143,9 @@ local renderConn: RBXScriptConnection? = nil
 local ambientConns: { RBXScriptConnection } = {}
 local customerListenerRegistered = false
 local stateListenerRegistered = false
+local fxListenerRegistered = false
+local lastKnownRebirthCount = -1
+local rebirthCleanupUntil = 0
 
 local idleAnimObj: Animation? = nil
 local walkAnimObj: Animation? = nil
@@ -476,6 +479,76 @@ local function acquireRig(archetypeId: string): Model?
 	return nil
 end
 
+local function clearVIPDecorations(rig: Model)
+	local existingHL = rig:FindFirstChild("VIPJuraganHighlight")
+	if existingHL then
+		existingHL:Destroy()
+	end
+	local existingAccent = rig:FindFirstChild("VIPGoldAccent")
+	if existingAccent then
+		existingAccent:Destroy()
+	end
+end
+
+local function applyVIPDecorations(rig: Model, pillCard: Frame, isVIP: boolean)
+	local stroke = pillCard:FindFirstChildOfClass("UIStroke")
+	if not isVIP then
+		clearVIPDecorations(rig)
+		pillCard.BackgroundColor3 = Color3.fromRGB(252, 249, 242)
+		if stroke then
+			stroke.Color = Color3.fromRGB(210, 202, 188)
+			stroke.Thickness = 1.2
+		end
+		return
+	end
+
+	-- Kartu overhead VIP bernuansa emas hangat 1 baris ringkas (tidak menutup layar)
+	pillCard.BackgroundColor3 = Color3.fromRGB(255, 248, 224)
+	if stroke then
+		stroke.Color = Color3.fromRGB(229, 160, 0)
+		stroke.Thickness = 1.6
+	end
+
+	-- Highlight Warm Gold lembut (Occluded agar tidak tembus dinding)
+	if not rig:FindFirstChild("VIPJuraganHighlight") then
+		local hl = Instance.new("Highlight")
+		hl.Name = "VIPJuraganHighlight"
+		hl.FillColor = Color3.fromRGB(255, 208, 72)
+		hl.FillTransparency = 0.85
+		hl.OutlineColor = Color3.fromRGB(242, 174, 16)
+		hl.OutlineTransparency = 0.16
+		hl.DepthMode = Enum.HighlightDepthMode.Occluded
+		hl.Parent = rig
+	end
+
+	-- Pin / bros emas ringan terpasang rapi di dada R15 UpperTorso
+	if not rig:FindFirstChild("VIPGoldAccent") then
+		local torso = rig:FindFirstChild("UpperTorso") or rig:FindFirstChild("Torso")
+		if torso and torso:IsA("BasePart") then
+			local pin = Instance.new("Part")
+			pin.Name = "VIPGoldAccent"
+			pin.Shape = Enum.PartType.Cylinder
+			pin.Size = Vector3.new(0.08, 0.34, 0.34)
+			pin.Color = Color3.fromRGB(246, 192, 42)
+			pin.Material = Enum.Material.SmoothPlastic
+			pin.CanCollide = false
+			pin.CanQuery = false
+			pin.CanTouch = false
+			pin.CastShadow = false
+			pin.Massless = true
+			pin.Anchored = torso.Anchored
+			-- Posisi bros kecil di dada kiri atas menghadap depan
+			pin.CFrame = torso.CFrame * CFrame.new(-0.34, 0.24, -(torso.Size.Z * 0.5 + 0.04)) * CFrame.Angles(0, math.rad(90), 0)
+			pin.Parent = rig
+
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = torso
+			weld.Part1 = pin
+			weld.Parent = pin
+		end
+	end
+end
+
 local function releaseRig(archetypeId: string, rig: Model)
 	local anim = rigAnims[rig]
 	if anim then
@@ -489,6 +562,7 @@ local function releaseRig(archetypeId: string, rig: Model)
 			anim.sitTrack:Stop(0)
 		end
 	end
+	clearVIPDecorations(rig)
 	local existingBb = rig:FindFirstChild("CustomerOverhead", true)
 	if existingBb then
 		existingBb:Destroy()
@@ -592,6 +666,9 @@ local function updateBillboardContent(vis: ActiveVisual)
 		shortTag = shortTag .. "×" .. tostring(data.order.billCount)
 	end
 
+	local isVIP = data.order.isVIP == true or data.archetypeId == "vip_juragan"
+	applyVIPDecorations(vis.rig, vis.pillCard, isVIP)
+
 	if data.state == "LEAVING_HAPPY" then
 		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(19, 138, 99)
 		vis.badgeLabel.Text = "LUNAS"
@@ -608,7 +685,7 @@ local function updateBillboardContent(vis: ActiveVisual)
 		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(224, 123, 40)
 		vis.badgeLabel.Text = "TUNDA"
 		vis.nameLabel.Text = data.displayName
-	elseif data.order.isVIP then
+	elseif isVIP then
 		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(229, 160, 0)
 		vis.badgeLabel.Text = "★ VIP"
 		vis.nameLabel.Text = data.displayName
@@ -1606,11 +1683,14 @@ local function syncEmployeeVisuals()
 					or tonumber(plot:GetAttribute("HireKasir"))
 					or tonumber(plot:GetAttribute("EmployeeCount"))
 					or 0
-				local count = if myPlotIdx == idx then math.max(myHired, attrHired) else attrHired
+				local count = if myPlotIdx == idx
+					then (if os.clock() < rebirthCleanupUntil then myHired else math.max(myHired, attrHired))
+					else attrHired
 				for _, cIdx in ipairs({ 2, 3 }) do
 					local cFolder = findCounterFolderInPlot(plot, cIdx)
 					local hasEmpAttr = cFolder ~= nil and cFolder:GetAttribute("HasEmployee") == true
-					if hasEmpAttr or count >= (cIdx - 1) then
+					local allowAttr = not (myPlotIdx == idx and os.clock() < rebirthCleanupUntil and myHired == 0)
+					if (allowAttr and hasEmpAttr) or count >= (cIdx - 1) then
 						desired[tostring(idx) .. "_" .. tostring(cIdx)] = { plotIndex = idx, counterIndex = cIdx }
 					end
 				end
@@ -1700,6 +1780,41 @@ local function syncEmployeeVisuals()
 	end
 end
 
+local function cleanupPlotVisualsOnRebirth(plotIndex: number?)
+	rebirthCleanupUntil = os.clock() + 1.5
+	local liveCustomers = ClientState.getAllCustomers()
+
+	-- Bersihkan visual pelanggan usang di plot milik pemain agar jarak antre & slot bersih setelah Rebirth
+	for id, vis in pairs(activeVisuals) do
+		if liveCustomers[id] == nil or (plotIndex ~= nil and vis.plotIndex == plotIndex and liveCustomers[id] == nil) then
+			removeVisual(id)
+		elseif plotIndex ~= nil and vis.plotIndex == plotIndex then
+			local targetCf = resolveTargetCFrame(vis.data, vis.anim.hipOffset)
+			if targetCf then
+				vis.targetCFrame = targetCf
+				vis.isMoving = true
+				setRigMotionState(vis, true)
+			end
+		end
+	end
+
+	-- Pangkas pool rig agar bersih & bebas sisa dekorasi VIP setelah Rebirth
+	for _, pool in pairs(rigPools) do
+		while #pool > 6 do
+			local extraRig = table.remove(pool)
+			if extraRig then
+				clearVIPDecorations(extraRig)
+				rigAnims[extraRig] = nil
+				extraRig:Destroy()
+			end
+		end
+	end
+
+	syncEmployeeVisuals()
+	task.delay(0.25, syncEmployeeVisuals)
+	task.delay(0.9, syncEmployeeVisuals)
+end
+
 function CustomerVisualController.init()
 	local existing = Workspace:FindFirstChild("ClientCustomerPool")
 	if existing and existing:IsA("Folder") then
@@ -1728,8 +1843,26 @@ function CustomerVisualController.init()
 
 	if not stateListenerRegistered then
 		stateListenerRegistered = true
-		ClientState.onStateChanged(function()
-			syncEmployeeVisuals()
+		ClientState.onStateChanged(function(st)
+			local curRebirth = st.rebirthCount or 0
+			if lastKnownRebirthCount >= 0 and curRebirth > lastKnownRebirthCount then
+				cleanupPlotVisualsOnRebirth(st.plotIndex)
+			else
+				syncEmployeeVisuals()
+			end
+			lastKnownRebirthCount = curRebirth
+		end)
+	end
+
+	if not fxListenerRegistered then
+		fxListenerRegistered = true
+		ClientState.onFX(function(packet)
+			if packet.kind == "rebirth_completed" then
+				local pIdx = tonumber(packet.plotIndex) or ClientState.getMyPlotIndex()
+				if pIdx == ClientState.getMyPlotIndex() then
+					cleanupPlotVisualsOnRebirth(pIdx)
+				end
+			end
 		end)
 	end
 

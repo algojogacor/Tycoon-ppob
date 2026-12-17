@@ -8,6 +8,11 @@ export type ArchetypeConfig = {
 	rigName: string,
 	displayNames: { string },
 	roleLabel: string,
+	lore: string?,
+	bio: string?,
+	goldenReceiptTitle: string?,
+	rarityLabel: string?,
+	accentColor: Color3?,
 	preferredServices: { string },
 	patienceMin: number,
 	patienceMax: number,
@@ -185,6 +190,14 @@ local CustomersConfig = {
 	SpeedBoostTipBonusMult = 1.25,
 	SpeedBoostCooldownSec = 8.0,
 
+	-- Parameter Pelanggan VIP Langka (Milestone 3)
+	vipCommissionMult = 3.0,
+	VIPCommissionMult = 3.0,
+	vipTipMult = 2.5,
+	VIPTipMult = 2.5,
+	baseVipSpawnRate = 0.05,
+	BaseVIPSpawnRate = 0.05,
+
 	-- Kompatibilitas onboarding awal (2 pelanggan pertama tetap layanan sederhana agar <60 dtk)
 	OnboardingServices = {
 		"pulsa",
@@ -232,6 +245,11 @@ local CustomersConfig = {
 			rigName = "ibu_token",
 			displayNames = { "Bu Sari", "Bu Ratna", "Bu Wati", "Bu Endang" },
 			roleLabel = "Ibu Token Darurat",
+			lore = "Langganan setia gang masjid yang baru sadar token listrik habis pas nasi di penanak setengah matang. Kalau dilayani kilat sebelum kulkas mati, doanya tulus banget!",
+			bio = "Warga ibu rumah tangga yang sering buru-buru beli token listrik sebelum meteran rumah padam.",
+			goldenReceiptTitle = "Struk Emas Penyelamat Dapur",
+			rarityLabel = "Warga Umum",
+			accentColor = Color3.fromRGB(234, 138, 56),
 			preferredServices = { "token_listrik", "pln_token", "tagihan_pln", "pln_postpaid", "pdam" },
 			patienceMin = 56,
 			patienceMax = 70,
@@ -267,6 +285,11 @@ local CustomersConfig = {
 			rigName = "bapak_tagihan",
 			displayNames = { "Pak Hendra", "Pak Budi", "Pak Slamet", "Pak Agus" },
 			roleLabel = "Bapak Tagihan Numpuk",
+			lore = "Selalu datang bawa buku catatan kecil berisi deretan nomor IDPEL sekeluarga. Paling senang kalau struk dot matrix tercetak jelas buat arsip bulanan di laci bufet.",
+			bio = "Kepala keluarga rapi yang suka membayar tagihan listrik, air PDAM, dan kesehatan sekaligus.",
+			goldenReceiptTitle = "Struk Emas Arsip Keluarga",
+			rarityLabel = "Warga Umum",
+			accentColor = Color3.fromRGB(68, 138, 204),
 			preferredServices = { "tagihan_pln", "pln_postpaid", "pdam", "bpjs", "token_listrik", "pln_token" },
 			patienceMin = 68,
 			patienceMax = 84,
@@ -302,6 +325,11 @@ local CustomersConfig = {
 			rigName = "bocil_topup",
 			displayNames = { "Dika", "Rafi", "Bima", "Gilang" },
 			roleLabel = "Bocil Pulsa & Kuota",
+			lore = "Anak-anak kampung yang lari dari pos ronda sambil menggenggam uang receh tabungan demi beli kuota malam dan top-up dompet digital bareng teman satu geng.",
+			bio = "Bocah ceria langganan isi pulsa dan kuota internet sepulang main sore di lapangan.",
+			goldenReceiptTitle = "Struk Emas Kapten Mabar",
+			rarityLabel = "Warga Umum",
+			accentColor = Color3.fromRGB(76, 178, 112),
 			preferredServices = { "pulsa", "topup_ewallet", "ewallet" },
 			patienceMin = 60,
 			patienceMax = 75,
@@ -337,6 +365,11 @@ local CustomersConfig = {
 			rigName = "karyawan_qris",
 			displayNames = { "Mas Dimas", "Mbak Nadia", "Mas Fajar", "Mbak Rina" },
 			roleLabel = "Karyawan Buru-buru",
+			lore = "Pekerja kantoran yang mampir loket sambil melirik jam tangan tiap lima detik. Begitu lihat standee QRIS di meja kasir, wajahnya langsung lega dan royal kasih tip kopi!",
+			bio = "Pekerja komuter serba praktis yang mengutamakan pembayaran scan QRIS cepat tanpa kembalian.",
+			goldenReceiptTitle = "Struk Emas Anti-Telat Ngantor",
+			rarityLabel = "Warga Sibuk",
+			accentColor = Color3.fromRGB(52, 168, 178),
 			preferredServices = { "topup_ewallet", "ewallet", "pulsa", "transfer_bank", "paket_cod", "token_listrik", "pln_token" },
 			patienceMin = 50,
 			patienceMax = 64,
@@ -372,6 +405,11 @@ local CustomersConfig = {
 			rigName = "nenek_santai",
 			displayNames = { "Nenek Sumi", "Mbah Yati", "Ibu Hajah Aminah" },
 			roleLabel = "Nenek Santai",
+			lore = "Sesepuh kampung yang paling sabar duduk di kursi tunggu sambil menyapa semua tetangga. Uang tunainya selalu dilipat rapi dari dompet kain batik kesayangan.",
+			bio = "Sesepuh kampung ramah dengan kesabaran ekstra dan hampir selalu membawa uang pecahan pas.",
+			goldenReceiptTitle = "Struk Emas Doa Sesepuh",
+			rarityLabel = "Warga Ramah",
+			accentColor = Color3.fromRGB(162, 124, 198),
 			preferredServices = { "bpjs", "pdam", "token_listrik", "pln_token", "tagihan_pln", "pln_postpaid" },
 			patienceMin = 88,
 			patienceMax = 110,
@@ -406,6 +444,11 @@ local CustomersConfig = {
 			rigName = "mahasiswa_skripsi",
 			displayNames = { "Kak Raka", "Kak Putri", "Kak Bagas", "Kak Nisa" },
 			roleLabel = "Mahasiswa Skripsi Ngebut",
+			lore = "Penghuni kosan ujung gang yang hidupnya bergantung pada kuota darurat, token listrik tengah malam, dan tebusan paket buku referensi sebelum jadwal bimbingan dosen.",
+			bio = "Anak kos semester akhir yang butuh proses serba kilat demi mengejar tenggat revisi.",
+			goldenReceiptTitle = "Struk Emas Lulus Sidang",
+			rarityLabel = "Warga Kosan",
+			accentColor = Color3.fromRGB(92, 142, 230),
 			preferredServices = { "pulsa", "topup_ewallet", "ewallet", "token_listrik", "pln_token", "transfer_bank", "paket_cod" },
 			patienceMin = 46,
 			patienceMax = 60,
@@ -441,6 +484,11 @@ local CustomersConfig = {
 			rigName = "pedagang_pasar",
 			displayNames = { "Yu Darmi", "Pak Haji Somad", "Bu Parmi", "Kang Ujang" },
 			roleLabel = "Pedagang Pasar Rakyat",
+			lore = "Pulang kulakan subuh langsung mampir loket buat setor belanja dagangan dan bayar listrik kios. Biasanya menyodorkan lembaran Rp50.000 atau Rp100.000 hasil jualan pagi.",
+			bio = "Pedagang ulet dengan transaksi bernominal besar dan lembaran uang tunai pecahan tinggi.",
+			goldenReceiptTitle = "Struk Emas Laris Manis Pasar",
+			rarityLabel = "Mitra Usaha",
+			accentColor = Color3.fromRGB(204, 148, 52),
 			preferredServices = { "transfer_bank", "paket_cod", "tagihan_pln", "pln_postpaid", "pdam", "bpjs" },
 			patienceMin = 64,
 			patienceMax = 80,
@@ -476,6 +524,11 @@ local CustomersConfig = {
 			rigName = "penipu_kasbon",
 			displayNames = { "Bang Modusan", "Oknum Kasbon", "Mas Ngeles", "Kang Tipu" },
 			roleLabel = "Terindikasi Modus Kasbon",
+			lore = "Suka pura-pura akrab ngaku kenalan pengurus RT supaya diizinkan kasbon pulsa atau menyodorkan bukti transfer editan. Kasir bermata jeli wajib tegas menolak!",
+			bio = "Oknum bermodus kasbon dan bukti bayar palsu — tolak tegas agar saldo aman dan reputasi naik!",
+			goldenReceiptTitle = "Struk Emas Perisai Anti-Kasbon",
+			rarityLabel = "Waspada Modus",
+			accentColor = Color3.fromRGB(214, 78, 72),
 			preferredServices = { "pulsa", "topup_ewallet", "ewallet", "transfer_bank", "paket_cod" },
 			patienceMin = 44,
 			patienceMax = 58,
@@ -517,12 +570,17 @@ local CustomersConfig = {
 			rigName = "vip_juragan",
 			displayNames = { "Juragan Haryo", "Bos Hendrawan", "Bu Hajah Kartika" },
 			roleLabel = "Juragan Ruko (Tamu VIP)",
+			lore = "Pemilik deretan kontrakan dan gudang sembako se-kecamatan. Sekali datang langsung borong banyak tagihan dengan komisi 3x lipat, tip 2,5x, serta jaminan Struk Emas!",
+			bio = "Tamu VIP langka pembawa borongan tagihan usaha dengan komisi 3,0x dan bonus tip 2,5x!",
+			goldenReceiptTitle = "Struk Emas Mahkota Juragan",
+			rarityLabel = "Tamu VIP Langka",
+			accentColor = Color3.fromRGB(242, 188, 42),
 			preferredServices = { "transfer_bank", "paket_cod", "tagihan_pln", "pln_postpaid", "bpjs", "pdam" },
 			patienceMin = 54,
 			patienceMax = 68,
-			tipMultiplier = 2.2,
+			tipMultiplier = 2.5,
 			multiBillChance = 0.85,
-			weight = 5,
+			weight = 6,
 			exactCashAcceptChance = 0.60,
 			exactCashChance = 0.60,
 			prefersQris = true,
@@ -564,6 +622,44 @@ function CustomersConfig.resolveServiceId(serviceId: string): string
 		return "pulsa"
 	end
 	return SERVICE_ALIASES[serviceId] or serviceId
+end
+
+function CustomersConfig.getArchetype(archetypeId: string): ArchetypeConfig?
+	if typeof(archetypeId) ~= "string" then
+		return nil
+	end
+	return CustomersConfig.Archetypes[archetypeId]
+end
+
+-- Menghitung peluang spawn efektif pelanggan VIP (~5% dasar + bonus papan nama loket).
+function CustomersConfig.getVIPSpawnChance(signLevel: number?, vipBonusOverride: number?): number
+	local vipArch = CustomersConfig.Archetypes.vip_juragan
+	local vipWeight = if vipArch then vipArch.weight else 6
+	local bonus = 0
+	if typeof(vipBonusOverride) == "number" and vipBonusOverride == vipBonusOverride then
+		bonus = math.max(0, vipBonusOverride)
+	elseif typeof(signLevel) == "number" and signLevel == signLevel then
+		local lv = math.clamp(math.floor(signLevel), 0, 4)
+		if lv >= 2 then
+			bonus = (lv - 1) * 0.01
+		end
+	end
+	local boostedVipWeight = vipWeight + math.floor(bonus * 200)
+	local totalWeight = 0
+	for _, id in ipairs(CustomersConfig.ArchetypeOrder) do
+		local arch = CustomersConfig.Archetypes[id]
+		if arch then
+			if arch.isVIP then
+				totalWeight += boostedVipWeight
+			else
+				totalWeight += arch.weight
+			end
+		end
+	end
+	if totalWeight <= 0 then
+		return CustomersConfig.BaseVIPSpawnRate
+	end
+	return boostedVipWeight / totalWeight
 end
 
 return CustomersConfig

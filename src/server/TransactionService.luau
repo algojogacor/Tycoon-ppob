@@ -21,6 +21,8 @@ local CustomerService = require(script.Parent.CustomerService)
 local DisruptionService = require(script.Parent.DisruptionService)
 local EmployeeService = require(script.Parent.EmployeeService)
 local WorldCycleService = require(script.Parent.WorldCycleService)
+local DataService = require(script.Parent.DataService)
+local QuestService = require(script.Parent.QuestService)
 
 local TransactionService = {}
 
@@ -42,8 +44,25 @@ local rng = Random.new()
 
 local SORTED_DENOMS_DESC: { number } = { 100000, 50000, 20000, 10000, 5000, 2000, 1000 }
 
+local function isFiniteNumber(v: any): boolean
+	return typeof(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+local function isFiniteWholeNumber(v: any): boolean
+	return isFiniteNumber(v) and math.floor(v :: number) == (v :: number)
+end
+
 local function getCounterKey(plotIndex: number, counterIndex: number): string
 	return tostring(plotIndex) .. "_" .. tostring(counterIndex)
+end
+
+local function clearPlotActiveTasks(plotIndex: number)
+	for cIdx = 1, 3 do
+		local key = getCounterKey(plotIndex, cIdx)
+		activePcTasks[key] = nil
+		activePrintTasks[key] = nil
+		activeQrisTokens[key] = nil
+	end
 end
 
 local function checkRateLimit(player: Player, action: string, cooldownSec: number): boolean
@@ -64,14 +83,10 @@ end
 function TransactionService.cleanupPlayer(player: Player)
 	rateLimits[player] = nil
 	speedBoostCooldownUntil[player] = nil
+	QuestService.cleanupPlayer(player)
 	local plotIndex = PlotService.getPlayerPlotIndex(player)
 	if plotIndex then
-		for cIdx = 1, 3 do
-			local key = getCounterKey(plotIndex, cIdx)
-			activePcTasks[key] = nil
-			activePrintTasks[key] = nil
-			activeQrisTokens[key] = nil
-		end
+		clearPlotActiveTasks(plotIndex)
 	end
 end
 
@@ -104,6 +119,13 @@ function TransactionService.buildSyncMeta(player: Player, plotIndex: number?): {
 		else { employeeTrayCash = 0, pendingTrayCash = { ["1"] = 0, ["2"] = 0, ["3"] = 0 }, activeEmployees = 0 }
 	local disruptions = if resolvedPlot then DisruptionService.getActiveDisruptions(resolvedPlot) else {}
 	local restMode = if resolvedPlot then PlotService.isRestMode(resolvedPlot) else false
+	local questMeta = QuestService.getClientPayload(player)
+
+	local data = EconomyService.getPlayerData(player)
+	local rebCount = if data then math.max(0, math.floor(data.rebirthCount or 0)) else 0
+	local rebMult = EconomyService.getRebirthMultiplier(rebCount)
+	local rebTitle = EconomyService.getRebirthTitle(rebCount)
+	local nextRebCost = EconomyService.nextRebirthCost(rebCount)
 
 	return {
 		dayTimeLabel = worldMeta.dayTimeLabel,
@@ -115,6 +137,23 @@ function TransactionService.buildSyncMeta(player: Player, plotIndex: number?): {
 		activeEmployees = empMeta.activeEmployees,
 		restMode = restMode,
 		speedBoostCooldownUntil = speedBoostCooldownUntil[player] or 0,
+		-- Kontrak Milestone 3 + v1.1 Retention untuk `m3-ui`
+		rebirthCount = rebCount,
+		rebirthMultiplier = rebMult,
+		rebirthTitle = rebTitle,
+		nextRebirthCost = nextRebCost,
+		dailyStreak = questMeta.dailyStreak,
+		canClaimDaily = questMeta.canClaimDaily,
+		dailyCooldownRemainingSec = questMeta.dailyCooldownRemainingSec,
+		questDayKey = questMeta.questDayKey,
+		dailyQuests = questMeta.dailyQuests,
+		storyQuestsClaimed = questMeta.storyQuestsClaimed,
+		redeemedCodes = questMeta.redeemedCodes,
+		customerpedia = questMeta.customerpedia,
+		goldenReceipts = questMeta.goldenReceipts,
+		goldenReceiptCount = questMeta.goldenReceiptCount,
+		goldenReceiptBonusMult = questMeta.goldenReceiptBonusMult,
+		totalCustomersServed = questMeta.totalCustomersServed,
 	}
 end
 
@@ -129,7 +168,7 @@ function TransactionService.syncPlayerState(player: Player, plotIndex: number?)
 end
 
 local function validateOwnerAndCounter(player: Player, counterIndex: any, requireBehindDesk: boolean?): (number?, number?, string?)
-	if typeof(counterIndex) ~= "number" or counterIndex ~= counterIndex or math.floor(counterIndex) ~= counterIndex then
+	if not isFiniteWholeNumber(counterIndex) then
 		return nil, nil, "Nomor loket tidak valid."
 	end
 	local plotIndex = PlotService.getPlayerPlotIndex(player)
@@ -282,11 +321,11 @@ local function handleVerifyIdpel(player: Player, counterIndex: any, digitsInput:
 		return
 	end
 
-	if typeof(digitsInput) ~= "string" then
+	if typeof(digitsInput) ~= "string" or #digitsInput > 32 then
 		EconomyService.sendToast(player, "error", "Format IDPEL tidak valid.")
 		return
 	end
-	if typeof(billCount) ~= "number" or billCount ~= billCount or math.floor(billCount) ~= billCount or billCount < 1 or billCount > 10 then
+	if not isFiniteWholeNumber(billCount) or billCount < 1 or billCount > 10 then
 		EconomyService.sendToast(player, "error", "Jumlah tagihan tidak valid.")
 		return
 	end
@@ -376,7 +415,7 @@ local function handleSelectPayment(player: Player, counterIndex: any, method: an
 		end
 		return
 	end
-	if typeof(method) ~= "string" then
+	if typeof(method) ~= "string" or #method > 16 then
 		EconomyService.sendToast(player, "error", "Metode pembayaran tidak valid.")
 		return
 	end
@@ -477,11 +516,16 @@ local function applyCashPaymentSafe(
 		return false, "Format pecahan kembalian tidak valid."
 	end
 
-	-- Cek jumlah total pecahan kembalian yang dikirim client persis == expectedChange
+	-- Cek jumlah total pecahan kembalian yang dikirim client persis == expectedChange (dengan batas keyCount anti-spam)
 	local selectedTotal = 0
 	local cleanChange: { [string]: number } = {}
+	local entryCount = 0
 	for k, v in pairs(selectedNotes) do
-		if typeof(k) ~= "string" or typeof(v) ~= "number" or v ~= v or math.floor(v) ~= v or v < 0 or v > 500 then
+		entryCount += 1
+		if entryCount > 16 then
+			return false, "Terlalu banyak entri pecahan kembalian."
+		end
+		if typeof(k) ~= "string" or #k > 8 or not isFiniteWholeNumber(v) or v < 0 or v > 500 then
 			return false, "Format jumlah lembar pecahan tidak valid."
 		end
 		local denomVal = tonumber(k)
@@ -604,6 +648,10 @@ local function handleAskExactCash(player: Player, counterIndex: any, rawAction: 
 		return
 	end
 
+	if rawAction ~= nil and (typeof(rawAction) ~= "string" or #rawAction > 32) then
+		EconomyService.sendToast(player, "error", "Aksi pembayaran tidak valid.")
+		return
+	end
 	local action = if typeof(rawAction) == "string" and rawAction ~= "" then string.upper(rawAction) else "ASK_EXACT"
 	local customer, rt = CustomerService.getCounterCustomer(plotIndex, cIdx)
 	if not customer or not rt then
@@ -678,6 +726,7 @@ local function handleAskExactCash(player: Player, counterIndex: any, rawAction: 
 		activePrintTasks[key] = nil
 
 		CustomerService.rejectCounterCustomer(plotIndex, cIdx, customer.id, true)
+		QuestService.recordFraudRejected(player, customer.archetypeId)
 		TransactionService.syncPlayerState(player, plotIndex)
 		fireFX(player, "fraud_rejected", plotIndex, cIdx, {
 			customerId = customer.id,
@@ -986,13 +1035,20 @@ local function handleHandoverReceipt(player: Player, counterIndex: any)
 		local acTier = acCfg and acCfg.tiers and (acCfg.tiers[acLv] or acCfg.tiers[0])
 
 		local branchMult = (expandTier and expandTier.commissionMult) or 1.0
-		local rebirthMult = 1 + ((data.rebirthCount or 0) * 0.75)
+		local rebirthMult = EconomyService.getRebirthMultiplier(data.rebirthCount or 0)
+		local goldenMult = QuestService.getGoldenReceiptBonusMult(player)
+		local boostMult, _ = EconomyService.getActiveBoostMultiplier(player)
 		local baseCommission = customer.order.baseCommission
 
-		rewardCommission = math.floor(baseCommission * branchMult * rebirthMult * surgeMult)
+		rewardCommission = math.floor(baseCommission * branchMult * rebirthMult * goldenMult * boostMult * surgeMult)
 		local clampedRatio = math.clamp(patienceRatio, 0, 1)
 		local satisfactionFactor = 0.1 + (clampedRatio * 0.25) + (if customer.billCountMatched then 0.05 else 0)
-		rewardTip = math.floor(baseCommission * satisfactionFactor * effectiveTipMult * ((acTier and acTier.tipMult) or 1.0) * rebirthMult)
+		local vipAdjustedTipMult = if customer.order.isVIP
+			then math.max(rt.archetypeTipMult, CustomersConfig.VIPTipMult or 2.5) * speedTipMult * exactTipMult
+			else effectiveTipMult
+		rewardTip = math.floor(
+			baseCommission * satisfactionFactor * vipAdjustedTipMult * ((acTier and acTier.tipMult) or 1.0) * rebirthMult
+		)
 		manualBonus = if rt.usedManualIdpel then 500 else 0
 
 		repGain = 2 + (if clampedRatio >= 0.5 then 1 else 0) + (if customer.billCountMatched and customer.order.billCount >= 2 then 1 else 0)
@@ -1045,6 +1101,23 @@ local function handleHandoverReceipt(player: Player, counterIndex: any)
 	local svc = TransactionsConfig.Services[customer.order.serviceId]
 	local svcName = if svc then svc.displayName else customer.order.serviceId
 
+	QuestService.recordTransaction(player, {
+		archetypeId = customer.archetypeId,
+		serviceId = customer.order.serviceId,
+		billCount = customer.order.billCount,
+		paymentMethod = customer.order.paymentMethod,
+		isVIP = customer.order.isVIP,
+		usedManualIdpel = rt.usedManualIdpel,
+		exactIdpelMatch = customer.idpelVerified,
+		isEmployee = false,
+		plotIndex = plotIndex,
+		counterIndex = cIdx,
+	})
+	EconomyService.awardBadgeSafe(player, "first_receipt")
+	if customer.order.isVIP then
+		EconomyService.awardBadgeSafe(player, "serve_vip")
+	end
+
 	CustomerService.completeCounterCustomer(plotIndex, cIdx, customer.id)
 	TransactionService.syncPlayerState(player, plotIndex)
 
@@ -1081,8 +1154,22 @@ local function handleHandoverReceipt(player: Player, counterIndex: any)
 end
 
 local function handleFixMachine(player: Player, arg1: any, arg2: any)
-	if not checkRateLimit(player, "FixMachine", 0.12) then
+	if not checkRateLimit(player, "FixMachine", 0.15) then
 		return
+	end
+	if arg1 ~= nil then
+		local t1 = typeof(arg1)
+		if (t1 ~= "string" and t1 ~= "number") or (t1 == "string" and #arg1 > 48) or (t1 == "number" and not isFiniteWholeNumber(arg1)) then
+			EconomyService.sendToast(player, "warn", "Argumen perbaikan mesin tidak valid.")
+			return
+		end
+	end
+	if arg2 ~= nil then
+		local t2 = typeof(arg2)
+		if (t2 ~= "string" and t2 ~= "number") or (t2 == "string" and #arg2 > 48) or (t2 == "number" and not isFiniteWholeNumber(arg2)) then
+			EconomyService.sendToast(player, "warn", "Target perbaikan mesin tidak valid.")
+			return
+		end
 	end
 	local ok, msg = DisruptionService.handleFixMachine(player, arg1, arg2)
 	if not ok and msg then
@@ -1091,7 +1178,21 @@ local function handleFixMachine(player: Player, arg1: any, arg2: any)
 end
 
 local function handleExchangeCash(player: Player, pointId: any, arg2: any, arg3: any, arg4: any)
-	if not checkRateLimit(player, "ExchangeCash", 0.4) then
+	if not checkRateLimit(player, "ExchangeCash", 0.45) then
+		return
+	end
+	if typeof(pointId) == "string" then
+		if #pointId == 0 or #pointId > 48 then
+			EconomyService.sendToast(player, "error", "Titik tukar uang tidak valid.")
+			return
+		end
+	elseif typeof(pointId) == "table" then
+		if typeof(pointId.pointId) ~= "string" or #pointId.pointId > 48 then
+			EconomyService.sendToast(player, "error", "Titik tukar uang tidak valid.")
+			return
+		end
+	else
+		EconomyService.sendToast(player, "error", "Titik tukar uang tidak valid.")
 		return
 	end
 	local plotIndex = PlotService.getPlayerPlotIndex(player)
@@ -1107,15 +1208,22 @@ local function handleExchangeCash(player: Player, pointId: any, arg2: any, arg3:
 		return
 	end
 
+	QuestService.recordExchange(player)
+	EconomyService.awardBadgeSafe(player, "first_exchange")
 	TransactionService.syncPlayerState(player, plotIndex)
+	local resolvedPointId = if typeof(pointId) == "table" then tostring(pointId.pointId) else tostring(pointId)
 	fireFX(player, "cash_exchanged", plotIndex or 1, 1, {
-		pointId = tostring(pointId),
+		pointId = resolvedPointId,
 	})
 	EconomyService.sendToast(player, "success", msg or "Uang kembalian berhasil ditukar!")
 end
 
 local function handleCollectTray(player: Player, counterIndex: any)
 	if not checkRateLimit(player, "CollectTray", 0.25) then
+		return
+	end
+	if counterIndex ~= nil and (not isFiniteWholeNumber(counterIndex) or counterIndex < 0 or counterIndex > 3) then
+		EconomyService.sendToast(player, "error", "Nomor nampan loket tidak valid.")
 		return
 	end
 	local ok, _, err = EmployeeService.collectTray(player, counterIndex, false)
@@ -1128,6 +1236,10 @@ local function handleBuyUpgrade(player: Player, upgradeId: any)
 	if not checkRateLimit(player, "BuyUpgrade", 0.3) then
 		return
 	end
+	if typeof(upgradeId) ~= "string" or upgradeId == "" or #upgradeId > 48 then
+		EconomyService.sendToast(player, "error", "ID upgrade tidak valid.")
+		return
+	end
 	local plotIndex = PlotService.getPlayerPlotIndex(player)
 	if not plotIndex then
 		EconomyService.sendToast(player, "error", "Kamu belum memiliki loket.")
@@ -1137,15 +1249,23 @@ local function handleBuyUpgrade(player: Player, upgradeId: any)
 	local econAny = EconomyService :: any
 	local ok: boolean
 	local msg: string?
+	local newLv: number?
 	if typeof(econAny.purchaseUpgrade) == "function" then
-		ok, msg = econAny.purchaseUpgrade(player, upgradeId)
+		ok, msg, newLv = econAny.purchaseUpgrade(player, upgradeId)
 	else
-		ok, msg = EconomyService.buyUpgrade(player, upgradeId)
+		ok, msg, newLv = EconomyService.buyUpgrade(player, upgradeId)
 	end
 
 	if not ok then
 		EconomyService.sendToast(player, "error", msg or "Gagal membeli upgrade.")
 		return
+	end
+
+	QuestService.recordUpgradeBought(player, upgradeId, newLv or 1)
+	if upgradeId == "qris_unlock" and (newLv or 1) >= 1 then
+		EconomyService.awardBadgeSafe(player, "go_qris")
+	elseif upgradeId == "plot_expand" and (newLv or 0) >= 2 then
+		EconomyService.awardBadgeSafe(player, "cabang_ruko")
 	end
 
 	local data = EconomyService.getPlayerData(player)
@@ -1158,12 +1278,84 @@ local function handleBuyUpgrade(player: Player, upgradeId: any)
 
 	fireFX(player, "upgrade_bought", plotIndex, 1, {
 		upgradeId = upgradeId,
+		newLevel = newLv,
 	})
 	EconomyService.sendToast(player, "success", msg or "Upgrade berhasil!")
 end
 
+local function handleRebirth(player: Player)
+	if not checkRateLimit(player, "Rebirth", 1.0) then
+		return
+	end
+	local plotIndex = PlotService.getPlayerPlotIndex(player)
+	local ok, msg, newRebirthCount = EconomyService.handleRebirth(player)
+	if not ok then
+		EconomyService.sendToast(player, "warn", msg or "Syarat Rebirth belum terpenuhi.")
+		TransactionService.syncPlayerState(player, plotIndex)
+		return
+	end
+
+	local rebCount = newRebirthCount or 1
+	fireFX(player, "rebirth_completed", plotIndex or 1, 1, {
+		rebirthCount = rebCount,
+		title = EconomyService.getRebirthTitle(rebCount),
+		multiplier = EconomyService.getRebirthMultiplier(rebCount),
+	})
+	EconomyService.sendToast(player, "success", msg or "Rebirth berhasil!")
+end
+
+local function handleClaimDailyReward(player: Player)
+	if not checkRateLimit(player, "ClaimDailyReward", 1.0) then
+		return
+	end
+	local ok, msg = QuestService.claimDailyReward(player)
+	TransactionService.syncPlayerState(player, PlotService.getPlayerPlotIndex(player))
+	if ok then
+		EconomyService.sendToast(player, "success", msg or "Hadiah harian berhasil diklaim!")
+	else
+		EconomyService.sendToast(player, "warn", msg or "Hadiah harian belum siap diklaim.")
+	end
+end
+
+local function handleClaimQuest(player: Player, rawQuestId: any)
+	if not checkRateLimit(player, "ClaimQuest", 0.5) then
+		return
+	end
+	if typeof(rawQuestId) ~= "string" or rawQuestId == "" or #rawQuestId > 64 then
+		EconomyService.sendToast(player, "error", "ID misi tidak valid.")
+		return
+	end
+	local ok, msg = QuestService.claimQuest(player, rawQuestId)
+	TransactionService.syncPlayerState(player, PlotService.getPlayerPlotIndex(player))
+	if ok then
+		EconomyService.sendToast(player, "success", msg or "Hadiah misi berhasil diklaim!")
+	else
+		EconomyService.sendToast(player, "warn", msg or "Misi belum siap diklaim.")
+	end
+end
+
+local function handleRedeemCode(player: Player, rawCode: any)
+	if not checkRateLimit(player, "RedeemCode", 1.0) then
+		return
+	end
+	if typeof(rawCode) ~= "string" or #rawCode > 64 then
+		EconomyService.sendToast(player, "error", "Format kode promo tidak valid.")
+		return
+	end
+	local ok, msg = QuestService.redeemCode(player, rawCode)
+	TransactionService.syncPlayerState(player, PlotService.getPlayerPlotIndex(player))
+	if ok then
+		EconomyService.sendToast(player, "success", msg or "Kode promo berhasil ditukar!")
+	else
+		EconomyService.sendToast(player, "warn", msg or "Kode promo tidak valid.")
+	end
+end
+
 local function handleUpdateSettings(player: Player, key: any, value: any)
-	if not checkRateLimit(player, "UpdateSettings", 0.3) then
+	if not checkRateLimit(player, "UpdateSettings", 0.4) then
+		return
+	end
+	if typeof(key) ~= "string" or #key > 32 or typeof(value) ~= "boolean" then
 		return
 	end
 	if EconomyService.updateSetting(player, key, value) then
@@ -1171,7 +1363,12 @@ local function handleUpdateSettings(player: Player, key: any, value: any)
 	end
 end
 
+local RunService = game:GetService("RunService")
+
+local registeredRemoteHandlers: { [string]: (Player, ...any) -> () } = {}
+
 local function connectRemote(name: string, handler: (Player, ...any) -> ())
+	registeredRemoteHandlers[name] = handler
 	if not remotesFolder then
 		return
 	end
@@ -1181,15 +1378,72 @@ local function connectRemote(name: string, handler: (Player, ...any) -> ())
 	end
 end
 
+function TransactionService.dispatchRemoteForTest(
+	name: string,
+	player: Player,
+	resetRateLimit: boolean?,
+	...: any
+): (boolean, string?)
+	if not RunService:IsStudio() then
+		return false, "studio only"
+	end
+	local handler = registeredRemoteHandlers[name]
+	if not handler then
+		return false, "handler not registered: " .. tostring(name)
+	end
+	if resetRateLimit == true then
+		rateLimits[player] = nil
+	end
+	local packed = table.pack(...)
+	local ok, err = pcall(function()
+		handler(player, table.unpack(packed, 1, packed.n))
+	end)
+	if not ok then
+		return false, tostring(err)
+	end
+	return true, nil
+end
+
 function TransactionService.init(remotes: Folder)
 	remotesFolder = remotes
 
-	-- Pastikan service M2 selalu aktif secara idempoten (aman dipanggil dari init.server.luau juga!)
+	-- Pastikan service M2 & M3 selalu aktif secara idempoten (aman dipanggil dari init.server.luau juga!)
+	DataService.init()
 	WorldCycleService.init(remotes)
 	DisruptionService.init(remotes)
 	EmployeeService.init(remotes)
+	QuestService.init(remotes)
 
-	-- Daftarkan provider metadata dinamis ke EconomyService agar setiap StateSync selalu membawa data M2 segar!
+	QuestService.setVipSpawner(function(plotIndex: number): (boolean, string?)
+		return CustomerService.spawnVIPCustomer(plotIndex)
+	end)
+
+	-- Daftarkan callback reset Rebirth agar PlotService, EmployeeService, DisruptionService, & CustomerService ikut bersih!
+	EconomyService.onRebirthReset(function(player: Player, plotIndex: number?, _newRebirthCount: number)
+		local resolvedPlot = if plotIndex ~= nil then plotIndex else PlotService.getPlayerPlotIndex(player)
+		local data = EconomyService.getPlayerData(player)
+		if resolvedPlot then
+			clearPlotActiveTasks(resolvedPlot)
+			DisruptionService.clearAllDisruptions(resolvedPlot)
+			CustomerService.clearPlotCustomers(resolvedPlot, 1.2)
+			for cIdx = 1, 3 do
+				PlotService.setCashTrayVisual(resolvedPlot, cIdx, 0)
+				PlotService.setPrinterVisualState(resolvedPlot, cIdx, "ok")
+			end
+			if data then
+				PlotService.applyUpgrades(resolvedPlot, data.upgrades)
+				PlotService.setPlotCustomLoketName(resolvedPlot, data.loketName)
+			end
+			EmployeeService.syncPlotEmployees(resolvedPlot, player)
+			CustomerService.onUpgradesChanged(resolvedPlot)
+		end
+		TransactionService.syncPlayerState(player, resolvedPlot)
+		task.spawn(function()
+			pcall(DataService.savePlayer, player, false)
+		end)
+	end)
+
+	-- Daftarkan provider metadata dinamis ke EconomyService agar setiap StateSync selalu membawa data M2 + M3 segar!
 	local econAny = EconomyService :: any
 	if typeof(econAny.registerMetaProvider) == "function" then
 		econAny.registerMetaProvider(TransactionService.buildSyncMeta)
@@ -1207,6 +1461,10 @@ function TransactionService.init(remotes: Folder)
 	connectRemote(RemotesContract.ClientToServer.RequestExchangeCash, handleExchangeCash)
 	connectRemote(RemotesContract.ClientToServer.RequestCollectTray, handleCollectTray)
 	connectRemote(RemotesContract.ClientToServer.RequestBuyUpgrade, handleBuyUpgrade)
+	connectRemote(RemotesContract.ClientToServer.RequestRebirth, handleRebirth)
+	connectRemote(RemotesContract.ClientToServer.RequestClaimDailyReward, handleClaimDailyReward)
+	connectRemote(RemotesContract.ClientToServer.RequestClaimQuest, handleClaimQuest)
+	connectRemote(RemotesContract.ClientToServer.RequestRedeemCode, handleRedeemCode)
 	connectRemote(RemotesContract.ClientToServer.RequestUpdateSettings, handleUpdateSettings)
 
 	-- ProximityPrompt di Counter_1..3 memicu alur yang sama (100% tervalidasi server)
@@ -1228,8 +1486,10 @@ function TransactionService.init(remotes: Folder)
 		end
 	end)
 
-	-- Saat gangguan diperbaiki, lanjutkan transaksi PC_STALLED / PRINTER_JAMMED otomatis!
+	-- Saat gangguan diperbaiki, catat progres misi & lanjutkan transaksi PC_STALLED / PRINTER_JAMMED otomatis!
 	DisruptionService.onDisruptionFixed(function(player: Player, plotIndex: number, kind: DisruptionService.DisruptionKind, counterIndex: number)
+		QuestService.recordDisruptionFixed(player)
+		TransactionService.syncPlayerState(player, plotIndex)
 		local key = getCounterKey(plotIndex, counterIndex)
 		local customer = CustomerService.getCounterCustomer(plotIndex, counterIndex)
 		if not customer then

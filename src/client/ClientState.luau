@@ -1,7 +1,7 @@
 --!strict
 -- ClientState.luau
--- Cache read-only sisi client yang disinkronkan dari Server via StateSync & event pelanggan (M1 + M2).
--- Menyediakan normalisasi state M2 defensif + helper remote client-to-server.
+-- Cache read-only sisi client yang disinkronkan dari Server via StateSync & event pelanggan (M1 + M2 + M3).
+-- Menyediakan normalisasi state M2/M3 defensif, getter Retention/Rebirth, + helper remote client-to-server.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -34,6 +34,30 @@ export type ActiveDisruption = {
 	raw: any,
 }
 
+export type QuestEntry = {
+	questId: string,
+	title: string,
+	description: string,
+	kind: string, -- "daily" | "story"
+	progress: number,
+	target: number,
+	rewardCash: number,
+	rewardRep: number,
+	claimed: boolean,
+}
+
+export type CustomerpediaEntry = {
+	servedCount: number,
+	unlocked: boolean,
+	goldenUnlocked: boolean,
+}
+
+export type OfflineEarningsInfo = {
+	amount: number,
+	offlineSeconds: number,
+	employeeCount: number,
+}
+
 export type SyncedState = {
 	cash: number,
 	lifetimeCommission: number,
@@ -61,6 +85,24 @@ export type SyncedState = {
 	restMode: boolean?,
 	speedBoostCooldownUntil: number?,
 	permenUsedCount: number?,
+	-- Milestone 3 + v1.1 Retention fields
+	rebirthMultiplier: number,
+	rebirthTitle: string,
+	nextRebirthCost: number,
+	dailyStreak: number,
+	canClaimDaily: boolean,
+	dailyCooldownRemainingSec: number,
+	questDayKey: string?,
+	dailyQuests: { QuestEntry },
+	storyQuests: { QuestEntry }?,
+	storyQuestsClaimed: { [string]: boolean },
+	redeemedCodes: { [string]: boolean },
+	customerpedia: { [string]: CustomerpediaEntry },
+	goldenReceipts: { [string]: boolean },
+	goldenReceiptCount: number,
+	goldenReceiptBonusMult: number,
+	offlineEarningsInfo: OfflineEarningsInfo?,
+	totalCustomersServed: number,
 }
 
 export type ClientCustomer = {
@@ -150,6 +192,153 @@ local DEFAULT_UPGRADES: { [string]: number } = {
 	stabilizer_listrik = 0,
 }
 
+local function computeRebirthMultiplier(rebirthCount: number): number
+	local lvl = math.max(0, math.floor(rebirthCount))
+	return 1 + (lvl * 0.75) + (math.floor(lvl / 5) * 0.5)
+end
+
+local function computeNextRebirthCost(rebirthCount: number): number
+	local lvl = math.max(0, math.floor(rebirthCount))
+	return math.floor(1_000_000 * (2.25 ^ lvl))
+end
+
+local function computeRebirthTitle(rebirthCount: number): string
+	local lvl = math.max(0, math.floor(rebirthCount))
+	if lvl >= 10 then
+		return "Juragan Nasional"
+	elseif lvl >= 5 then
+		return "Juragan Provinsi"
+	elseif lvl >= 3 then
+		return "Juragan Kota"
+	elseif lvl == 2 then
+		return "Juragan Kecamatan"
+	elseif lvl == 1 then
+		return "Juragan Kampung"
+	end
+	return "Juragan Pemula"
+end
+
+local function normalizeQuestList(rawList: any, defaultKind: string): { QuestEntry }
+	local out: { QuestEntry } = {}
+	if typeof(rawList) ~= "table" then
+		return out
+	end
+	for idx, item in ipairs(rawList) do
+		if typeof(item) == "table" then
+			local qId = if typeof(item.questId) == "string" and item.questId ~= ""
+				then item.questId
+				elseif typeof(item.id) == "string" and item.id ~= "" then item.id
+				else ("quest_" .. tostring(idx))
+			local isStoryFlag = item.isStory == true
+				or string.lower(tostring(item.kind or item.category or "")) == "story"
+				or string.sub(qId, 1, 6) == "story_"
+			local kindStr = if isStoryFlag then "story" else defaultKind
+			local titleStr = if typeof(item.title) == "string" and item.title ~= ""
+				then item.title
+				elseif typeof(item.label) == "string" and item.label ~= "" then item.label
+				elseif typeof(item.displayName) == "string" and item.displayName ~= "" then item.displayName
+				else qId
+			local descStr = if typeof(item.description) == "string" and item.description ~= ""
+				then item.description
+				elseif typeof(item.desc) == "string" and item.desc ~= "" then item.desc
+				else ""
+			local prog = math.max(0, math.floor(tonumber(item.progress) or 0))
+			local tgt = math.max(1, math.floor(tonumber(item.target) or 1))
+			local rewCash = math.max(0, math.floor(tonumber(item.rewardCash) or 0))
+			local rewRep = math.max(0, math.floor(tonumber(item.rewardRep) or tonumber(item.rewardReputation) or 0))
+			table.insert(out, {
+				questId = qId,
+				title = titleStr,
+				description = descStr,
+				kind = kindStr,
+				progress = prog,
+				target = tgt,
+				rewardCash = rewCash,
+				rewardRep = rewRep,
+				claimed = item.claimed == true,
+			})
+		end
+	end
+	return out
+end
+
+local function normalizeBoolMap(raw: any): { [string]: boolean }
+	local out: { [string]: boolean } = {}
+	if typeof(raw) ~= "table" then
+		return out
+	end
+	for k, v in pairs(raw) do
+		if typeof(k) == "string" and k ~= "" and v == true then
+			out[k] = true
+		elseif typeof(k) == "number" and typeof(v) == "string" and v ~= "" then
+			out[v] = true
+		end
+	end
+	return out
+end
+
+local function normalizeCustomerpedia(rawPed: any, goldenMap: { [string]: boolean }): { [string]: CustomerpediaEntry }
+	local out: { [string]: CustomerpediaEntry } = {}
+	if typeof(rawPed) == "table" then
+		for archId, val in pairs(rawPed) do
+			if typeof(archId) == "string" and archId ~= "" then
+				if typeof(val) == "number" then
+					local cnt = math.max(0, math.floor(val))
+					out[archId] = {
+						servedCount = cnt,
+						unlocked = cnt > 0 or goldenMap[archId] == true,
+						goldenUnlocked = goldenMap[archId] == true,
+					}
+				elseif typeof(val) == "table" then
+					local cnt = math.max(0, math.floor(tonumber(val.servedCount) or tonumber(val.served) or tonumber(val.count) or 0))
+					local isGold = goldenMap[archId] == true or val.goldenUnlocked == true or val.goldenReceipt == true
+					if isGold then
+						goldenMap[archId] = true
+					end
+					out[archId] = {
+						servedCount = cnt,
+						unlocked = val.unlocked == true or cnt > 0 or isGold,
+						goldenUnlocked = isGold,
+					}
+				elseif val == true then
+					out[archId] = {
+						servedCount = 1,
+						unlocked = true,
+						goldenUnlocked = goldenMap[archId] == true,
+					}
+				end
+			end
+		end
+	end
+	for archId, isGold in pairs(goldenMap) do
+		if isGold and not out[archId] then
+			out[archId] = {
+				servedCount = 1,
+				unlocked = true,
+				goldenUnlocked = true,
+			}
+		end
+	end
+	return out
+end
+
+local function normalizeOfflineEarnings(raw: any): OfflineEarningsInfo?
+	if typeof(raw) ~= "table" then
+		return nil
+	end
+	local amt = math.floor(tonumber(raw.amount) or tonumber(raw.cash) or tonumber(raw.earned) or 0)
+	if amt <= 0 then
+		return nil
+	end
+	local sec = math.max(0, math.floor(tonumber(raw.offlineSeconds) or tonumber(raw.elapsedSec) or tonumber(raw.seconds) or 0))
+	local emp = math.max(0, math.floor(tonumber(raw.employeeCount) or tonumber(raw.employees) or 0))
+	return {
+		amount = amt,
+		offlineSeconds = sec,
+		employeeCount = emp,
+	}
+end
+
 local currentState: SyncedState = {
 	cash = 0,
 	lifetimeCommission = 0,
@@ -180,11 +369,30 @@ local currentState: SyncedState = {
 	restMode = false,
 	speedBoostCooldownUntil = 0,
 	permenUsedCount = 0,
+	-- M3 defaults
+	rebirthMultiplier = computeRebirthMultiplier(0),
+	rebirthTitle = computeRebirthTitle(0),
+	nextRebirthCost = computeNextRebirthCost(0),
+	dailyStreak = 0,
+	canClaimDaily = false,
+	dailyCooldownRemainingSec = 0,
+	questDayKey = nil,
+	dailyQuests = {},
+	storyQuests = nil,
+	storyQuestsClaimed = {},
+	redeemedCodes = {},
+	customerpedia = {},
+	goldenReceipts = {},
+	goldenReceiptCount = 0,
+	goldenReceiptBonusMult = 1.0,
+	offlineEarningsInfo = nil,
+	totalCustomersServed = 0,
 }
 
 local customersById: { [string]: ClientCustomer } = {}
 local remotesFolder: Folder? = nil
 local serverClockOffset: number? = nil
+local lastStateSyncAt: number = os.clock()
 
 local stateListeners: { (SyncedState) -> () } = {}
 local customerListeners: { (string, ClientCustomer?, { plotIndex: number, id: string }?) -> () } = {}
@@ -203,11 +411,54 @@ local function normalizeStatePayload(payload: any): SyncedState
 	end
 
 	local rawSettings = if typeof(payload.settings) == "table" then payload.settings else {}
+	local rebirthCountVal = if typeof(payload.rebirthCount) == "number" then math.max(0, math.floor(payload.rebirthCount)) else 0
+	local rebirthMultVal = if typeof(payload.rebirthMultiplier) == "number" and payload.rebirthMultiplier >= 1
+		then payload.rebirthMultiplier
+		else computeRebirthMultiplier(rebirthCountVal)
+	local rebirthTitleVal = if typeof(payload.rebirthTitle) == "string" and payload.rebirthTitle ~= ""
+		then payload.rebirthTitle
+		else computeRebirthTitle(rebirthCountVal)
+	local nextRebirthCostVal = if typeof(payload.nextRebirthCost) == "number" and payload.nextRebirthCost > 0
+		then math.floor(payload.nextRebirthCost)
+		else computeNextRebirthCost(rebirthCountVal)
+
+	local goldenMap = normalizeBoolMap(payload.goldenReceipts)
+	local pedMap = normalizeCustomerpedia(payload.customerpedia, goldenMap)
+	local countedGolden = 0
+	for _, unlocked in pairs(goldenMap) do
+		if unlocked then
+			countedGolden += 1
+		end
+	end
+	local goldenCountVal = if typeof(payload.goldenReceiptCount) == "number"
+		then math.max(countedGolden, math.floor(payload.goldenReceiptCount))
+		else countedGolden
+	local goldenBonusMultVal = if typeof(payload.goldenReceiptBonusMult) == "number" and payload.goldenReceiptBonusMult >= 0
+		then payload.goldenReceiptBonusMult
+		else (1 + math.min(25, goldenCountVal) * 0.01)
+
+	local dailyQuestsList = normalizeQuestList(payload.dailyQuests, "daily")
+	local storyQuestsList: { QuestEntry }? = nil
+	if typeof(payload.storyQuests) == "table" then
+		storyQuestsList = normalizeQuestList(payload.storyQuests, "story")
+	end
+
+	local dailyCooldownSec = if typeof(payload.dailyCooldownRemainingSec) == "number"
+		then math.max(0, math.floor(payload.dailyCooldownRemainingSec))
+		else 0
+	local canClaimDailyVal = if typeof(payload.canClaimDaily) == "boolean"
+		then payload.canClaimDaily
+		else false
+
+	local totalServedVal = if typeof(payload.totalCustomersServed) == "number"
+		then math.max(0, math.floor(payload.totalCustomersServed))
+		else 0
+
 	local normalized: SyncedState = {
 		cash = if typeof(payload.cash) == "number" then payload.cash else 0,
 		lifetimeCommission = if typeof(payload.lifetimeCommission) == "number" then payload.lifetimeCommission else 0,
 		reputation = if typeof(payload.reputation) == "number" then payload.reputation else 0,
-		rebirthCount = if typeof(payload.rebirthCount) == "number" then payload.rebirthCount else 0,
+		rebirthCount = rebirthCountVal,
 		tutorialsCompleted = if typeof(payload.tutorialsCompleted) == "number" then payload.tutorialsCompleted else 0,
 		drawerStock = if typeof(payload.drawerStock) == "table" then payload.drawerStock else {},
 		upgrades = mergedUpgrades,
@@ -235,6 +486,24 @@ local function normalizeStatePayload(payload: any): SyncedState
 			then payload.speedBoostCooldownUntil
 			else 0,
 		permenUsedCount = if typeof(payload.permenUsedCount) == "number" then payload.permenUsedCount else 0,
+		-- Milestone 3 + v1.1 Retention fields
+		rebirthMultiplier = rebirthMultVal,
+		rebirthTitle = rebirthTitleVal,
+		nextRebirthCost = nextRebirthCostVal,
+		dailyStreak = if typeof(payload.dailyStreak) == "number" then math.max(0, math.floor(payload.dailyStreak)) else 0,
+		canClaimDaily = canClaimDailyVal,
+		dailyCooldownRemainingSec = dailyCooldownSec,
+		questDayKey = if typeof(payload.questDayKey) == "string" and payload.questDayKey ~= "" then payload.questDayKey else nil,
+		dailyQuests = dailyQuestsList,
+		storyQuests = storyQuestsList,
+		storyQuestsClaimed = normalizeBoolMap(payload.storyQuestsClaimed),
+		redeemedCodes = normalizeBoolMap(payload.redeemedCodes),
+		customerpedia = pedMap,
+		goldenReceipts = goldenMap,
+		goldenReceiptCount = goldenCountVal,
+		goldenReceiptBonusMult = goldenBonusMultVal,
+		offlineEarningsInfo = normalizeOfflineEarnings(payload.offlineEarningsInfo),
+		totalCustomersServed = totalServedVal,
 	}
 
 	return normalized
@@ -523,6 +792,182 @@ function ClientState.requestBuyUpgrade(upgradeId: string)
 	ClientState.fireServer(RemotesContract.ClientToServer.RequestBuyUpgrade, upgradeId)
 end
 
+-- === Dedicated M3 + v1.1 Retention Getters ===
+
+function ClientState.getRebirthCount(): number
+	return currentState.rebirthCount or 0
+end
+
+function ClientState.getRebirthMultiplier(): number
+	return currentState.rebirthMultiplier or computeRebirthMultiplier(currentState.rebirthCount or 0)
+end
+
+function ClientState.getRebirthTitle(): string
+	return currentState.rebirthTitle or computeRebirthTitle(currentState.rebirthCount or 0)
+end
+
+function ClientState.getNextRebirthCost(): number
+	return currentState.nextRebirthCost or computeNextRebirthCost(currentState.rebirthCount or 0)
+end
+
+function ClientState.getRebirthMultiplierForLevel(level: number): number
+	return computeRebirthMultiplier(level)
+end
+
+function ClientState.getRebirthTitleForLevel(level: number): string
+	return computeRebirthTitle(level)
+end
+
+function ClientState.getRebirthCostForLevel(level: number): number
+	return computeNextRebirthCost(level)
+end
+
+function ClientState.canAffordRebirth(): boolean
+	return (currentState.cash or 0) >= ClientState.getNextRebirthCost()
+end
+
+function ClientState.getDailyStreak(): number
+	return currentState.dailyStreak or 0
+end
+
+function ClientState.getDailyCooldownRemainingSec(): number
+	local baseRem = currentState.dailyCooldownRemainingSec or 0
+	if baseRem <= 0 then
+		return 0
+	end
+	local elapsed = math.max(0, os.clock() - lastStateSyncAt)
+	return math.max(0, math.floor(baseRem - elapsed))
+end
+
+function ClientState.canClaimDaily(): boolean
+	if currentState.canClaimDaily == true then
+		return true
+	end
+	if (currentState.dailyCooldownRemainingSec or 0) > 0 and ClientState.getDailyCooldownRemainingSec() <= 0 then
+		return true
+	end
+	return false
+end
+
+function ClientState.getDailyQuests(): { QuestEntry }
+	return currentState.dailyQuests or {}
+end
+
+function ClientState.getStoryQuests(): { QuestEntry }?
+	return currentState.storyQuests
+end
+
+function ClientState.getStoryQuestsClaimed(): { [string]: boolean }
+	return currentState.storyQuestsClaimed or {}
+end
+
+function ClientState.getRedeemedCodes(): { [string]: boolean }
+	return currentState.redeemedCodes or {}
+end
+
+function ClientState.getCustomerpedia(): { [string]: CustomerpediaEntry }
+	return currentState.customerpedia or {}
+end
+
+function ClientState.getCustomerpediaEntry(archetypeId: string): CustomerpediaEntry
+	local ped = currentState.customerpedia
+	local entry = if ped then ped[archetypeId] else nil
+	if entry then
+		return entry
+	end
+	local isGold = currentState.goldenReceipts ~= nil and currentState.goldenReceipts[archetypeId] == true
+	return {
+		servedCount = if isGold then 1 else 0,
+		unlocked = isGold,
+		goldenUnlocked = isGold,
+	}
+end
+
+function ClientState.getGoldenReceipts(): { [string]: boolean }
+	return currentState.goldenReceipts or {}
+end
+
+function ClientState.getGoldenReceiptCount(): number
+	return currentState.goldenReceiptCount or 0
+end
+
+function ClientState.getGoldenReceiptBonusMult(): number
+	return currentState.goldenReceiptBonusMult or 1.0
+end
+
+function ClientState.getGoldenReceiptBonusPercent(): number
+	local mult = ClientState.getGoldenReceiptBonusMult()
+	if mult >= 1 then
+		return math.max(0, math.floor((mult - 1) * 100 + 0.5))
+	elseif mult > 0 then
+		return math.max(0, math.floor(mult * 100 + 0.5))
+	end
+	return math.min(25, ClientState.getGoldenReceiptCount())
+end
+
+function ClientState.getOfflineEarningsInfo(): OfflineEarningsInfo?
+	return currentState.offlineEarningsInfo
+end
+
+function ClientState.getTotalCustomersServed(): number
+	return currentState.totalCustomersServed or 0
+end
+
+function ClientState.hasAnyClaimableQuest(): boolean
+	for _, q in ipairs(ClientState.getDailyQuests()) do
+		if not q.claimed and q.progress >= q.target then
+			return true
+		end
+	end
+	local storyList = currentState.storyQuests
+	if storyList then
+		for _, q in ipairs(storyList) do
+			if not q.claimed and q.progress >= q.target then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function ClientState.hasAnyClaimableQuestOrDaily(): boolean
+	return ClientState.canClaimDaily() or ClientState.hasAnyClaimableQuest()
+end
+
+-- === Dedicated M3 Client-to-Server Action Helpers ===
+
+function ClientState.requestRebirth()
+	ClientState.fireServer(RemotesContract.ClientToServer.RequestRebirth)
+end
+
+function ClientState.requestClaimDailyReward()
+	ClientState.fireServer(RemotesContract.ClientToServer.RequestClaimDailyReward)
+end
+
+function ClientState.requestClaimQuest(questId: string)
+	if typeof(questId) ~= "string" then
+		return
+	end
+	local cleaned = string.match(questId, "^%s*(.-)%s*$") or ""
+	if cleaned == "" then
+		return
+	end
+	ClientState.fireServer(RemotesContract.ClientToServer.RequestClaimQuest, cleaned)
+end
+
+function ClientState.requestRedeemCode(code: string)
+	if typeof(code) ~= "string" then
+		return
+	end
+	local stripped = string.gsub(code, "[%c]", "")
+	local trimmed = string.match(stripped, "^%s*(.-)%s*$") or ""
+	local upperCode = string.upper(trimmed)
+	if upperCode == "" then
+		return
+	end
+	ClientState.fireServer(RemotesContract.ClientToServer.RequestRedeemCode, upperCode)
+end
+
 -- === Subscriptions ===
 
 function ClientState.onStateChanged(cb: (SyncedState) -> ())
@@ -559,6 +1004,7 @@ function ClientState.init(): boolean
 			if typeof(payload) ~= "table" then
 				return
 			end
+			lastStateSyncAt = os.clock()
 			currentState = normalizeStatePayload(payload)
 			for _, cb in ipairs(stateListeners) do
 				cb(currentState)

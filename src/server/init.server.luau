@@ -1,8 +1,9 @@
 --!strict
 -- init.server.luau
--- Bootstrap terurut sisi Server untuk Tycoon Loket PPOB (Milestone 2).
--- Menginisialisasi 7 service berurutan (zero-cycle DAG), mengelola satu pintu lifecycle PlayerAdded/PlayerRemoving,
--- dan menyediakan Studio-Only QA Test Bridge (_StudioTestBridge) untuk verifikasi deterministik M2.
+-- Bootstrap terurut sisi Server untuk Tycoon Loket PPOB (Milestone 3 + v1.1 Retention).
+-- Menginisialisasi DataService + QuestService + ke-7 service M2 berurutan (zero-cycle DAG),
+-- menyambungkan onRebirthReset, mengelola satu pintu lifecycle PlayerAdded/PlayerRemoving,
+-- dan menyediakan Studio-Only QA Test Bridge (_StudioTestBridge & _StudioQARemote) untuk verifikasi M3.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -10,13 +11,18 @@ local RunService = game:GetService("RunService")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
+local CustomersConfig = require(ReplicatedStorage.Shared.Config.CustomersConfig)
 local DenominationsConfig = require(ReplicatedStorage.Shared.Config.DenominationsConfig)
+local TransactionsConfig = require(ReplicatedStorage.Shared.Config.TransactionsConfig)
 local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
 
+local DataTemplate = require(script.DataTemplate)
+local DataService = require(script.DataService)
 local DevFallbackBuilder = require(script.DevFallbackBuilder)
 local PlotService = require(script.PlotService)
 local WorldCycleService = require(script.WorldCycleService)
 local EconomyService = require(script.EconomyService)
+local QuestService = require(script.QuestService)
 local DisruptionService = require(script.DisruptionService)
 local CustomerService = require(script.CustomerService)
 local EmployeeService = require(script.EmployeeService)
@@ -57,24 +63,59 @@ local remotesFolder = setupRemotes()
 -- 2. Fallback greybox terisolasi (nonaktif di produksi; hanya aktif di Studio jika peta asli belum ada)
 DevFallbackBuilder.ensureDevWorldIfNeeded()
 
--- 3. Inisialisasi ke-7 service Milestone 2 secara berurutan (zero-cycle DAG)
+-- 3. Inisialisasi DataService, QuestService, dan seluruh service server secara berurutan (zero-cycle DAG)
+DataService.init()
+DataService.bindToClose()
 PlotService.init()
 WorldCycleService.init(remotesFolder)
 EconomyService.init(remotesFolder)
+QuestService.init(remotesFolder)
 DisruptionService.init(remotesFolder)
 CustomerService.init(remotesFolder)
 EmployeeService.init(remotesFolder)
 TransactionService.init(remotesFolder)
 
+-- Refresh 3D plot, karyawan, antrean, dan StateSync saat Rebirth berhasil
+EconomyService.onRebirthReset(function(player: Player, plotIndexOrUpgrades: any, _nextRebirth: any)
+	local plotIndex = if typeof(plotIndexOrUpgrades) == "number"
+		then plotIndexOrUpgrades
+		else PlotService.getPlayerPlotIndex(player)
+	local data = EconomyService.getPlayerData(player)
+	local newUpgrades = if typeof(plotIndexOrUpgrades) == "table"
+		then plotIndexOrUpgrades
+		elseif data then data.upgrades
+		else nil
+
+	if plotIndex then
+		DisruptionService.clearAllDisruptions(plotIndex)
+		CustomerService.clearPlotCustomers(plotIndex, 1.2)
+		for cIdx = 1, 3 do
+			PlotService.setCashTrayVisual(plotIndex, cIdx, 0)
+			PlotService.setPrinterVisualState(plotIndex, cIdx, "ok")
+		end
+		if newUpgrades then
+			PlotService.applyUpgrades(plotIndex, newUpgrades)
+		end
+		if data then
+			PlotService.setPlotCustomLoketName(plotIndex, data.loketName)
+		end
+		EmployeeService.syncPlotEmployees(plotIndex, player)
+		CustomerService.onUpgradesChanged(plotIndex)
+	end
+	TransactionService.syncPlayerState(player, plotIndex)
+end)
+
 -- Hubungkan RemoteEvent penamaan loket pemain (validasi + filter TextService 100% di server)
+local function handleSetLoketNameRemote(player: Player, rawName: any)
+	local ok, msg = EconomyService.setLoketName(player, rawName)
+	if not ok and msg then
+		EconomyService.sendToast(player, "warn", msg)
+	end
+end
+
 local setLoketNameRemote = remotesFolder:FindFirstChild(RemotesContract.ClientToServer.RequestSetLoketName)
 if setLoketNameRemote and setLoketNameRemote:IsA("RemoteEvent") then
-	setLoketNameRemote.OnServerEvent:Connect(function(player: Player, rawName: any)
-		local ok, msg = EconomyService.setLoketName(player, rawName)
-		if not ok and msg then
-			EconomyService.sendToast(player, "warn", msg)
-		end
-	end)
+	setLoketNameRemote.OnServerEvent:Connect(handleSetLoketNameRemote)
 end
 
 -- 4. Satu pintu siklus hidup pemain (menangani pemain yang sudah masuk di Studio maupun PlayerAdded/PlayerRemoving)
@@ -99,13 +140,14 @@ local function onPlayerAdded(player: Player)
 	initializedPlayers[player] = true
 
 	local data = EconomyService.initPlayer(player)
+	QuestService.ensureDailyQuests(player)
 	local plotIndex = PlotService.assignPlot(player, data.upgrades)
 	if plotIndex then
 		PlotService.setPlotCustomLoketName(plotIndex, data.loketName)
 		registerPlotServices(plotIndex, player)
 	end
 
-	-- Sinkronisasi state awal lengkap (termasuk metadata M2) & snapshot antrean aktif
+	-- Sinkronisasi state awal lengkap (termasuk metadata M2 + M3) & snapshot antrean aktif
 	task.defer(function()
 		if not player.Parent or not initializedPlayers[player] then
 			return
@@ -131,6 +173,7 @@ local function onPlayerRemoving(player: Player)
 		unregisterPlotServices(plotIndex)
 	end
 	TransactionService.cleanupPlayer(player)
+	QuestService.cleanupPlayer(player)
 	PlotService.releasePlot(player)
 	EconomyService.cleanupPlayer(player)
 end
@@ -154,6 +197,96 @@ if RunService:IsStudio() then
 			return rawPlayer
 		end
 		return Players:GetPlayers()[1]
+	end
+
+	local function fireFXForTest(player: Player, kind: string, plotIndex: number, counterIndex: number, payload: { [string]: any })
+		local fxRemote = remotesFolder:FindFirstChild(RemotesContract.ServerToClient.FXTrigger)
+		if fxRemote and fxRemote:IsA("RemoteEvent") then
+			fxRemote:FireClient(player, {
+				kind = kind,
+				plotIndex = plotIndex,
+				counterIndex = counterIndex,
+				payload = payload,
+			})
+		end
+	end
+
+	local function snapshotSecurityState(player: Player): { [string]: any }
+		local data = EconomyService.getPlayerData(player)
+		local plotIndex = PlotService.getPlayerPlotIndex(player)
+		if not data then
+			return {}
+		end
+
+		local drawerSigParts: { string } = {}
+		for _, denom in ipairs(DenominationsConfig.Values) do
+			local k = tostring(denom)
+			table.insert(drawerSigParts, k .. "=" .. tostring(data.drawerStock[k] or 0))
+		end
+
+		local upgKeys = {
+			"sign_level",
+			"pc_level",
+			"printer_level",
+			"ac_level",
+			"seating_level",
+			"drawer_level",
+			"counter_unlock",
+			"plot_expand",
+			"hire_kasir",
+			"qris_unlock",
+			"router_backup",
+			"stabilizer_listrik",
+		}
+		local upgAny: any = data.upgrades
+		local upgSigParts: { string } = {}
+		for _, uk in ipairs(upgKeys) do
+			table.insert(upgSigParts, uk .. "=" .. tostring(upgAny[uk]))
+		end
+
+		local redeemedCount = 0
+		for _, v in pairs(data.redeemedCodes) do
+			if v == true then
+				redeemedCount += 1
+			end
+		end
+
+		local storyClaimedCount = 0
+		local storyMap: any = (data :: any).storyQuestsClaimed
+		if typeof(storyMap) == "table" then
+			for _, v in pairs(storyMap) do
+				if v == true then
+					storyClaimedCount += 1
+				end
+			end
+		end
+
+		local dailyClaimedCount = 0
+		for _, q in ipairs(data.dailyQuests) do
+			if q.claimed == true then
+				dailyClaimedCount += 1
+			end
+		end
+
+		return {
+			plotIndex = plotIndex or 0,
+			loketName = data.loketName,
+			cash = data.cash,
+			lifetimeCommission = data.lifetimeCommission,
+			reputation = data.reputation,
+			rebirthCount = data.rebirthCount,
+			dailyStreak = data.dailyStreak,
+			lastDailyClaimAt = data.lastDailyClaimAt,
+			goldenReceiptCount = QuestService.getGoldenReceiptCount(player),
+			redeemedCount = redeemedCount,
+			storyClaimedCount = storyClaimedCount,
+			dailyClaimedCount = dailyClaimedCount,
+			drawerSig = table.concat(drawerSigParts, ","),
+			upgSig = table.concat(upgSigParts, ","),
+			musicMuted = data.settings.musicMuted,
+			sfxMuted = data.settings.sfxMuted,
+			lowGraphics = data.settings.lowGraphics,
+		}
 	end
 
 	local bridge = Instance.new("BindableFunction")
@@ -236,12 +369,17 @@ if RunService:IsStudio() then
 							totalBill = rec.order.totalBill,
 							paidAmount = rec.order.paidAmount,
 							expectedChange = rec.order.expectedChange,
+							baseCommission = rec.order.baseCommission,
+							isVIP = rec.order.isVIP == true,
 							isFraud = rec.order.isFraud == true,
 						}
 					end
 				end
 			end
 			return {
+				schemaVersion = data.schemaVersion,
+				storeName = DataService.getStoreName(),
+				isUsingMock = DataService.isUsingMock(),
 				plotIndex = plotIndex,
 				loketName = data.loketName,
 				gangName = if plotIndex then PlotService.getPlotGangName(plotIndex) else nil,
@@ -249,7 +387,11 @@ if RunService:IsStudio() then
 				lifetimeCommission = data.lifetimeCommission,
 				reputation = data.reputation,
 				rebirthCount = data.rebirthCount,
+				rebirthMultiplier = meta.rebirthMultiplier,
+				rebirthTitle = meta.rebirthTitle,
+				nextRebirthCost = meta.nextRebirthCost,
 				tutorialsCompleted = data.tutorialsCompleted,
+				totalCustomersServed = meta.totalCustomersServed,
 				permenUsedCount = data.permenUsedCount or 0,
 				drawerStock = table.clone(data.drawerStock),
 				upgrades = table.clone(data.upgrades :: any),
@@ -261,6 +403,19 @@ if RunService:IsStudio() then
 				dayTimeLabel = meta.dayTimeLabel,
 				clockTime = meta.clockTime,
 				surgeInfo = meta.surgeInfo,
+				dailyStreak = meta.dailyStreak,
+				canClaimDaily = meta.canClaimDaily,
+				dailyCooldownRemainingSec = meta.dailyCooldownRemainingSec,
+				questDayKey = meta.questDayKey,
+				dailyQuests = meta.dailyQuests,
+				storyQuestsClaimed = meta.storyQuestsClaimed,
+				redeemedCodes = meta.redeemedCodes,
+				customerpedia = meta.customerpedia,
+				goldenReceipts = meta.goldenReceipts,
+				goldenReceiptCount = meta.goldenReceiptCount,
+				goldenReceiptBonusMult = meta.goldenReceiptBonusMult,
+				offlineEarningsLast = data.offlineEarningsLast or 0,
+				boostExpiresAt = data.boostExpiresAt or 0,
 				queueCount = if plotIndex then CustomerService.getQueueCount(plotIndex) else 0,
 				counterCustomers = counterCustomers,
 			}, nil
@@ -272,6 +427,7 @@ if RunService:IsStudio() then
 				return false, "argumen setCash tidak valid"
 			end
 			data.cash = math.max(0, math.floor(amt))
+			EconomyService.refreshLeaderstats(player)
 			TransactionService.syncPlayerState(player)
 			return true, data.cash
 
@@ -284,6 +440,17 @@ if RunService:IsStudio() then
 			data.reputation = math.max(0, math.floor(rep))
 			TransactionService.syncPlayerState(player)
 			return true, data.reputation
+
+		elseif action == "setRebirthCount" then
+			local data = EconomyService.getPlayerData(player)
+			local reb = tonumber(arg1)
+			if not data or not reb or reb ~= reb then
+				return false, "argumen setRebirthCount tidak valid"
+			end
+			data.rebirthCount = math.max(0, math.floor(reb))
+			EconomyService.refreshLeaderstats(player)
+			TransactionService.syncPlayerState(player)
+			return true, data.rebirthCount
 
 		elseif action == "setTutorialsCompleted" then
 			local data = EconomyService.getPlayerData(player)
@@ -424,13 +591,566 @@ if RunService:IsStudio() then
 			PlotService.setCashTrayVisual(plotIndex, cIdx, byCounter[tostring(cIdx)] or 0)
 			TransactionService.syncPlayerState(player, plotIndex)
 			return true, EmployeeService.getTotalTrayCash(plotIndex)
+
+		-- =====================================================================
+		-- AKSI QA MILESTONE 3 + v1.1 RETENTION
+		-- =====================================================================
+		elseif action == "simulateDataRoundTrip" then
+			local saveOk = DataService.savePlayer(player, false)
+			local rtOk, rtData, rtErr = DataService.simulateRoundTripForTest(player)
+			local memSnapshot = DataService.getInMemorySnapshot(player.UserId)
+
+			-- Uji migrasi lossless SCHEMA_VERSION 1 -> 2 + sanitasi NaN/negatif
+			local v1Input: { [string]: any }
+			if typeof(arg1) == "table" then
+				v1Input = table.clone(arg1)
+			else
+				v1Input = {
+					schemaVersion = 1,
+					loketName = "Loket Pusaka V1",
+					cash = 543210,
+					lifetimeCommission = 890000,
+					reputation = 42,
+					rebirthCount = 0,
+					tutorialsCompleted = 9,
+					permenUsedCount = -55, -- korup negatif -> harus tersanitasi jadi 0
+					boostExpiresAt = 0 / 0, -- NaN -> harus tersanitasi jadi 0
+					drawerStock = {
+						["1000"] = 14,
+						["2000"] = 9,
+						["5000"] = 7,
+						["10000"] = 4,
+						["20000"] = 2,
+						["50000"] = 1,
+						["100000"] = 0,
+					},
+					upgrades = {
+						sign_level = 3,
+						pc_level = 4,
+						printer_level = 2,
+						cash_drawer_cap = 2, -- legacy M1 -> harus dimigrasikan ke drawer_level = 2
+						employee_count = 1, -- legacy M1 -> harus dimigrasikan ke hire_kasir = 1
+						qris_unlock = 1,
+					},
+				}
+			end
+			local migrated = DataTemplate.reconcile(v1Input)
+			local v1Ok = migrated.schemaVersion == DataTemplate.SCHEMA_VERSION
+				and migrated.loketName == "Loket Pusaka V1"
+				and migrated.cash == 543210
+				and migrated.reputation == 42
+				and migrated.totalCustomersServed == 9
+				and migrated.permenUsedCount == 0
+				and migrated.boostExpiresAt == 0
+				and typeof(migrated.upgrades) == "table"
+				and migrated.upgrades.sign_level == 3
+				and migrated.upgrades.pc_level == 4
+				and migrated.upgrades.drawer_level == 2
+				and migrated.upgrades.hire_kasir == 1
+				and migrated.upgrades.qris_unlock == 1
+				and typeof(migrated.customerpedia) == "table"
+				and typeof(migrated.goldenReceipts) == "table"
+				and typeof(migrated.storyQuestsClaimed) == "table"
+				and typeof(migrated.redeemedCodes) == "table"
+
+			if not rtOk then
+				return false, rtErr or "simulateRoundTripForTest gagal"
+			end
+			return true, {
+				saveOk = saveOk,
+				roundTripOk = rtOk,
+				roundTripped = rtData,
+				snapshot = memSnapshot,
+				storeName = DataService.getStoreName(),
+				isUsingMock = DataService.isUsingMock(),
+				serverJobId = DataService.getServerJobId(),
+				v1MigrationOk = (if typeof(arg1) == "table" then migrated.schemaVersion == 2 else v1Ok),
+				v1Migrated = migrated,
+			}
+
+		elseif action == "simulateOfflineEarnings" then
+			local data = EconomyService.getPlayerData(player)
+			local simSec = tonumber(arg1)
+			if not data or not simSec or simSec ~= simSec then
+				return false, "simulatedOfflineSec harus berupa angka valid"
+			end
+			local dryRun = (arg2 == true)
+			if dryRun then
+				local preview = EconomyService.computeOfflineEarnings(data, simSec)
+				return true, preview
+			end
+			local applied = EconomyService.applyOfflineEarningsForTest(player, simSec)
+			if not applied then
+				return false, "applyOfflineEarningsForTest gagal"
+			end
+			TransactionService.syncPlayerState(player, PlotService.getPlayerPlotIndex(player))
+			return true, applied
+
+		elseif action == "triggerRebirth" then
+			local plotIndex = PlotService.getPlayerPlotIndex(player)
+			local ok, msg, newRebirthCount = EconomyService.handleRebirth(player)
+			if not ok then
+				TransactionService.syncPlayerState(player, plotIndex)
+				return false, msg or "Rebirth ditolak"
+			end
+			local rebCount = newRebirthCount or 1
+			fireFXForTest(player, "rebirth_completed", plotIndex or 1, 1, {
+				rebirthCount = rebCount,
+				title = EconomyService.getRebirthTitle(rebCount),
+				multiplier = EconomyService.getRebirthMultiplier(rebCount),
+			})
+			local data = EconomyService.getPlayerData(player)
+			return true, {
+				message = msg,
+				rebirthCount = rebCount,
+				rebirthMultiplier = EconomyService.getRebirthMultiplier(rebCount),
+				rebirthTitle = EconomyService.getRebirthTitle(rebCount),
+				nextRebirthCost = EconomyService.nextRebirthCost(rebCount),
+				cash = if data then data.cash else 0,
+				upgrades = if data then table.clone(data.upgrades :: any) else {},
+			}
+
+		elseif action == "spawnVIP" then
+			local plotIndex = PlotService.getPlayerPlotIndex(player)
+			if not plotIndex then
+				return false, "pemain belum memiliki plot"
+			end
+			if typeof(arg1) == "number" then
+				local cIdx = math.clamp(math.floor(arg1), 1, 3)
+				local payload, err = CustomerService.spawnTestCustomer(plotIndex, {
+					archetypeId = "vip_juragan",
+					isVIP = true,
+					counterIndex = cIdx,
+					immediate = (arg2 ~= false),
+					replaceCounter = true,
+					pauseAutoSpawnSec = 90,
+				})
+				if not payload then
+					return false, err
+				end
+				return true, payload
+			elseif typeof(arg1) == "table" then
+				local opts = table.clone(arg1)
+				opts.archetypeId = opts.archetypeId or "vip_juragan"
+				opts.isVIP = true
+				local payload, err = CustomerService.spawnTestCustomer(plotIndex, opts)
+				if not payload then
+					return false, err
+				end
+				return true, payload
+			else
+				local okVip, idOrErr = CustomerService.spawnVIPCustomer(plotIndex)
+				if not okVip then
+					return false, idOrErr
+				end
+				local matchedOrder: any = nil
+				local matchedCounter: number? = nil
+				for cIdx = 1, 3 do
+					local rec = CustomerService.getCounterCustomer(plotIndex, cIdx)
+					if rec and rec.id == idOrErr then
+						matchedOrder = rec.order
+						matchedCounter = cIdx
+						break
+					end
+				end
+				return true, {
+					id = idOrErr,
+					archetypeId = "vip_juragan",
+					isVIP = true,
+					counterIndex = matchedCounter,
+					order = matchedOrder,
+				}
+			end
+
+		elseif action == "unlockGoldenReceipt" then
+			if typeof(arg1) ~= "string" or arg1 == "" then
+				return false, "archetypeId harus string"
+			end
+			local plotIndex = PlotService.getPlayerPlotIndex(player)
+			local unlocked = QuestService.unlockGoldenReceipt(player, arg1, plotIndex, 1)
+			TransactionService.syncPlayerState(player, plotIndex)
+			return unlocked, {
+				archetypeId = arg1,
+				goldenReceiptCount = QuestService.getGoldenReceiptCount(player),
+				goldenReceiptBonusMult = QuestService.getGoldenReceiptBonusMult(player),
+			}
+
+		elseif action == "claimDaily" then
+			local ok, msg, payload = QuestService.claimDailyReward(player)
+			TransactionService.syncPlayerState(player, PlotService.getPlayerPlotIndex(player))
+			return ok, if ok then (payload or msg) else msg
+
+		elseif action == "claimQuest" then
+			local ok, msg, payload = QuestService.claimQuest(player, arg1)
+			TransactionService.syncPlayerState(player, PlotService.getPlayerPlotIndex(player))
+			return ok, if ok then (payload or msg) else msg
+
+		elseif action == "redeemCode" then
+			local ok, msg, payload = QuestService.redeemCode(player, arg1)
+			TransactionService.syncPlayerState(player, PlotService.getPlayerPlotIndex(player))
+			return ok, if ok then (payload or msg) else msg
+
+		elseif action == "recordTestTransaction" then
+			if typeof(arg1) ~= "table" and typeof(arg1) ~= "string" then
+				return false, "arg1 recordTestTransaction tidak valid"
+			end
+			QuestService.recordTransaction(player, arg1)
+			local plotIndex = PlotService.getPlayerPlotIndex(player)
+			TransactionService.syncPlayerState(player, plotIndex)
+			return true, QuestService.getClientPayload(player)
+
+		elseif action == "setDailyQuestProgress" then
+			local quests = QuestService.ensureDailyQuests(player)
+			local targetQuest: any = nil
+			if typeof(arg1) == "number" then
+				targetQuest = quests[math.floor(arg1)]
+			elseif typeof(arg1) == "string" then
+				for _, q in ipairs(quests) do
+					if q.questId == arg1 then
+						targetQuest = q
+						break
+					end
+				end
+			end
+			if not targetQuest then
+				return false, "dailyQuest tidak ditemukan"
+			end
+			if typeof(arg2) == "number" and arg2 == arg2 then
+				targetQuest.progress = math.clamp(math.floor(arg2), 0, targetQuest.target)
+			else
+				targetQuest.progress = targetQuest.target
+			end
+			if typeof(arg3) == "boolean" then
+				targetQuest.claimed = arg3
+			end
+			TransactionService.syncPlayerState(player, PlotService.getPlayerPlotIndex(player))
+			return true, targetQuest.questId
+
+		elseif action == "setDailyStreakState" then
+			local data = EconomyService.getPlayerData(player)
+			if not data then
+				return false, "data pemain belum siap"
+			end
+			if typeof(arg1) == "number" and arg1 == arg1 then
+				data.dailyStreak = math.max(0, math.floor(arg1))
+			end
+			if typeof(arg2) == "number" and arg2 == arg2 then
+				data.lastDailyClaimAt = math.max(0, math.floor(arg2))
+			end
+			TransactionService.syncPlayerState(player, PlotService.getPlayerPlotIndex(player))
+			return true, {
+				dailyStreak = data.dailyStreak,
+				lastDailyClaimAt = data.lastDailyClaimAt,
+			}
+
+		elseif action == "setCustomerpediaState" then
+			local data = EconomyService.getPlayerData(player)
+			if not data or typeof(arg1) ~= "table" then
+				return false, "arg1 harus tabel customerpedia"
+			end
+			local dataAny: any = data
+			if typeof(dataAny.customerpedia) ~= "table" then
+				dataAny.customerpedia = {}
+			end
+			if typeof(dataAny.goldenReceipts) ~= "table" then
+				dataAny.goldenReceipts = {}
+			end
+			for archId, spec in pairs(arg1) do
+				if typeof(archId) == "string" and CustomersConfig.getArchetype(archId) ~= nil and typeof(spec) == "table" then
+					local served = math.max(0, math.floor(tonumber(spec.servedCount) or 0))
+					local isGold = spec.goldenUnlocked == true
+					dataAny.customerpedia[archId] = {
+						unlocked = (spec.unlocked ~= false) and (served > 0 or isGold or spec.unlocked == true),
+						servedCount = served,
+						manualIdpelCount = math.max(0, math.floor(tonumber(spec.manualIdpelCount) or 0)),
+						goldenUnlocked = isGold,
+						firstSeenAt = os.time(),
+					}
+					if isGold then
+						dataAny.goldenReceipts[archId] = true
+					else
+						dataAny.goldenReceipts[archId] = nil
+					end
+				end
+			end
+			local goldCount = 0
+			for _, v in pairs(dataAny.goldenReceipts) do
+				if v == true then
+					goldCount += 1
+				end
+			end
+			dataAny.goldenReceiptCount = goldCount
+			TransactionService.syncPlayerState(player, PlotService.getPlayerPlotIndex(player))
+			return true, {
+				goldenReceiptCount = goldCount,
+				goldenReceiptBonusMult = QuestService.getGoldenReceiptBonusMult(player),
+			}
+
+		elseif action == "evaluateOrderPayoutForTest" then
+			local data = EconomyService.getPlayerData(player)
+			if not data then
+				return false, "data pemain belum siap"
+			end
+			local svcId = if typeof(arg1) == "string" and TransactionsConfig.Services[arg1] then arg1 else "token_listrik"
+			local isVip = (arg2 == true)
+			local svcCfg = TransactionsConfig.Services[svcId]
+			local unitAmt = svcCfg.unitAmounts[1]
+			local vipCommMult = CustomersConfig.VIPCommissionMult or 3.0
+			local vipTipMult = CustomersConfig.VIPTipMult or 2.5
+
+			local savedCash = data.cash
+			local savedLifetime = data.lifetimeCommission
+			local savedRep = data.reputation
+			local savedTut = data.tutorialsCompleted
+
+			local testOrder: any = {
+				serviceId = svcId,
+				idpel = "54123456789",
+				billCount = 1,
+				unitAmount = unitAmt,
+				totalBill = unitAmt,
+				baseCommission = math.floor(svcCfg.commissionPerUnit * (if isVip then vipCommMult else 1.0)),
+				paymentMethod = "cash",
+				paidAmount = unitAmt,
+				expectedChange = 0,
+				isVIP = isVip,
+				isFraud = false,
+			}
+			local archTip = if isVip then vipTipMult else 1.0
+			local breakdown = EconomyService.awardTransactionReward(
+				player,
+				testOrder,
+				1.0,
+				archTip,
+				false,
+				true,
+				0,
+				1.0
+			)
+
+			-- Pulihkan saldo & statistik agar evaluasi ini murni tanpa efek samping!
+			data.cash = savedCash
+			data.lifetimeCommission = savedLifetime
+			data.reputation = savedRep
+			data.tutorialsCompleted = savedTut
+			EconomyService.refreshLeaderstats(player)
+
+			return true, {
+				baseCommission = testOrder.baseCommission,
+				commission = breakdown.commission,
+				tip = breakdown.tip,
+				totalCashEarned = breakdown.totalCashEarned,
+				reputationGain = breakdown.reputationGain,
+				vipCommMult = vipCommMult,
+				vipTipMult = vipTipMult,
+				rebirthMultiplier = EconomyService.getRebirthMultiplier(data.rebirthCount),
+				goldenReceiptBonusMult = EconomyService.getGoldenReceiptBonusMult(player),
+			}
+
+		elseif action == "fuzzAll18Remotes" then
+			local data = EconomyService.getPlayerData(player)
+			local plotIndex = PlotService.getPlayerPlotIndex(player)
+			if not data or not plotIndex then
+				return false, "data/plot pemain belum siap untuk fuzzing"
+			end
+
+			-- Pastikan state terkunci aman sebelum adversarial fuzzing:
+			-- 1) cash < nextRebirthCost agar RequestRebirth() tanpa argumen juga wajib ditolak
+			-- 2) lastDailyClaimAt baru saja diklaim (< 20 jam) agar RequestClaimDailyReward() wajib ditolak
+			-- 3) pendingTrayCash kosong & tidak ada pelanggan/gangguan aktif
+			-- 4) aktifkan cooldown custom name lalu kunci nama preset agar "hack" pada RequestSetLoketName ditolak deterministik
+			DisruptionService.clearAllDisruptions(plotIndex)
+			CustomerService.clearPlotCustomers(plotIndex, 60)
+			data.pendingTrayCash = { ["1"] = 0, ["2"] = 0, ["3"] = 0 }
+			for cIdx = 1, 3 do
+				PlotService.setCashTrayVisual(plotIndex, cIdx, 0)
+			end
+			local safePreCash = math.min(math.max(25000, data.cash), EconomyService.nextRebirthCost(data.rebirthCount) - 50000)
+			data.cash = safePreCash
+			if (os.time() - (data.lastDailyClaimAt or 0)) >= 3600 then
+				data.lastDailyClaimAt = os.time()
+			end
+			pcall(EconomyService.setLoketName, player, "Uji Filter Fuzz")
+			pcall(EconomyService.setLoketName, player, "Loket Mandiri Jaya")
+
+			-- Tempatkan karakter di Bundaran Tengah (> 22 studs dari ExchangePoints & di luar meja kasir)
+			if player.Character then
+				player.Character:PivotTo(CFrame.new(0, 5, 0))
+			end
+
+			local beforeSnap = snapshotSecurityState(player)
+
+			local remoteNames: { string } = {}
+			for _, rName in pairs(RemotesContract.ClientToServer) do
+				table.insert(remoteNames, rName)
+			end
+			table.sort(remoteNames)
+
+			local nanVal = 0 / 0
+			local infVal = math.huge
+			local negInfVal = -math.huge
+			local hugeStr = string.rep("HACK_PAYLOAD_", 40)
+			local nestedTbl: any = { nested = { 1, 2, 3 }, ["1000"] = -999999, pointId = "hack", bad = nanVal }
+			local mixedTbl: any = { [1] = "x", ["key"] = { deep = { a = infVal } } }
+
+			-- 12 vektor input berbahaya mencakup seluruh syarat spesifikasi + kombinasi multi-argumen & cross-plot
+			local vectors: { { any } } = {
+				{ n = 1, [1] = nil },
+				{ n = 1, [1] = nanVal },
+				{ n = 1, [1] = infVal },
+				{ n = 1, [1] = negInfVal },
+				{ n = 1, [1] = -999999 },
+				{ n = 1, [1] = "hack" },
+				{ n = 1, [1] = nestedTbl },
+				{ n = 1, [1] = 999 },
+				{ n = 2, [1] = 1, [2] = nanVal },
+				{ n = 2, [1] = 1, [2] = nestedTbl },
+				{ n = 4, [1] = 999, [2] = "hack", [3] = -999999, [4] = mixedTbl },
+				{ n = 2, [1] = hugeStr, [2] = "hack" },
+			}
+
+			local runtimeErrors: { string } = {}
+			local totalCalls = 0
+
+			for _, rName in ipairs(remoteNames) do
+				for vIdx, vec in ipairs(vectors) do
+					totalCalls += 1
+					if rName == RemotesContract.ClientToServer.RequestSetLoketName then
+						local okCall, errCall = pcall(function()
+							handleSetLoketNameRemote(player, vec[1])
+						end)
+						if not okCall then
+							table.insert(runtimeErrors, string.format("%s[vec#%d]: %s", rName, vIdx, tostring(errCall)))
+						end
+					else
+						local okDisp, errDisp = TransactionService.dispatchRemoteForTest(
+							rName,
+							player,
+							true, -- reset rate-limit agar SETIAP vektor jahat benar-benar masuk ke logika validasi!
+							table.unpack(vec, 1, vec.n)
+						)
+						if not okDisp then
+							table.insert(runtimeErrors, string.format("%s[vec#%d]: %s", rName, vIdx, tostring(errDisp)))
+						end
+					end
+				end
+
+				-- Uji juga burst anti-spam tanpa resetRateLimit
+				totalCalls += 1
+				if rName == RemotesContract.ClientToServer.RequestSetLoketName then
+					pcall(handleSetLoketNameRemote, player, "!!!")
+				else
+					local okBurst, errBurst = TransactionService.dispatchRemoteForTest(rName, player, false, "hack", 999)
+					if not okBurst then
+						table.insert(runtimeErrors, string.format("%s[burst]: %s", rName, tostring(errBurst)))
+					end
+				end
+			end
+
+			local afterSnap = snapshotSecurityState(player)
+			local mutations: { string } = {}
+			for k, beforeVal in pairs(beforeSnap) do
+				local afterVal = afterSnap[k]
+				if afterVal ~= beforeVal then
+					table.insert(
+						mutations,
+						string.format("%s mutated: before=%s after=%s", tostring(k), tostring(beforeVal), tostring(afterVal))
+					)
+				end
+			end
+
+			TransactionService.syncPlayerState(player, plotIndex)
+			local passed = (#remoteNames == 18) and (#runtimeErrors == 0) and (#mutations == 0)
+			return passed, {
+				passed = passed,
+				remotesTested = #remoteNames,
+				totalInvocations = totalCalls,
+				errors = runtimeErrors,
+				mutations = mutations,
+			}
+
+		elseif action == "resetM3StateForQA" then
+			local data = EconomyService.getPlayerData(player)
+			if not data then
+				return false, "data pemain belum siap"
+			end
+			local opts: { [string]: any } = if typeof(arg1) == "table" then arg1 else {}
+
+			-- Pastikan pemain berada di Plot_1 untuk konsistensi QA & screenshot
+			local curPlot = PlotService.getPlayerPlotIndex(player)
+			if curPlot ~= 1 then
+				if curPlot then
+					unregisterPlotServices(curPlot)
+					TransactionService.cleanupPlayer(player)
+					PlotService.releasePlot(player)
+				end
+				local assigned = PlotService.assignPlot(player, DataTemplate.createDefaultUpgrades(), 1)
+				if assigned then
+					registerPlotServices(assigned, player)
+					curPlot = assigned
+				end
+			end
+			local plotIndex = curPlot or 1
+
+			DisruptionService.clearAllDisruptions(plotIndex)
+			PlotService.setRestMode(plotIndex, false)
+			CustomerService.clearPlotCustomers(plotIndex, tonumber(opts.pauseSpawnSec) or 90)
+			QuestService.cleanupPlayer(player)
+
+			local fresh = DataTemplate.createDefault()
+			local dataAny: any = data
+			for k, v in pairs(fresh) do
+				dataAny[k] = v
+			end
+			data.loketName = if typeof(opts.loketName) == "string" then opts.loketName else "Loket Mandiri Jaya"
+			data.cash = if typeof(opts.cash) == "number" then math.max(0, math.floor(opts.cash)) else 0
+			data.lifetimeCommission = data.cash
+			data.reputation = if typeof(opts.reputation) == "number" then math.max(0, math.floor(opts.reputation)) else 25
+			data.rebirthCount = if typeof(opts.rebirthCount) == "number" then math.max(0, math.floor(opts.rebirthCount)) else 0
+			data.tutorialsCompleted = if typeof(opts.tutorialsCompleted) == "number" then math.max(0, math.floor(opts.tutorialsCompleted)) else 3
+			data.totalCustomersServed = data.tutorialsCompleted
+
+			QuestService.ensureDailyQuests(player)
+			EconomyService.setPlayerMeta(player, {
+				employeeTrayCash = 0,
+				pendingTrayCash = { ["1"] = 0, ["2"] = 0, ["3"] = 0 },
+				activeEmployees = 0,
+				offlineEarningsInfo = {
+					amount = 0,
+					offlineSeconds = 0,
+					cappedSeconds = 0,
+					employeeCount = 0,
+					rebirthMultiplier = EconomyService.getRebirthMultiplier(data.rebirthCount),
+					timestamp = os.time(),
+				},
+			})
+
+			for cIdx = 1, 3 do
+				PlotService.setCashTrayVisual(plotIndex, cIdx, 0)
+				PlotService.setPrinterVisualState(plotIndex, cIdx, "ok")
+			end
+			PlotService.setPlotCustomLoketName(plotIndex, data.loketName)
+			PlotService.applyUpgrades(plotIndex, data.upgrades)
+			EmployeeService.syncPlotEmployees(plotIndex, player)
+			CustomerService.onUpgradesChanged(plotIndex)
+			EconomyService.refreshLeaderstats(player)
+			TransactionService.syncPlayerState(player, plotIndex)
+			CustomerService.sendSnapshotToPlayer(player)
+
+			return true, {
+				plotIndex = plotIndex,
+				loketName = data.loketName,
+				cash = data.cash,
+				reputation = data.reputation,
+				rebirthCount = data.rebirthCount,
+			}
 		end
 
 		return false, "unknown action: " .. tostring(action)
 	end
 	bridge.Parent = ServerScriptService
 
-	-- Forwarder Studio-Only untuk m2_client_verify.luau & stage_shot_1..5.luau (TIDAK PERNAH ada di produksi!)
+	-- Forwarder Studio-Only untuk m2/m3_client_verify.luau & stage_m3_shot_1..5.luau (TIDAK PERNAH ada di produksi!)
 	local existingQaRemote = ReplicatedStorage:FindFirstChild("_StudioQARemote")
 	if existingQaRemote then
 		existingQaRemote:Destroy()
