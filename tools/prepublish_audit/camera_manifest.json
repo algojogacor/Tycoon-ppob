@@ -1,0 +1,350 @@
+{
+  "cameras": [
+    {
+      "capture_id": "cat1_01",
+      "note": "RumahCS_Mawar_2 + 5.5-stud R15 scale dummy",
+      "filename": "cat1_rumah_cs_mawar2.png",
+      "category": "cat1_houses",
+      "lookPos": [
+        112,
+        3.76,
+        -124
+      ],
+      "camPos": [
+        121.52,
+        11.68,
+        -152
+      ]
+    },
+    {
+      "capture_id": "cat1_02",
+      "note": "RumahCS_Kenanga_1 + 5.5-stud R15 scale dummy",
+      "filename": "cat1_rumah_cs_kenanga1.png",
+      "category": "cat1_houses",
+      "lookPos": [
+        132,
+        4.54,
+        188
+      ],
+      "camPos": [
+        142.2,
+        13.55,
+        158
+      ]
+    },
+    {
+      "capture_id": "cat1_03",
+      "note": "RumahCS_Masjid_1 + 5.5-stud R15 scale dummy",
+      "filename": "cat1_rumah_cs_masjid1.png",
+      "category": "cat1_houses",
+      "lookPos": [
+        -132,
+        5.74,
+        186
+      ],
+      "camPos": [
+        -121.12,
+        15.38,
+        154
+      ]
+    },
+    {
+      "capture_id": "cat1_04",
+      "note": "RumahTingkat_UtaraTimur1 (south of alley) & Kontrakan3Pintu_Utara2 (north of alley) with R15 dummies",
+      "filename": "cat1_rumah_tingkat_kontrakan.png",
+      "category": "cat1_houses",
+      "lookPos": [
+        72,
+        6,
+        267
+      ],
+      "camPos": [
+        26,
+        15,
+        267
+      ]
+    },
+    {
+      "capture_id": "cat1_05",
+      "note": "RumahLimasan_Utara2 (left) & RumahBetawi_SawahUtara (right) both facing street with 5.5-stud R15 dummies",
+      "filename": "cat1_rumah_limasan_betawi.png",
+      "category": "cat1_houses",
+      "lookPos": [
+        174,
+        5.5,
+        290
+      ],
+      "camPos": [
+        168,
+        16,
+        246
+      ]
+    },
+    {
+      "capture_id": "cat1_06",
+      "note": "Wide panorama down Gang Mawar showing RumahCS_Mawar_1/2, RumahBetawi, fences, culverts & plots",
+      "filename": "cat1_gang_panorama_warga.png",
+      "category": "cat1_houses",
+      "lookPos": [
+        138,
+        5,
+        -148
+      ],
+      "camPos": [
+        64,
+        24,
+        -155
+      ]
+    },
+    {
+      "capture_id": "cat2_01",
+      "note": "GapuraUtara + JalanRaya_Utara approach + arch lettering",
+      "filename": "cat2_gapura_utara.png",
+      "category": "cat2_ornaments",
+      "lookPos": [
+        0,
+        15.37,
+        358
+      ],
+      "camPos": [
+        -22,
+        27.37,
+        316
+      ]
+    },
+    {
+      "capture_id": "cat2_02",
+      "note": "GapuraSelatan + JalanRaya_Selatan approach + arch lettering",
+      "filename": "cat2_gapura_selatan.png",
+      "category": "cat2_ornaments",
+      "lookPos": [
+        0,
+        15.37,
+        -358
+      ],
+      "camPos": [
+        22,
+        27.37,
+        -316
+      ]
+    },
+    {
+      "capture_id": "cat2_03",
+      "note": "GapuraBarat across JalanRaya_Utara_Barat (Z=52)",
+      "filename": "cat2_gapura_barat_timur.png",
+      "category": "cat2_ornaments",
+      "lookPos": [
+        -358,
+        14.64,
+        52
+      ],
+      "camPos": [
+        -314,
+        27.64,
+        28
+      ]
+    },
+    {
+      "capture_id": "cat2_04",
+      "note": "Alun-Alun wide view: RambuArahKayu_UtaraBarat, TuguJamKampung, HalteAngkot_AlunAlun",
+      "filename": "cat2_rambu_alun_halte.png",
+      "category": "cat2_ornaments",
+      "lookPos": [
+        8,
+        5.5,
+        16
+      ],
+      "camPos": [
+        -6,
+        12,
+        34
+      ]
+    },
+    {
+      "capture_id": "cat2_05",
+      "note": "Close-wide view of SepedaKeranjang_1, BangkuWarungBuTini, WarungKopiBuTini & nearby street props",
+      "filename": "cat2_props_floating_sepeda_warungtini.png",
+      "category": "cat2_ornaments",
+      "lookPos": [
+        58,
+        2.5,
+        15
+      ],
+      "camPos": [
+        43,
+        6.5,
+        29
+      ]
+    },
+    {
+      "capture_id": "cat2_06",
+      "note": "JembatanSungaiUtara, LembahSungaiKampung, SawahTeraseringKampung, SaungPetani_Utara & TiangListrik",
+      "filename": "cat2_jembatan_sawah_tiang.png",
+      "category": "cat2_ornaments",
+      "lookPos": [
+        272,
+        4,
+        48
+      ],
+      "camPos": [
+        212,
+        22,
+        26
+      ]
+    },
+    {
+      "capture_id": "cat3_01",
+      "note": "WarungTendaPenyetan viewed from JalanRaya_Selatan (+Z side)",
+      "filename": "cat3_warung_penyetan.png",
+      "category": "cat3_interiors",
+      "lookPos": [
+        62,
+        4.73,
+        -86
+      ],
+      "camPos": [
+        46,
+        14.73,
+        -58
+      ]
+    },
+    {
+      "capture_id": "cat3_02",
+      "note": "WartegBahariKampung & commercial ring west of Alun-Alun",
+      "filename": "cat3_warteg_warung_tini.png",
+      "category": "cat3_interiors",
+      "lookPos": [
+        -62,
+        5,
+        12
+      ],
+      "camPos": [
+        -38,
+        12,
+        26
+      ]
+    },
+    {
+      "capture_id": "cat3_03",
+      "note": "BankKampung_SentraTukarUang & PasarRakyatKampungHarapan stalls",
+      "filename": "cat3_bank_pasar.png",
+      "category": "cat3_interiors",
+      "lookPos": [
+        86,
+        6,
+        98
+      ],
+      "camPos": [
+        86,
+        24,
+        34
+      ]
+    },
+    {
+      "capture_id": "cat3_04",
+      "note": "SDNegeri_TamanBacaanKampung, GazeboTamanBacaan & courtyard (clear of Hero Tree)",
+      "filename": "cat3_sd_taman_bacaan_posyandu.png",
+      "category": "cat3_interiors",
+      "lookPos": [
+        -236,
+        5,
+        -96
+      ],
+      "camPos": [
+        -184,
+        15,
+        -104
+      ]
+    },
+    {
+      "capture_id": "cat3_05",
+      "note": "BalaiDesaPendopoJoglo_RW02 & PosyanduMelati_RW02 interiors",
+      "filename": "cat3_balai_musholla_posronda.png",
+      "category": "cat3_interiors",
+      "lookPos": [
+        -234,
+        6,
+        -208
+      ],
+      "camPos": [
+        -186,
+        20,
+        -206
+      ]
+    },
+    {
+      "capture_id": "cat3_06",
+      "note": "RukoFotocopyDanLaundry & RukoAgenGalonDanElpiji facing JalanRaya_Utara",
+      "filename": "cat3_ruko_fotocopy_pangkas.png",
+      "category": "cat3_interiors",
+      "lookPos": [
+        -92,
+        6,
+        96
+      ],
+      "camPos": [
+        -92,
+        16,
+        56
+      ]
+    },
+    {
+      "capture_id": "cat4_01",
+      "note": "Plot_1 (Gg. Masjid) & Plot_2 (Gg. Kenanga) + PortalGang mouths",
+      "filename": "cat4_plots_1_2.png",
+      "category": "cat4_plots",
+      "lookPos": [
+        0,
+        4,
+        186
+      ],
+      "camPos": [
+        0,
+        38,
+        118
+      ]
+    },
+    {
+      "capture_id": "cat4_02",
+      "note": "Plot_3 (Gg. Sawah) & Plot_4 (Gg. Mawar) approach + curbs + signs",
+      "filename": "cat4_plots_3_4.png",
+      "category": "cat4_plots",
+      "lookPos": [
+        98,
+        4,
+        -95
+      ],
+      "camPos": [
+        168,
+        46,
+        -86
+      ]
+    },
+    {
+      "capture_id": "cat4_03",
+      "note": "Plot_5 (Gg. Cempaka) & Plot_6 (Gg. Melati) approach + curbs + signs",
+      "filename": "cat4_plots_5_6.png",
+      "category": "cat4_plots",
+      "lookPos": [
+        -98,
+        4,
+        -95
+      ],
+      "camPos": [
+        -168,
+        46,
+        -86
+      ]
+    }
+  ],
+  "spawnedDummies": [
+    "Dummy_RumahCS_Mawar_2@(113.8,0.25,-147.0) H=5.65",
+    "Dummy_RumahCS_Kenanga_1@(133.8,0.25,170.4) H=5.65",
+    "Dummy_RumahCS_Masjid_1@(-130.2,0.25,170.7) H=5.65",
+    "Dummy_Tingkat@(46.5,0.35,253.6) H=5.65",
+    "Dummy_Kontrakan@(82.0,0.35,281.1) H=5.65",
+    "Dummy_Limasan@(146.0,0.35,282.8) H=5.65",
+    "Dummy_Betawi@(193.8,0.35,284.0) H=5.65"
+  ],
+  "cameraCount": 21
+}
