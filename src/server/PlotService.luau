@@ -22,7 +22,7 @@ local BUNDARAN_SPAWN_RADIUS = 19.5
 local MAX_CASHIER_DIST_XZ = 8.8
 local MIN_BEHIND_DESK_DEPTH = 1.6
 local MAX_CASHIER_VERTICAL_DIFF = 6.5
-local REST_TOGGLE_COOLDOWN_SEC = 0.6
+local REST_TOGGLE_COOLDOWN_SEC = 0.5
 
 local DEFAULT_GANG_NAMES: { [number]: string } = {
 	[1] = "Gg. Masjid",
@@ -263,6 +263,53 @@ function PlotService.isPlayerInsideOwnPlot(player: Player, maxDist: number?): (b
 		return false, "Kembali ke area kavling loketmu dulu ya!"
 	end
 	return true, nil
+end
+
+function PlotService.isPlayerInsideOwnLoketBuilding(player: Player): boolean
+	local plotIndex = playerToPlot[player]
+	if not plotIndex then
+		return false
+	end
+	local plot = PlotService.getPlotModel(plotIndex)
+	if not plot then
+		return false
+	end
+	local character = player.Character
+	local hum = character and character:FindFirstChildOfClass("Humanoid")
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	if not hum or hum.Health <= 0 or not hrp or not hrp:IsA("BasePart") then
+		return false
+	end
+
+	local floor = plot:FindFirstChild("LantaiKeramikUtama", true)
+	if floor and floor:IsA("BasePart") then
+		local localPos = floor.CFrame:PointToObjectSpace(hrp.Position)
+		if
+			math.abs(localPos.X) <= floor.Size.X * 0.52
+			and math.abs(localPos.Z) <= floor.Size.Z * 0.52
+			and localPos.Y >= -1.5
+			and localPos.Y <= 14.5
+		then
+			return true
+		end
+	else
+		local refPart = plot:FindFirstChild("PlotGround") or plot.PrimaryPart
+		if refPart and refPart:IsA("BasePart") then
+			local localPos = refPart.CFrame:PointToObjectSpace(hrp.Position)
+			if
+				math.abs(localPos.X) <= 31.5
+				and localPos.Z >= -11.5
+				and localPos.Z <= 24.5
+				and localPos.Y >= -2.0
+				and localPos.Y <= 14.5
+			then
+				return true
+			end
+		end
+	end
+
+	local behindCounter = PlotService.isPlayerBehindOwnCounter(player, 1)
+	return behindCounter == true
 end
 
 function PlotService.getAvailableSeatNodes(plotIndex: number, seatingLevel: number): { BasePart }
@@ -985,14 +1032,26 @@ local function applyExpansionZones(plot: Model, plotExpandLevel: number)
 	end
 end
 
-local function updateStatusSignVisual(plot: Model, isRest: boolean)
-	plot:SetAttribute("RestMode", isRest)
+local function updateStatusSignVisual(plot: Model, isClosed: boolean, hasOwnerOverride: boolean?)
+	local isClaimed = if hasOwnerOverride ~= nil
+		then hasOwnerOverride
+		else ((tonumber(plot:GetAttribute("OwnerUserId")) or 0) ~= 0)
+	plot:SetAttribute("RestMode", isClaimed and isClosed)
+
 	local statusAnchor = plot:FindFirstChild("StatusSignAnchor")
 	if statusAnchor then
 		local prompt = statusAnchor:FindFirstChild("RestModePrompt")
 		if prompt and prompt:IsA("ProximityPrompt") then
-			prompt.ActionText = if isRest then "Buka Kembali Loket" else "Tutup Sementara (Istirahat)"
-			prompt.ObjectText = if isRest then "Status: ISTIRAHAT" else "Status: BUKA"
+			if not isClaimed then
+				prompt.ActionText = "Tutup Loket"
+				prompt.ObjectText = "Status: KOSONG"
+			elseif isClosed then
+				prompt.ActionText = "Buka Loket"
+				prompt.ObjectText = "Status: TUTUP"
+			else
+				prompt.ActionText = "Tutup Loket"
+				prompt.ObjectText = "Status: BUKA"
+			end
 		end
 	end
 
@@ -1005,11 +1064,33 @@ local function updateStatusSignVisual(plot: Model, isRest: boolean)
 		return
 	end
 
-	plaque:SetAttribute("StatusMode", if isRest then "ISTIRAHAT" else "BUKA")
-	local bgCol = if isRest then Color3.fromRGB(214, 148, 22) else Color3.fromRGB(22, 134, 76)
-	local titleText = if isRest then "ISTIRAHAT" else "BUKA"
-	local subText = if isRest then "TUTUP SEBENTAR" else "MELAYANI PPOB"
-	local subCol = if isRest then Color3.fromRGB(255, 246, 208) else Color3.fromRGB(228, 255, 232)
+	local statusMode: string
+	local bgCol: Color3
+	local titleText: string
+	local subText: string
+	local subCol: Color3
+
+	if not isClaimed then
+		statusMode = "KOSONG"
+		bgCol = Color3.fromRGB(92, 102, 114)
+		titleText = "KOSONG"
+		subText = "SIAP DIKLAIM"
+		subCol = Color3.fromRGB(224, 230, 238)
+	elseif isClosed then
+		statusMode = "TUTUP"
+		bgCol = Color3.fromRGB(192, 54, 48)
+		titleText = "TUTUP"
+		subText = "SEDANG TUTUP"
+		subCol = Color3.fromRGB(255, 236, 234)
+	else
+		statusMode = "BUKA"
+		bgCol = Color3.fromRGB(22, 134, 76)
+		titleText = "BUKA"
+		subText = "MELAYANI PPOB"
+		subCol = Color3.fromRGB(228, 255, 232)
+	end
+
+	plaque:SetAttribute("StatusMode", statusMode)
 
 	for _, sg in ipairs(plaque:GetChildren()) do
 		if sg:IsA("SurfaceGui") then
@@ -1034,14 +1115,21 @@ local function updateStatusSignVisual(plot: Model, isRest: boolean)
 end
 
 function PlotService.setRestMode(plotIndex: number, isRest: boolean)
+	local prev = plotRestMode[plotIndex] == true
 	plotRestMode[plotIndex] = isRest
+	local owner = plotOwners[plotIndex]
 	local plot = PlotService.getPlotModel(plotIndex)
 	if plot then
-		updateStatusSignVisual(plot, isRest)
+		updateStatusSignVisual(plot, isRest, owner ~= nil)
+	end
+	if prev ~= isRest and isRealPlayer(owner) then
+		for _, cb in ipairs(restModeListeners) do
+			task.spawn(cb, owner, plotIndex, isRest)
+		end
 	end
 end
 
-function PlotService.toggleRestMode(player: Player): (boolean, boolean?)
+function PlotService.setLoketClosed(player: Player, wantClosed: boolean?): (boolean, boolean?)
 	local plotIndex = playerToPlot[player]
 	if not plotIndex then
 		return false, nil
@@ -1053,12 +1141,20 @@ function PlotService.toggleRestMode(player: Player): (boolean, boolean?)
 	end
 	lastRestToggleAt[player] = now
 
-	local nextState = not (plotRestMode[plotIndex] == true)
-	PlotService.setRestMode(plotIndex, nextState)
-	for _, cb in ipairs(restModeListeners) do
-		task.spawn(cb, player, plotIndex, nextState)
+	local nextClosed = if typeof(wantClosed) == "boolean" then wantClosed else not (plotRestMode[plotIndex] == true)
+	plotRestMode[plotIndex] = nextClosed
+	local plot = PlotService.getPlotModel(plotIndex)
+	if plot then
+		updateStatusSignVisual(plot, nextClosed, true)
 	end
-	return true, nextState
+	for _, cb in ipairs(restModeListeners) do
+		task.spawn(cb, player, plotIndex, nextClosed)
+	end
+	return true, nextClosed
+end
+
+function PlotService.toggleRestMode(player: Player): (boolean, boolean?)
+	return PlotService.setLoketClosed(player, nil)
 end
 
 local function ensureRestModePrompt(plot: Model, plotIndex: number): ProximityPrompt?
@@ -1071,16 +1167,20 @@ local function ensureRestModePrompt(plot: Model, plotIndex: number): ProximityPr
 	if not prompt then
 		local newPrompt = Instance.new("ProximityPrompt")
 		newPrompt.Name = "RestModePrompt"
-		newPrompt.ActionText = "Tutup Sementara (Istirahat)"
+		newPrompt.ActionText = "Tutup Loket"
 		newPrompt.ObjectText = "Status: BUKA"
 		newPrompt.KeyboardKeyCode = Enum.KeyCode.E
 		newPrompt.HoldDuration = 0
-		newPrompt.MaxActivationDistance = 9.5
+		newPrompt.MaxActivationDistance = 13.5
 		newPrompt.ClickablePrompt = false
 		newPrompt.RequiresLineOfSight = false
 		newPrompt.Enabled = false
 		newPrompt.Parent = statusAnchor
 		prompt = newPrompt
+	end
+
+	if prompt then
+		prompt.MaxActivationDistance = 13.5
 	end
 
 	if prompt and prompt:GetAttribute("PlotServiceBound") ~= true then
@@ -1436,7 +1536,21 @@ local function syncACMount(plot: Model, visualMounts: Instance, acLevel: number)
 		local ac3Prefab = findAssetPrefab("AC", "ac_3", "ac_", 3, nil)
 		local targetSlot = if acSlot2 and acSlot2:IsA("BasePart") then acSlot2 elseif acSlot1 and acSlot1:IsA("BasePart") then acSlot1 else nil
 		if ac3Prefab and targetSlot then
-			mountModelAtCFrame(acMount, ac3Prefab, targetSlot.CFrame, "ActiveAC_2")
+			local mounted = mountModelAtCFrame(acMount, ac3Prefab, targetSlot.CFrame, "ActiveAC_2")
+			if mounted then
+				local purifierBody = mounted:FindFirstChild("PurifierBody", true)
+				local purifierTop = mounted:FindFirstChild("PurifierTop", true)
+				if purifierBody and purifierBody:IsA("BasePart") then
+					local bodyPos = purifierBody.Position
+					local bodyY = floorY + purifierBody.Size.Y * 0.5
+					purifierBody.CFrame = CFrame.new(bodyPos.X, bodyY, bodyPos.Z) * purifierBody.CFrame.Rotation
+					if purifierTop and purifierTop:IsA("BasePart") then
+						local topPos = purifierTop.Position
+						local topY = floorY + purifierBody.Size.Y + purifierTop.Size.Y * 0.5
+						purifierTop.CFrame = CFrame.new(topPos.X, topY, topPos.Z) * purifierTop.CFrame.Rotation
+					end
+				end
+			end
 		end
 		if acSlot1 and acSlot1:IsA("BasePart") and acSlot1 ~= targetSlot then
 			local ac2Prefab = findAssetPrefab("AC", "ac_2", "ac_", 2, nil)

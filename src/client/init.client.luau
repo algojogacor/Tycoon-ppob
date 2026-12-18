@@ -75,18 +75,7 @@ RebirthModal.init(mainGui)
 
 -- Mutual exclusion bersih untuk modal M3 (QuestModal & RebirthModal) terhadap seluruh modal & drawer transaksi
 local function closeNonM3Modals()
-	if CounterPCModal.isVisible() then
-		CounterPCModal.close()
-	end
-	if PaymentModal.isVisible() then
-		PaymentModal.close()
-	end
-	if ReceiptModal.isVisible() then
-		ReceiptModal.close()
-	end
-	if HUDController.isTransactionModalOpen() then
-		HUDController.setTransactionModalOpen(false)
-	end
+	InteractionController.closeTransactionDrawers()
 	if ShopModal.isVisible() then
 		ShopModal.close()
 	end
@@ -154,6 +143,9 @@ end)
 -- 3. Aktifkan controller visual 3D (NPC R15 antrean + duduk + karyawan + 54 warga ambient + efek printer) & interaksi
 CustomerVisualController.init()
 PrinterFXController.init()
+InteractionController.onQuestPromptTriggered(function()
+	QuestModal.open("misi")
+end)
 InteractionController.init()
 
 -- 4. Framing kamera nyaman saat spawn/respawn di Bundaran Tengah
@@ -295,10 +287,7 @@ if RunService:IsStudio() then
 			HUDController.setTransactionModalOpen(CounterPCModal.isVisible())
 			return CounterPCModal.isVisible(), cust.id
 		elseif action == "closeCounterPC" then
-			CounterPCModal.close()
-			if not PaymentModal.isVisible() and not ReceiptModal.isVisible() then
-				HUDController.setTransactionModalOpen(false)
-			end
+			InteractionController.closeTransactionDrawers()
 			return true, nil
 		elseif action == "openExchange" then
 			local pointId = if typeof(arg1) == "string" and arg1 ~= "" then arg1 else "tukang_parkir"
@@ -365,10 +354,7 @@ if RunService:IsStudio() then
 			HUDController.setQuestModalOpen(false)
 			RebirthModal.close()
 			HUDController.setRebirthModalOpen(false)
-			CounterPCModal.close()
-			PaymentModal.close()
-			ReceiptModal.close()
-			HUDController.setTransactionModalOpen(false)
+			InteractionController.closeTransactionDrawers()
 			return true, nil
 		end
 		return false, "unknown client bridge action: " .. tostring(action)

@@ -32,6 +32,7 @@ export type EmployeeSlotRuntime = {
 	phaseEndAt: number,
 	lastWageAt: number,
 	lastFullWarnAt: number,
+	abandonedSince: number?,
 }
 
 type PlotEmployeeState = {
@@ -391,6 +392,7 @@ function EmployeeService.syncPlotEmployees(plotIndex: number, owner: any)
 				phaseEndAt = 0,
 				lastWageAt = os.clock(),
 				lastFullWarnAt = 0,
+				abandonedSince = nil,
 			}
 			pState.slots[cIdx] = slot
 		end
@@ -401,12 +403,25 @@ function EmployeeService.syncPlotEmployees(plotIndex: number, owner: any)
 		if shouldBeActive and not slot.active then
 			slot.active = true
 			slot.state = "IDLE"
+			slot.abandonedSince = nil
 			slot.lastWageAt = os.clock()
 		elseif not shouldBeActive and slot.active then
+			if slot.servingCustomerId ~= nil then
+				local cust = CustomerService.getCounterCustomer(plotIndex, cIdx)
+				if cust and cust.id == slot.servingCustomerId then
+					if cust.state == "PROCESSING_PC" then
+						CustomerService.setCustomerState(plotIndex, cust.id, "WAITING_INPUT")
+					elseif cust.state == "PRINTING_RECEIPT" then
+						CustomerService.setCustomerState(plotIndex, cust.id, "READY_TO_PRINT")
+					end
+				end
+				PlotService.setPrinterVisualState(plotIndex, cIdx, "ok")
+			end
 			slot.active = false
 			slot.state = "IDLE"
 			slot.servingCustomerId = nil
 			slot.phase = "NONE"
+			slot.abandonedSince = nil
 		end
 
 		if slot.active then
@@ -468,6 +483,93 @@ local function computeEmployeePayout(owner: any, data: any, order: any, efficien
 	)
 	local tip = math.floor(baseComm * 0.14 * rebirthMult * eventTipMult)
 	return math.max(1000, commission), math.max(0, tip)
+end
+
+local function completeEmployeePayoutForCustomer(
+	pState: PlotEmployeeState,
+	slot: EmployeeSlotRuntime,
+	owner: any,
+	data: any,
+	params: any,
+	trays: { [string]: number },
+	trayKey: string,
+	currentTray: number,
+	autoCollectOwned: boolean,
+	customer: any
+)
+	local plotIndex = pState.plotIndex
+	local cIdx = slot.counterIndex
+	local commission, tip = computeEmployeePayout(owner, data, customer.order, params.efficiency)
+	local totalEarned = commission + tip
+	local econAny = EconomyService :: any
+	local newTray = 0
+
+	if autoCollectOwned then
+		-- Perk auto_collect: setor langsung ke data.cash tanpa tertahan di nampan!
+		if currentTray > 0 then
+			trays[trayKey] = 0
+			totalEarned += currentTray
+		end
+		data.cash += totalEarned
+		data.lifetimeCommission += totalEarned
+		EconomyService.setPlayerMeta(owner, { employeeTrayCash = EmployeeService.getTotalTrayCash(plotIndex) })
+		EconomyService.refreshLeaderstats(owner)
+		PlotService.setCashTrayVisual(plotIndex, cIdx, 0)
+		fireFX(owner, "tray_collected", plotIndex, cIdx, {
+			amount = totalEarned,
+			autoCollected = true,
+		})
+		AnalyticsService.logEconomy(
+			owner,
+			"Source",
+			"Rupiah",
+			math.max(1, totalEarned),
+			data.cash,
+			"TransactionPayout",
+			customer.order.serviceId,
+			{ method = "employee_auto_collect", isVIP = customer.order.isVIP == true }
+		)
+	else
+		if typeof(econAny.addEmployeeTrayCash) == "function" then
+			econAny.addEmployeeTrayCash(owner, cIdx, totalEarned)
+			newTray = math.max(0, math.floor(tonumber(trays[trayKey]) or 0))
+		else
+			newTray = math.min(params.maxTrayCash, currentTray + totalEarned)
+			trays[trayKey] = newTray
+		end
+		PlotService.setCashTrayVisual(plotIndex, cIdx, newTray)
+	end
+
+	data.reputation += 1
+	PlotService.setPrinterVisualState(plotIndex, cIdx, "ok")
+
+	AnalyticsService.logCustom(owner, "transaction_completed", totalEarned, {
+		serviceId = customer.order.serviceId,
+		isEmployee = true,
+		autoCollected = autoCollectOwned,
+	})
+
+	fireFX(nil, "dotmatrix_done", plotIndex, cIdx, {
+		customerId = customer.id,
+		isEmployee = true,
+	})
+	fireFX(nil, "handover", plotIndex, cIdx, {
+		customerId = customer.id,
+		commission = commission,
+		tip = tip,
+		manualBonus = 0,
+		totalCashEarned = totalEarned,
+		reputationGain = 1,
+		isEmployee = true,
+	})
+
+	CustomerService.completeCounterCustomer(plotIndex, cIdx, customer.id)
+	slot.servingCustomerId = nil
+	slot.phase = "NONE"
+	slot.state = "IDLE"
+	slot.abandonedSince = nil
+	updateCounterEmployeeAttributes(plotIndex, slot)
+	notifyChanged(owner, plotIndex)
 end
 
 local function stepSlot(pState: PlotEmployeeState, slot: EmployeeSlotRuntime, now: number)
@@ -545,6 +647,7 @@ local function stepSlot(pState: PlotEmployeeState, slot: EmployeeSlotRuntime, no
 	if not customer or not rt then
 		slot.servingCustomerId = nil
 		slot.phase = "NONE"
+		slot.abandonedSince = nil
 		if slot.state ~= "IDLE" then
 			slot.state = "IDLE"
 			updateCounterEmployeeAttributes(plotIndex, slot)
@@ -553,8 +656,59 @@ local function stepSlot(pState: PlotEmployeeState, slot: EmployeeSlotRuntime, no
 	end
 
 	-- Jika pelanggan baru tiba di counter dalam status WAITING_INPUT -> mulai layani otomatis!
+	-- Jika pelanggan terbengkalai di fase manual (>= 15 dtk tanpa pemilik di belakang kasir), kasir mengambil alih.
 	if slot.servingCustomerId ~= customer.id then
-		if customer.state ~= "WAITING_INPUT" then
+		if customer.state == "WAITING_INPUT" then
+			slot.abandonedSince = nil
+		elseif
+			customer.state == "CASH_HANDLING"
+			or customer.state == "AWAITING_PAYMENT"
+			or customer.state == "READY_TO_PRINT"
+			or customer.state == "READY_HANDOVER"
+		then
+			if isRealPlayer(owner) and not PlotService.isPlayerBehindOwnCounter(owner, cIdx) then
+				if not slot.abandonedSince then
+					slot.abandonedSince = now
+				end
+				if (now - (slot.abandonedSince :: number)) >= 15.0 then
+					slot.abandonedSince = nil
+					if customer.state == "READY_HANDOVER" then
+						completeEmployeePayoutForCustomer(
+							pState,
+							slot,
+							owner,
+							data,
+							params,
+							trays,
+							trayKey,
+							currentTray,
+							autoCollectOwned,
+							customer
+						)
+						return
+					end
+					local printDur = math.max(1.2, params.cycleSec * 0.45)
+					slot.servingCustomerId = customer.id
+					slot.state = "SERVING"
+					slot.phase = "PRINT"
+					slot.phaseEndAt = now + printDur
+					updateCounterEmployeeAttributes(plotIndex, slot)
+					CustomerService.setCustomerState(plotIndex, customer.id, "PRINTING_RECEIPT")
+					PlotService.setPrinterVisualState(plotIndex, cIdx, "printing")
+					fireFX(nil, "dotmatrix_start", plotIndex, cIdx, {
+						customerId = customer.id,
+						duration = printDur,
+						loketName = data.loketName,
+						isEmployee = true,
+					})
+					return
+				end
+			else
+				slot.abandonedSince = nil
+			end
+			return
+		else
+			slot.abandonedSince = nil
 			return
 		end
 		slot.servingCustomerId = customer.id
@@ -625,76 +779,18 @@ local function stepSlot(pState: PlotEmployeeState, slot: EmployeeSlotRuntime, no
 			isEmployee = true,
 		})
 	elseif slot.phase == "PRINT" then
-		local commission, tip = computeEmployeePayout(owner, data, customer.order, params.efficiency)
-		local totalEarned = commission + tip
-		local econAny = EconomyService :: any
-		local newTray = 0
-
-		if autoCollectOwned then
-			-- Perk auto_collect: setor langsung ke data.cash tanpa tertahan di nampan!
-			if currentTray > 0 then
-				trays[trayKey] = 0
-				totalEarned += currentTray
-			end
-			data.cash += totalEarned
-			data.lifetimeCommission += totalEarned
-			EconomyService.setPlayerMeta(owner, { employeeTrayCash = EmployeeService.getTotalTrayCash(plotIndex) })
-			EconomyService.refreshLeaderstats(owner)
-			PlotService.setCashTrayVisual(plotIndex, cIdx, 0)
-			fireFX(owner, "tray_collected", plotIndex, cIdx, {
-				amount = totalEarned,
-				autoCollected = true,
-			})
-			AnalyticsService.logEconomy(
-				owner,
-				"Source",
-				"Rupiah",
-				math.max(1, totalEarned),
-				data.cash,
-				"TransactionPayout",
-				customer.order.serviceId,
-				{ method = "employee_auto_collect", isVIP = customer.order.isVIP == true }
-			)
-		else
-			if typeof(econAny.addEmployeeTrayCash) == "function" then
-				econAny.addEmployeeTrayCash(owner, cIdx, totalEarned)
-				newTray = math.max(0, math.floor(tonumber(trays[trayKey]) or 0))
-			else
-				newTray = math.min(params.maxTrayCash, currentTray + totalEarned)
-				trays[trayKey] = newTray
-			end
-			PlotService.setCashTrayVisual(plotIndex, cIdx, newTray)
-		end
-
-		data.reputation += 1
-		PlotService.setPrinterVisualState(plotIndex, cIdx, "ok")
-
-		AnalyticsService.logCustom(owner, "transaction_completed", totalEarned, {
-			serviceId = customer.order.serviceId,
-			isEmployee = true,
-			autoCollected = autoCollectOwned,
-		})
-
-		fireFX(nil, "dotmatrix_done", plotIndex, cIdx, {
-			customerId = customer.id,
-			isEmployee = true,
-		})
-		fireFX(nil, "handover", plotIndex, cIdx, {
-			customerId = customer.id,
-			commission = commission,
-			tip = tip,
-			manualBonus = 0,
-			totalCashEarned = totalEarned,
-			reputationGain = 1,
-			isEmployee = true,
-		})
-
-		CustomerService.completeCounterCustomer(plotIndex, cIdx, customer.id)
-		slot.servingCustomerId = nil
-		slot.phase = "NONE"
-		slot.state = "IDLE"
-		updateCounterEmployeeAttributes(plotIndex, slot)
-		notifyChanged(owner, plotIndex)
+		completeEmployeePayoutForCustomer(
+			pState,
+			slot,
+			owner,
+			data,
+			params,
+			trays,
+			trayKey,
+			currentTray,
+			autoCollectOwned,
+			customer
+		)
 	end
 end
 

@@ -371,6 +371,9 @@ function DataService.releasePlayer(player: Player): boolean
 	if sessionsByUserId[session.userId] == session then
 		sessionsByUserId[session.userId] = nil
 	end
+	if not IS_STUDIO then
+		inMemorySnapshots[session.userId] = nil
+	end
 	return savedOk
 end
 

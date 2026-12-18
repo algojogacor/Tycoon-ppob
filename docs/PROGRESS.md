@@ -269,6 +269,21 @@ Dilakukan audit visual, skala R15, tata ruang, dan live playtest menyeluruh sebe
   - **`docs/videos/playtest_2_roam_kampung_dan_plot3.mp4`** (`32,06 MB`, `1904×800`, `60 fps`, `30,03` dtk): free-roam ke Timur via `BankKampung`, `Pasar Rakyat`, `JembatanSungaiUtara`, `GapuraTimur` -> `PortalGang_GgSawah` -> `Plot_3` (`LOKET SAWAH MAKMUR • GG. SAWAH`) -> IDPEL tail4 `"1121"` (1 tagihan) -> Uang Pas `Rp100.000` -> cetak struk 3D -> kas `Rp5.247`, `★ Reputasi 2`, Output `0` error / `0` warning / `0` infinite yield.
 - **Catatan Jujur Tersisa:** Pelanggan gelombang pertama (`Bu Sari` `00:05`, `Bima` `00:26`) dapat timeout jika pemain mengeksplorasi kampung/idle sebelum melayani; simpul antrean depan teras `Plot_1` & pejalan kaki di jembatan cukup rapat; `LoketNameModal` hanya auto-close saat `isSubmitting == true`; cek invarian akhir + `rojo build` + `save_place` menyusul dijalankan koordinator setelah laporan ini.
 
+---
+
+## Hardening Pra-Soft-Launch (Siap Uji Soft-Launch — Non-Publish)
+
+Seluruh temuan hardening pra-soft-launch telah diimplementasikan dan diverifikasi live pada dua plot (`Plot_1` Gg. Masjid & `Plot_4` Gg. Mawar), dengan laporan rinci di **`docs/HARDENING-PRA-SOFTLAUNCH.md`**:
+
+- **Sync Studio 45/45 Exact:** `sync_verify_all.luau` lulus `45/45 modules exact (total 1207498 bytes) | Pruned=0 (none)`.
+- **Jeda Rahmat Kesabaran Pelanggan Pertama:** Uji roam kampung **126,5 detik** tanpa masuk loket mempertahankan **`reputation = 5` (`0` hilang)** dengan `hasOwnerEnteredLoket = false`, `graceActive = true`; baru aktif setelah masuk kasir / transaksi #1 (`cash = 8322`, `reputation = 8`).
+- **Tutup/Buka Loket + AFK (`RequestToggleLoketOpen`):** Plang 3D **`TUTUP / SEDANG TUTUP`** merah vs **`BUKA / MELAYANI PPOB`** hijau + lencana HUD **`■ TUTUP` / `● BUKA`**; memulangkan 8 pelanggan dengan **0 penalti reputasi**, aman AFK **20,5 detik** (`activeCustomerCount = 0`, `disruptionsCount = 0`), serta `restMode` transient saat save/load (`roundTripped.restMode = false`).
+- **Hardening Mandiri:** Seluruh 8 modal/drawer terbuka & tertutup bersih dengan `GuiService.SelectedObject == nil` dan `TouchControlsEnabled = true`; `ExchangeModal` auto-close di luar 22 studs; `CounterPCDrawer` & `PaymentDrawer` `0,33` tinggi layar; `simulateDataRoundTrip` (`roundTripOk = true`, `v1MigrationOk = true`); `fuzzAll18Remotes` (**19 remote**, **247 pemanggilan**, `0` error/mutasi); `fix_06_world_and_npc_hardening.luau` (`StreamingEnabled = true`, `0` stray scripts, `6` plot antrean/kursi & jembatan diperbaiki).
+- **Bukti Playtest & Video (`0` Error Output):**
+  - 5 screenshot PNG asli di `docs/screenshots/hardening/01..05*.png` (`1914×810`).
+  - Video playtest `Plot_4` (`BUKA` -> `TUTUP` -> `BUKA` -> transaksi lengkap & struk 3D): `docs/videos/hardening_playtest_tutup_buka_dan_transaksi.mp4` (`41,29 MB`).
+  - Build Rojo `rojo build -o build.rbxl` lulus, `MonetizationConfig.luau` tidak tersentuh, place tersimpan via `save_place` (tanpa publish).
+
 
 
 

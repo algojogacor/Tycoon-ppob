@@ -168,6 +168,7 @@ function ReceiptModal.open(counterIndex: number, customer: ClientState.ClientCus
 end
 
 function ReceiptModal.close()
+	AudioController.stop("sfx_dotmatrix_print")
 	if printTween then
 		printTween:Cancel()
 		printTween = nil
@@ -197,6 +198,7 @@ function ReceiptModal.init(parentGui: ScreenGui)
 	card.BackgroundColor3 = Theme.Colors.Surface
 	card.BorderSizePixel = 0
 	card.Active = true
+	card.SelectionGroup = true
 	card.Visible = false
 	card.ZIndex = 17
 	card.Parent = root
@@ -234,7 +236,7 @@ function ReceiptModal.init(parentGui: ScreenGui)
 	local closeBtn = Theme.createButton({
 		Name = "CloseReceiptBtn",
 		Text = "X",
-		Size = UDim2.fromOffset(44, 30),
+		Size = UDim2.fromOffset(44, 36),
 		Position = UDim2.new(1, -5, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.PrimaryDark,

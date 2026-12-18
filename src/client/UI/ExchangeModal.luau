@@ -92,8 +92,26 @@ local activePointId: string? = nil
 local selectedDenom: number = 5000
 local selectedBatch: number = 1
 local isOpen = false
+local isDirty = true
+local lastExchangeSignature = ""
 local windowToken = 0
 local activeTween: Tween? = nil
+
+local function computeExchangeSignature(pointId: string, state: ClientState.SyncedState): string
+	local parts: { string } = {
+		pointId,
+		tostring(selectedDenom),
+		tostring(selectedBatch),
+		tostring(math.floor(state.cash or 0)),
+		tostring(ClientState.getUpgradeLevel("plot_expand")),
+	}
+	local stock = state.drawerStock or {}
+	for _, val in ipairs(DenominationsConfig.Values) do
+		local key = tostring(val)
+		table.insert(parts, key .. "=" .. tostring(stock[key] or 0))
+	end
+	return table.concat(parts, "|")
+end
 
 local onOpenedCallback: (() -> ())? = nil
 local onClosedCallback: (() -> ())? = nil
@@ -413,6 +431,8 @@ local function refreshUI()
 			then "TERKUNCI (BUTUH EKSPANSI)"
 			else string.format("TUKAR %s → %d× %s", FormatUtil.formatRupiah(totalValue), totalNotes, DenominationsConfig.Labels[tostring(selectedDenom)] or tostring(selectedDenom))
 	end
+	lastExchangeSignature = computeExchangeSignature(activePointId, state)
+	isDirty = false
 end
 
 function ExchangeModal.open(pointId: string)
@@ -490,6 +510,7 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	card.BackgroundColor3 = Theme.Colors.Surface
 	card.BorderSizePixel = 0
 	card.Active = true
+	card.SelectionGroup = true
 	card.Visible = false
 	card.ZIndex = 22
 	card.Parent = root
@@ -552,7 +573,7 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	local closeBtn = Theme.createButton({
 		Name = "CloseExchangeBtn",
 		Text = "X",
-		Size = UDim2.fromOffset(44, 34),
+		Size = UDim2.fromOffset(44, 36),
 		Position = UDim2.new(1, -10, 0.5, -1),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.PrimaryDark,
@@ -593,7 +614,7 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	stockCap.Text = "STOK LACI KAS KAMU SAAT INI:"
 	stockCap.TextColor3 = Theme.Colors.TextMuted
 	stockCap.Font = Theme.Fonts.Heading
-	stockCap.TextSize = 10
+	stockCap.TextSize = 11
 	stockCap.TextXAlignment = Enum.TextXAlignment.Left
 	stockCap.Parent = body
 
@@ -662,7 +683,7 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	local minusBtn = Theme.createButton({
 		Name = "BatchMinusBtn",
 		Text = "−",
-		Size = UDim2.fromOffset(44, 34),
+		Size = UDim2.fromOffset(44, 36),
 		Position = UDim2.new(0, 190, 0.5, 0),
 		AnchorPoint = Vector2.new(0, 0.5),
 		BgColor = Theme.Colors.SurfaceSubtle,
@@ -692,7 +713,7 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	local plusBtn = Theme.createButton({
 		Name = "BatchPlusBtn",
 		Text = "+",
-		Size = UDim2.fromOffset(44, 34),
+		Size = UDim2.fromOffset(44, 36),
 		Position = UDim2.new(0, 350, 0.5, 0),
 		AnchorPoint = Vector2.new(0, 0.5),
 		BgColor = Theme.Colors.SurfaceSubtle,
@@ -712,7 +733,7 @@ function ExchangeModal.init(parentGui: ScreenGui)
 		local qBtn = Theme.createButton({
 			Name = "PresetBatch_" .. tostring(mult),
 			Text = tostring(mult) .. "×",
-			Size = UDim2.fromOffset(54, 34),
+			Size = UDim2.fromOffset(54, 36),
 			Position = UDim2.new(1, -(3 - pIdx) * 60, 0.5, 0),
 			AnchorPoint = Vector2.new(1, 0.5),
 			BgColor = Theme.Colors.PrimarySoft,
@@ -815,13 +836,18 @@ function ExchangeModal.init(parentGui: ScreenGui)
 		if not doBtn.Active or not activePointId then
 			return
 		end
-		AudioController.play("sfx_cash_drawer")
+		AudioController.play("sfx_ui_click")
 		ClientState.requestExchangeCash(activePointId, selectedDenom, selectedBatch)
 	end)
 	confirmBtn = doBtn
 
-	ClientState.onStateChanged(function()
-		if isOpen then
+	ClientState.onStateChanged(function(st)
+		if not ExchangeModal.isVisible() or not activePointId then
+			isDirty = true
+			return
+		end
+		local sig = computeExchangeSignature(activePointId, st)
+		if isDirty or sig ~= lastExchangeSignature then
 			refreshUI()
 		end
 	end)

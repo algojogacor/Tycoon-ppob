@@ -293,6 +293,22 @@ local function handleOpenCounter(player: Player, counterIndex: any)
 		return
 	end
 
+	if PlotService.isRestMode(plotIndex) then
+		EconomyService.sendToast(player, "warn", "Loketmu sedang TUTUP! Tap 'BUKA LOKET' dulu untuk melayani.")
+		TransactionService.syncPlayerState(player, plotIndex)
+		return
+	end
+
+	if cIdx >= 2 then
+		local cFolder = PlotService.getCounterFolder(plotIndex, cIdx)
+		if cFolder and cFolder:GetAttribute("HasEmployee") == true then
+			EconomyService.sendToast(player, "info", string.format("Loket %d sedang dilayani karyawan kasirmu!", cIdx))
+			return
+		end
+	end
+
+	CustomerService.notifyOwnerActiveInLoket(plotIndex, false)
+
 	if DisruptionService.isDisruptionActive(plotIndex, "MCB_JEGLEK") then
 		EconomyService.sendToast(player, "warn", "Listrik loket sedang jeglek! Naikkan saklar MCB di dinding dulu!")
 		TransactionService.syncPlayerState(player, plotIndex)
@@ -348,6 +364,8 @@ local function handleVerifyIdpel(player: Player, counterIndex: any, digitsInput:
 		end
 		return
 	end
+
+	CustomerService.notifyOwnerActiveInLoket(plotIndex, false)
 
 	local blockReason = DisruptionService.getBlockingReason(plotIndex, cIdx, "pc")
 	if blockReason then
@@ -747,6 +765,8 @@ local function handleAskExactCash(player: Player, counterIndex: any, rawAction: 
 			return
 		end
 
+		CustomerService.notifyOwnerActiveInLoket(plotIndex, true)
+
 		local archCfg = (CustomersConfig.Archetypes :: any)[customer.archetypeId]
 		local repBonus = (archCfg and tonumber(archCfg.fraudRejectRepBonus)) or 3
 		local econAny = EconomyService :: any
@@ -1023,6 +1043,8 @@ local function handleHandoverReceipt(player: Player, counterIndex: any)
 		EconomyService.sendToast(player, "warn", "Cetak struk dulu sebelum diserahkan!")
 		return
 	end
+
+	CustomerService.notifyOwnerActiveInLoket(plotIndex, true)
 
 	-- Penalti jika penipu_kasbon terlanjur dilayani sampai serah terima!
 	if rt.isFraud then
@@ -1448,6 +1470,19 @@ local function handleUpdateSettings(player: Player, key: any, value: any)
 	end
 end
 
+local function handleToggleLoketOpen(player: Player, wantClosed: any)
+	if not checkRateLimit(player, "ToggleLoketOpen", 0.45) then
+		return
+	end
+	if wantClosed ~= nil and typeof(wantClosed) ~= "boolean" then
+		return
+	end
+	local ok, nextClosed = PlotService.setLoketClosed(player, wantClosed)
+	if not ok and nextClosed == nil then
+		EconomyService.sendToast(player, "warn", "Kamu belum memiliki loket.")
+	end
+end
+
 local RunService = game:GetService("RunService")
 
 local registeredRemoteHandlers: { [string]: (Player, ...any) -> () } = {}
@@ -1554,23 +1589,38 @@ function TransactionService.init(remotes: Folder)
 	connectRemote(RemotesContract.ClientToServer.RequestClaimQuest, handleClaimQuest)
 	connectRemote(RemotesContract.ClientToServer.RequestRedeemCode, handleRedeemCode)
 	connectRemote(RemotesContract.ClientToServer.RequestUpdateSettings, handleUpdateSettings)
+	connectRemote(RemotesContract.ClientToServer.RequestToggleLoketOpen, handleToggleLoketOpen)
 
 	-- ProximityPrompt di Counter_1..3 memicu alur yang sama (100% tervalidasi server)
 	PlotService.onCounterPromptTriggered(function(player: Player, counterIndex: number)
 		handleOpenCounter(player, counterIndex)
 	end)
 
-	-- Saat status BUKA <-> ISTIRAHAT berubah, sinkronkan state & beri feedback jelas ke pemilik
-	PlotService.onRestModeChanged(function(player: Player, plotIndex: number, isRest: boolean)
-		TransactionService.syncPlayerState(player, plotIndex)
+	-- Bersihkan task PC/Printer/QRIS jika pelanggan di meja kasir pergi karena kesal
+	CustomerService.onCounterCustomerAborted(function(plotIndex: number, counterIndex: number, _customerId: string)
+		local key = getCounterKey(plotIndex, counterIndex)
+		activePcTasks[key] = nil
+		activePrintTasks[key] = nil
+		activeQrisTokens[key] = nil
+	end)
+
+	-- Saat status BUKA <-> TUTUP berubah, bersihkan antrean/task aktif, sinkronkan state & beri feedback jelas ke pemilik
+	PlotService.onRestModeChanged(function(owner: Player, plotIndex: number, isRest: boolean)
 		if isRest then
+			clearPlotActiveTasks(plotIndex)
+			DisruptionService.clearCounterDisruptions(plotIndex, nil)
+			EconomyService.setPlayerMeta(owner, { restMode = true })
+			fireFX(owner, "loket_closed", plotIndex, 1, {})
 			EconomyService.sendToast(
-				player,
+				owner,
 				"info",
-				"Mode ISTIRAHAT aktif! Pelanggan baru berhenti masuk — selesaikan sisa antrean dengan tenang."
+				"Loket DITUTUP sementara. Antrean berhenti & pelanggan pulang tertib tanpa penalti."
 			)
+			TransactionService.syncPlayerState(owner, plotIndex)
 		else
-			EconomyService.sendToast(player, "success", "Loket BUKA kembali! Warga kampung mulai berdatangan!")
+			EconomyService.setPlayerMeta(owner, { restMode = false })
+			EconomyService.sendToast(owner, "success", "Loket BUKA kembali! Warga kampung mulai berdatangan.")
+			TransactionService.syncPlayerState(owner, plotIndex)
 		end
 	end)
 

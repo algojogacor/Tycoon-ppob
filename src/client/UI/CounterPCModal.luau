@@ -320,6 +320,7 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	card.BackgroundColor3 = Theme.Colors.PCBackdrop
 	card.BorderSizePixel = 0
 	card.Active = true
+	card.SelectionGroup = true
 	card.Visible = false
 	card.ZIndex = 15
 	card.Parent = root
@@ -358,7 +359,7 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	local closeBtn = Theme.createButton({
 		Name = "ClosePCBtn",
 		Text = "X",
-		Size = UDim2.fromOffset(44, 30),
+		Size = UDim2.fromOffset(44, 36),
 		Position = UDim2.new(1, -5, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.PrimaryDark,
@@ -366,7 +367,7 @@ function CounterPCModal.init(parentGui: ScreenGui)
 		Radius = 8,
 		Parent = header,
 	})
-	closeBtn.Selectable = false
+	closeBtn.Selectable = true
 	closeBtn.MouseButton1Click:Connect(function()
 		AudioController.play("sfx_ui_click")
 		CounterPCModal.close()
@@ -459,7 +460,7 @@ function CounterPCModal.init(parentGui: ScreenGui)
 	fBannerTxt.Text = "⚠ Terindikasi Kasbon / Modusan! Tolak pelanggan ini untuk bonus Reputasi."
 	fBannerTxt.TextColor3 = Theme.Colors.Danger
 	fBannerTxt.Font = Theme.Fonts.Heading
-	fBannerTxt.TextSize = 10
+	fBannerTxt.TextSize = 11
 	fBannerTxt.TextWrapped = true
 	fBannerTxt.TextXAlignment = Enum.TextXAlignment.Left
 	fBannerTxt.Parent = fBanner

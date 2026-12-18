@@ -97,8 +97,40 @@ local tabDots: { [TabId]: Frame } = {}
 
 local activeTab: TabId = "peralatan"
 local isOpen = false
+local isDirty = true
+local lastShopSignature = ""
 local windowToken = 0
 local activeTween: Tween? = nil
+
+local function computeShopSignature(tabId: TabId, state: ClientState.SyncedState): string
+	local parts: { string } = {
+		tabId,
+		tostring(math.floor(state.cash or 0)),
+	}
+	local upgKeys: { string } = {}
+	if typeof(state.upgrades) == "table" then
+		for k in pairs(state.upgrades) do
+			table.insert(upgKeys, k)
+		end
+		table.sort(upgKeys)
+		for _, k in ipairs(upgKeys) do
+			table.insert(parts, k .. "=" .. tostring(state.upgrades[k]))
+		end
+	end
+	local passKeys: { string } = {}
+	if typeof(state.ownedPasses) == "table" then
+		for k, v in pairs(state.ownedPasses) do
+			if v == true then
+				table.insert(passKeys, k)
+			end
+		end
+		table.sort(passKeys)
+		for _, k in ipairs(passKeys) do
+			table.insert(parts, "pass:" .. k)
+		end
+	end
+	return table.concat(parts, "|")
+end
 
 local onOpenedCallback: (() -> ())? = nil
 local onClosedCallback: (() -> ())? = nil
@@ -466,6 +498,7 @@ local function renderUpgradeCards(tabId: TabId, state: ClientState.SyncedState)
 			descLbl.Size = UDim2.new(1, 0, 0, 38)
 			descLbl.Position = UDim2.new(0, 0, 0, 45)
 			descLbl.BackgroundTransparency = 1
+			descLbl.ClipsDescendants = true
 			descLbl.AutoLocalize = false
 			descLbl.Text = if isMax
 				then "Upgrade sudah maksimal — performa loket optimal!"
@@ -474,6 +507,7 @@ local function renderUpgradeCards(tabId: TabId, state: ClientState.SyncedState)
 			descLbl.Font = Theme.Fonts.Body
 			descLbl.TextSize = 12
 			descLbl.TextWrapped = true
+			descLbl.TextTruncate = Enum.TextTruncate.AtEnd
 			descLbl.TextXAlignment = Enum.TextXAlignment.Left
 			descLbl.TextYAlignment = Enum.TextYAlignment.Top
 			descLbl.Parent = card
@@ -580,7 +614,7 @@ local function renderVipDraftCards(state: ClientState.SyncedState)
 		draftBadge.Text = "MODE DRAFT (ID=0)"
 		draftBadge.TextColor3 = Theme.Colors.TextMain
 		draftBadge.Font = Theme.Fonts.Heading
-		draftBadge.TextSize = 10
+		draftBadge.TextSize = 11
 		draftBadge.Parent = topRow
 		Theme.addCorner(draftBadge, 6)
 
@@ -625,6 +659,7 @@ local function renderVipDraftCards(state: ClientState.SyncedState)
 		descLbl.Size = UDim2.new(1, 0, 0, 38)
 		descLbl.Position = UDim2.new(0, 0, 0, 44)
 		descLbl.BackgroundTransparency = 1
+		descLbl.ClipsDescendants = true
 		descLbl.AutoLocalize = false
 		descLbl.RichText = false
 		descLbl.Text = descText
@@ -632,6 +667,7 @@ local function renderVipDraftCards(state: ClientState.SyncedState)
 		descLbl.Font = Theme.Fonts.Body
 		descLbl.TextSize = 12
 		descLbl.TextWrapped = true
+		descLbl.TextTruncate = Enum.TextTruncate.AtEnd
 		descLbl.TextXAlignment = Enum.TextXAlignment.Left
 		descLbl.TextYAlignment = Enum.TextYAlignment.Top
 		descLbl.Parent = card
@@ -753,6 +789,8 @@ local function refreshView(resetScroll: boolean?)
 	else
 		renderUpgradeCards(activeTab, state)
 	end
+	lastShopSignature = computeShopSignature(activeTab, state)
+	isDirty = false
 end
 
 function ShopModal.open(defaultTab: string?)
@@ -840,6 +878,7 @@ function ShopModal.init(parentGui: ScreenGui)
 	card.BackgroundColor3 = Theme.Colors.Surface
 	card.BorderSizePixel = 0
 	card.Active = true
+	card.SelectionGroup = true
 	card.Visible = false
 	card.ZIndex = 20
 	card.Parent = root
@@ -872,19 +911,20 @@ function ShopModal.init(parentGui: ScreenGui)
 	goldLine.Parent = header
 
 	local hTitle = Instance.new("TextLabel")
-	hTitle.Size = UDim2.new(0, 350, 1, 0)
+	hTitle.Size = UDim2.new(1, -430, 1, 0)
 	hTitle.Position = UDim2.new(0, 16, 0, 0)
 	hTitle.BackgroundTransparency = 1
 	hTitle.Text = "TOKO & UPGRADE LOKET PPOB"
 	hTitle.TextColor3 = Theme.Colors.TextInverse
 	hTitle.Font = Theme.Fonts.Heading
 	hTitle.TextSize = 17
+	hTitle.TextTruncate = Enum.TextTruncate.AtEnd
 	hTitle.TextXAlignment = Enum.TextXAlignment.Left
 	hTitle.Parent = header
 
 	local cashPill = Instance.new("Frame")
 	cashPill.Size = UDim2.fromOffset(200, 30)
-	cashPill.Position = UDim2.new(1, -206, 0.5, -1)
+	cashPill.Position = UDim2.new(1, -208, 0.5, -1)
 	cashPill.AnchorPoint = Vector2.new(1, 0.5)
 	cashPill.BackgroundColor3 = Theme.Colors.GoldSoft
 	cashPill.BorderSizePixel = 0
@@ -908,7 +948,7 @@ function ShopModal.init(parentGui: ScreenGui)
 	local renameBtn = Theme.createButton({
 		Name = "ShopRenameBtn",
 		Text = "UBAH NAMA",
-		Size = UDim2.fromOffset(132, 32),
+		Size = UDim2.fromOffset(136, 36),
 		Position = UDim2.new(1, -62, 0.5, -1),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.Gold,
@@ -929,7 +969,7 @@ function ShopModal.init(parentGui: ScreenGui)
 	local closeBtn = Theme.createButton({
 		Name = "CloseShopBtn",
 		Text = "X",
-		Size = UDim2.fromOffset(44, 34),
+		Size = UDim2.fromOffset(44, 36),
 		Position = UDim2.new(1, -10, 0.5, -1),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.PrimaryDark,
@@ -1051,8 +1091,13 @@ function ShopModal.init(parentGui: ScreenGui)
 	grid.SortOrder = Enum.SortOrder.LayoutOrder
 	grid.Parent = scroll
 
-	ClientState.onStateChanged(function()
-		if isOpen then
+	ClientState.onStateChanged(function(st)
+		if not ShopModal.isVisible() then
+			isDirty = true
+			return
+		end
+		local sig = computeShopSignature(activeTab, st)
+		if isDirty or sig ~= lastShopSignature then
 			refreshView(false)
 		end
 	end)

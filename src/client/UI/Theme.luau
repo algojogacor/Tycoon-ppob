@@ -250,6 +250,10 @@ function Theme.attachModalScale(modalFrame: GuiObject, opts: ModalScaleOpts?): U
 
 		local maxScaleW = math.max(0.25, (availW - padX * 2) / rawW)
 		local maxScaleH = 1.0
+		local targetMax = if isBottomDrawer
+			then math.clamp(1.0 / math.max(0.38, rootScale), 1.0, 1.22)
+			else math.clamp(1.0 / math.max(0.38, rootScale), 1.0, 1.38)
+
 		if isBottomDrawer then
 			local bottomMarginPx = 10 * rootScale + padY
 			local maxDrawerH = math.min(availH - bottomMarginPx, vpH * 0.375)
@@ -261,7 +265,7 @@ function Theme.attachModalScale(modalFrame: GuiObject, opts: ModalScaleOpts?): U
 			maxScaleH = math.max(0.25, maxCenterH / rawH)
 		end
 
-		uiScale.Scale = math.clamp(math.min(1.0, maxScaleW, maxScaleH), 0.35, 1.0)
+		uiScale.Scale = math.clamp(math.min(targetMax, maxScaleW, maxScaleH), 0.35, targetMax)
 	end
 
 	recalc()

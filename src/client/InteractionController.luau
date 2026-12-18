@@ -36,6 +36,29 @@ local wayfindingBillboard: BillboardGui? = nil
 local wayfindingText: TextLabel? = nil
 local wayfindingPlotIndex: number? = nil
 local dismissedExchangeVisit: { [string]: boolean } = {}
+local questPromptCallback: (() -> ())? = nil
+
+local function computeWayfindingBeaconSize(): UDim2
+	local cam = Workspace.CurrentCamera
+	local vpW = if cam and cam.ViewportSize.X > 10 then cam.ViewportSize.X else 1280
+	local vpH = if cam and cam.ViewportSize.Y > 10 then cam.ViewportSize.Y else 720
+	local w = math.clamp(math.floor(vpW * 0.28), 168, 256)
+	local h = math.clamp(math.floor(vpH * 0.08), 28, 42)
+	return UDim2.fromOffset(w, h)
+end
+
+local function isPromptInMyPlot(prompt: ProximityPrompt): boolean
+	local myPlotIdx = ClientState.getMyPlotIndex()
+	if not myPlotIdx then
+		return false
+	end
+	local plots = Workspace:FindFirstChild("Plots")
+	local myPlot = plots and plots:FindFirstChild("Plot_" .. tostring(myPlotIdx))
+	if not myPlot then
+		return false
+	end
+	return prompt:IsDescendantOf(myPlot)
+end
 
 local function getLocalHRP(): BasePart?
 	local lp = Players.LocalPlayer
@@ -76,7 +99,7 @@ local function updateOwnPlotWayfindingBeacon()
 
 		local bb = Instance.new("BillboardGui")
 		bb.Name = "OwnLoketWayfindingBeacon"
-		bb.Size = UDim2.fromOffset(268, 44)
+		bb.Size = computeWayfindingBeaconSize()
 		bb.StudsOffset = Vector3.new(0, 6.8, 0)
 		bb.AlwaysOnTop = true
 		bb.LightInfluence = 0
@@ -134,6 +157,7 @@ local function updateOwnPlotWayfindingBeacon()
 		end
 	else
 		if wayfindingBillboard then
+			wayfindingBillboard.Size = computeWayfindingBeaconSize()
 			wayfindingBillboard.Enabled = true
 		end
 		if wayfindingText then
@@ -233,6 +257,14 @@ local function closeAllTransactionModals()
 	activeCounterIndex = nil
 	activeCustomerId = nil
 	HUDController.setTransactionModalOpen(false)
+end
+
+function InteractionController.closeTransactionDrawers()
+	closeAllTransactionModals()
+end
+
+function InteractionController.onQuestPromptTriggered(cb: () -> ())
+	questPromptCallback = cb
 end
 
 local function openExchangePointModal(pointId: string)
@@ -381,6 +413,10 @@ function InteractionController.init()
 	HUDController.onServeButtonClicked(function()
 		ClientState.fireServer(RemotesContract.ClientToServer.RequestStartTransaction, 1)
 	end)
+	HUDController.onToggleLoketOpenClicked(function()
+		local toggleRemote = ((RemotesContract.ClientToServer :: any).RequestToggleLoketOpen :: string?) or "RequestToggleLoketOpen"
+		ClientState.fireServer(toggleRemote)
+	end)
 	HUDController.onShopButtonClicked(function()
 		ShopModal.toggle()
 	end)
@@ -391,7 +427,29 @@ function InteractionController.init()
 		ClientState.requestFixMachine(kind, counterIndex)
 	end)
 
-	-- Tangani ProximityPrompt di sisi client untuk 4 ExchangePoints, CollectPrompt, dan gangguan fisik
+	local beaconViewportConn: RBXScriptConnection? = nil
+	local function bindBeaconViewport(cam: Camera?)
+		if beaconViewportConn then
+			beaconViewportConn:Disconnect()
+			beaconViewportConn = nil
+		end
+		if cam then
+			beaconViewportConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+				if wayfindingBillboard then
+					wayfindingBillboard.Size = computeWayfindingBeaconSize()
+				end
+			end)
+		end
+	end
+	bindBeaconViewport(Workspace.CurrentCamera)
+	Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+		bindBeaconViewport(Workspace.CurrentCamera)
+		if wayfindingBillboard then
+			wayfindingBillboard.Size = computeWayfindingBeaconSize()
+		end
+	end)
+
+	-- Tangani ProximityPrompt di sisi client untuk 4 ExchangePoints, QuestPrompt, CollectPrompt, dan gangguan fisik
 	ProximityPromptService.PromptTriggered:Connect(function(prompt: ProximityPrompt, triggerPlayer: Player)
 		if triggerPlayer ~= Players.LocalPlayer then
 			return
@@ -405,23 +463,51 @@ function InteractionController.init()
 				dismissedExchangeVisit[pointId] = true
 				openExchangePointModal(pointId)
 			end
-		elseif prompt.Name == "CollectPrompt" then
-			AudioController.play("sfx_coin_reward")
-			-- EmployeeService sudah mengikat CollectPrompt.Triggered di server; kirim fallback hanya bila belum terikat
-			if prompt:GetAttribute("EmployeeBound") ~= true then
-				local counterFolder = prompt.Parent and prompt.Parent.Parent
-				local cIdx = if counterFolder then tonumber(counterFolder:GetAttribute("CounterIndex")) else nil
-				ClientState.requestCollectTray(cIdx)
+		elseif prompt.Name == "QuestPrompt" then
+			if LoketNameModal.isVisible() then
+				LoketNameModal.close()
 			end
-		elseif prompt.Name == "MCBPrompt" then
-			AudioController.play("sfx_ui_click")
-			if prompt:GetAttribute("DisruptionBound") ~= true then
-				ClientState.requestFixMachine("MCB_JEGLEK", 1)
+			if ShopModal.isVisible() then
+				ShopModal.close()
 			end
-		elseif prompt.Name == "RouterPrompt" then
+			if ExchangeModal.isVisible() then
+				ExchangeModal.close()
+			end
+			closeAllTransactionModals()
 			AudioController.play("sfx_ui_click")
-			if prompt:GetAttribute("DisruptionBound") ~= true then
-				ClientState.requestFixMachine("ROUTER_DOWN", 1)
+			if questPromptCallback then
+				questPromptCallback()
+			end
+		elseif
+			prompt.Name == "CollectPrompt"
+			or prompt.Name == "MCBPrompt"
+			or prompt.Name == "RouterPrompt"
+			or prompt.Name == "RestModePrompt"
+			or prompt.Name == "CounterPrompt"
+		then
+			if not isPromptInMyPlot(prompt) then
+				return
+			end
+			if prompt.Name == "CollectPrompt" then
+				AudioController.play("sfx_coin_reward")
+				-- EmployeeService sudah mengikat CollectPrompt.Triggered di server; kirim fallback hanya bila belum terikat
+				if prompt:GetAttribute("EmployeeBound") ~= true then
+					local counterFolder = prompt.Parent and prompt.Parent.Parent
+					local cIdx = if counterFolder then tonumber(counterFolder:GetAttribute("CounterIndex")) else nil
+					ClientState.requestCollectTray(cIdx)
+				end
+			elseif prompt.Name == "MCBPrompt" then
+				AudioController.play("sfx_ui_click")
+				if prompt:GetAttribute("DisruptionBound") ~= true then
+					ClientState.requestFixMachine("MCB_JEGLEK", 1)
+				end
+			elseif prompt.Name == "RouterPrompt" then
+				AudioController.play("sfx_ui_click")
+				if prompt:GetAttribute("DisruptionBound") ~= true then
+					ClientState.requestFixMachine("ROUTER_DOWN", 1)
+				end
+			elseif prompt.Name == "RestModePrompt" or prompt.Name == "CounterPrompt" then
+				AudioController.play("sfx_ui_click")
 			end
 		end
 	end)
@@ -456,7 +542,9 @@ function InteractionController.init()
 				ShopModal.toggle()
 			end
 		elseif kc == Enum.KeyCode.F then
-			triggerQuickFixActiveDisruption()
+			if not CounterPCModal.isVisible() then
+				triggerQuickFixActiveDisruption()
+			end
 		elseif kc == Enum.KeyCode.E then
 			-- Bila ada gangguan aktif saat berdiri di zona loket & tidak ada modal transaksi terbuka, [E] juga bisa bantu cepat
 			if not HUDController.isAnyModalOpen() and isLocalPlayerInCashierZone(1, 4.0) then
@@ -535,6 +623,9 @@ function InteractionController.init()
 					routeModalForCustomer(cIdx, cust, tonumber(payload.duration))
 				end
 			end
+		elseif kind == "loket_closed" then
+			closeAllTransactionModals()
+			AudioController.stop("sfx_dotmatrix_print")
 		elseif kind == "handover" or kind == "fraud_rejected" or kind == "fraud_scammed" or kind == "customer_postponed" then
 			if activeCounterIndex == cIdx then
 				closeAllTransactionModals()

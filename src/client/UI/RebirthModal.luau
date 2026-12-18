@@ -228,6 +228,7 @@ function RebirthModal.init(parentGui: ScreenGui)
 	card.BackgroundColor3 = Theme.Colors.Surface
 	card.BorderSizePixel = 0
 	card.Active = true
+	card.SelectionGroup = true
 	card.Visible = false
 	card.ZIndex = 23
 	card.Parent = root
@@ -276,7 +277,7 @@ function RebirthModal.init(parentGui: ScreenGui)
 	local closeBtn = Theme.createButton({
 		Name = "CloseRebirthBtn",
 		Text = "X",
-		Size = UDim2.fromOffset(44, 34),
+		Size = UDim2.fromOffset(44, 36),
 		Position = UDim2.new(1, -10, 0.5, -1),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.Primary,
@@ -661,7 +662,7 @@ function RebirthModal.init(parentGui: ScreenGui)
 			return
 		end
 		lastSubmitAt = now
-		AudioController.play("sfx_upgrade_buy")
+		AudioController.play("sfx_ui_click")
 		ClientState.requestRebirth()
 	end)
 	confirmBtn = doRebirthBtn

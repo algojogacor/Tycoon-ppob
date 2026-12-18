@@ -236,10 +236,72 @@ local promoFeedbackColor: Color3 = Theme.Colors.TextMuted
 
 local activeTab: TabId = "misi"
 local isOpen = false
+local isDirty = true
+local lastQuestSignature = ""
 local windowToken = 0
 local activeTween: Tween? = nil
 local lastPromoSubmitAt = 0
 local preservedPromoText = ""
+
+local function computeQuestSignature(tabId: TabId, state: ClientState.SyncedState): string
+	local parts: { string } = {
+		tabId,
+		tostring(state.goldenReceiptCount or 0),
+		tostring(state.dailyStreak or 0),
+		tostring(state.canClaimDaily == true),
+		tostring(state.questDayKey or ""),
+		tostring(state.totalCustomersServed or 0),
+		tostring(state.tutorialsCompleted or 0),
+		tostring(ClientState.getUpgradeLevel("sign_level")),
+		tostring(ClientState.getUpgradeLevel("qris_unlock")),
+		tostring(ClientState.getUpgradeLevel("hire_kasir")),
+		tostring(ClientState.getUpgradeLevel("employee_count")),
+	}
+	for _, q in ipairs(state.dailyQuests) do
+		table.insert(parts, string.format("dq:%s:%d/%d:%s", q.questId, q.progress, q.target, tostring(q.claimed)))
+	end
+	if state.storyQuests then
+		for _, q in ipairs(state.storyQuests) do
+			table.insert(parts, string.format("sq:%s:%d/%d:%s", q.questId, q.progress, q.target, tostring(q.claimed)))
+		end
+	end
+	if state.storyQuestsClaimed then
+		local scKeys: { string } = {}
+		for k, v in pairs(state.storyQuestsClaimed) do
+			if v == true then
+				table.insert(scKeys, k)
+			end
+		end
+		table.sort(scKeys)
+		for _, k in ipairs(scKeys) do
+			table.insert(parts, "sc:" .. k)
+		end
+	end
+	if state.redeemedCodes then
+		local rcKeys: { string } = {}
+		for k, v in pairs(state.redeemedCodes) do
+			if v == true then
+				table.insert(rcKeys, k)
+			end
+		end
+		table.sort(rcKeys)
+		for _, k in ipairs(rcKeys) do
+			table.insert(parts, "rc:" .. k)
+		end
+	end
+	if state.customerpedia then
+		local pedKeys: { string } = {}
+		for k in pairs(state.customerpedia) do
+			table.insert(pedKeys, k)
+		end
+		table.sort(pedKeys)
+		for _, k in ipairs(pedKeys) do
+			local e = state.customerpedia[k]
+			table.insert(parts, string.format("cp:%s:%d:%s:%s", k, e.servedCount, tostring(e.unlocked), tostring(e.goldenUnlocked)))
+		end
+	end
+	return table.concat(parts, "|")
+end
 
 local onOpenedCallback: (() -> ())? = nil
 local onClosedCallback: (() -> ())? = nil
@@ -700,7 +762,7 @@ local function buildQuestCard(parent: Instance, q: ClientState.QuestEntry, layou
 		if not isReady then
 			return
 		end
-		AudioController.play("sfx_coin_reward")
+		AudioController.play("sfx_ui_click")
 		ClientState.requestClaimQuest(q.questId)
 	end)
 end
@@ -866,7 +928,7 @@ local function renderHarianTab(state: ClientState.SyncedState)
 		if not ClientState.canClaimDaily() then
 			return
 		end
-		AudioController.play("sfx_coin_reward")
+		AudioController.play("sfx_ui_click")
 		ClientState.requestClaimDailyReward()
 	end)
 	dailyClaimBtnRef = claimBtn
@@ -998,7 +1060,7 @@ local function renderHarianTab(state: ClientState.SyncedState)
 		chipBtn.Active = isReadyToday
 		chipBtn.MouseButton1Click:Connect(function()
 			if isReadyToday and ClientState.canClaimDaily() then
-				AudioController.play("sfx_coin_reward")
+				AudioController.play("sfx_ui_click")
 				ClientState.requestClaimDailyReward()
 			end
 		end)
@@ -1618,6 +1680,8 @@ local function refreshView()
 	else
 		renderKodeTab(state)
 	end
+	lastQuestSignature = computeQuestSignature(activeTab, state)
+	isDirty = false
 end
 
 function QuestModal.onOpened(cb: () -> ())
@@ -1726,6 +1790,7 @@ function QuestModal.init(parentGui: ScreenGui)
 	card.BackgroundColor3 = Theme.Colors.Surface
 	card.BorderSizePixel = 0
 	card.Active = true
+	card.SelectionGroup = true
 	card.Visible = false
 	card.ZIndex = 21
 	card.Parent = root
@@ -1799,7 +1864,7 @@ function QuestModal.init(parentGui: ScreenGui)
 	local closeBtn = Theme.createButton({
 		Name = "CloseQuestBtn",
 		Text = "X",
-		Size = UDim2.fromOffset(44, 34),
+		Size = UDim2.fromOffset(44, 36),
 		Position = UDim2.new(1, -10, 0.5, -1),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.PrimaryDark,
@@ -1879,9 +1944,14 @@ function QuestModal.init(parentGui: ScreenGui)
 	host.Parent = card
 	contentHost = host
 
-	-- Refresh otomatis saat StateSync tiba sementara modal terbuka
-	ClientState.onStateChanged(function()
-		if isOpen then
+	-- Refresh otomatis saat StateSync tiba sementara modal terbuka (skip saat tersembunyi / state sama)
+	ClientState.onStateChanged(function(st)
+		if not QuestModal.isVisible() then
+			isDirty = true
+			return
+		end
+		local sig = computeQuestSignature(activeTab, st)
+		if isDirty or sig ~= lastQuestSignature then
 			refreshView()
 		end
 	end)

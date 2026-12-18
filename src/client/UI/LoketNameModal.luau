@@ -170,12 +170,12 @@ local function refreshFormVisuals(preserveStatus: boolean?)
 			submitBtn.Active = true
 			submitBtn.BackgroundColor3 = Theme.Colors.Primary
 			submitBtn.TextColor3 = Theme.Colors.TextInverse
-			submitBtn.Text = if hasExisting then "SIMPAN NAMA LOKET" else "BUKA LOKET SEKARANG"
+			submitBtn.Text = if hasExisting then "SIMPAN NAMA LOKET" else "SIMPAN & MULAI"
 		else
 			submitBtn.Active = false
 			submitBtn.BackgroundColor3 = Theme.Colors.BorderStrong
 			submitBtn.TextColor3 = Theme.Colors.TextInverse
-			submitBtn.Text = if hasExisting then "SIMPAN NAMA LOKET" else "BUKA LOKET SEKARANG"
+			submitBtn.Text = if hasExisting then "SIMPAN NAMA LOKET" else "SIMPAN & MULAI"
 		end
 	end
 
@@ -367,6 +367,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 	card.BackgroundColor3 = Theme.Colors.Surface
 	card.BorderSizePixel = 0
 	card.Active = true
+	card.SelectionGroup = true
 	card.Visible = false
 	card.ZIndex = 24
 	card.Parent = root
@@ -432,7 +433,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 	local closeBtn = Theme.createButton({
 		Name = "CloseLoketNameBtn",
 		Text = "X",
-		Size = UDim2.fromOffset(40, 34),
+		Size = UDim2.fromOffset(44, 36),
 		Position = UDim2.new(1, -10, 0.5, -1),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.PrimaryDark,
@@ -495,7 +496,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 
 	local textBox = Instance.new("TextBox")
 	textBox.Name = "LoketNameInput"
-	textBox.Size = UDim2.new(1, -46, 1, 0)
+	textBox.Size = UDim2.new(1, -56, 1, 0)
 	textBox.Position = UDim2.new(0, 12, 0, 0)
 	textBox.BackgroundTransparency = 1
 	textBox.Text = ""
@@ -515,7 +516,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 	local clearBtn = Theme.createButton({
 		Name = "ClearNameBtn",
 		Text = "×",
-		Size = UDim2.fromOffset(28, 28),
+		Size = UDim2.fromOffset(34, 34),
 		Position = UDim2.new(1, -7, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.SurfaceSubtle,
@@ -670,7 +671,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 
 	local confirmBtn = Theme.createButton({
 		Name = "SubmitLoketNameBtn",
-		Text = "BUKA LOKET SEKARANG",
+		Text = "SIMPAN & MULAI",
 		Size = UDim2.new(0.655, 0, 1, 0),
 		Position = UDim2.new(1, 0, 0, 0),
 		AnchorPoint = Vector2.new(1, 0),

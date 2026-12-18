@@ -382,7 +382,7 @@ local function makeChip(parent: Instance, order: number, caption: string, bg: Co
 	cap.Text = caption
 	cap.TextColor3 = Theme.Colors.TextMuted
 	cap.Font = Theme.Fonts.Heading
-	cap.TextSize = 9
+	cap.TextSize = 11
 	cap.TextXAlignment = Enum.TextXAlignment.Left
 	cap.Parent = chip
 
@@ -521,6 +521,7 @@ function PaymentModal.init(parentGui: ScreenGui)
 	card.BackgroundColor3 = Theme.Colors.Surface
 	card.BorderSizePixel = 0
 	card.Active = true
+	card.SelectionGroup = true
 	card.Visible = false
 	card.ZIndex = 16
 	card.Parent = root
@@ -561,7 +562,7 @@ function PaymentModal.init(parentGui: ScreenGui)
 	local cTab = Theme.createButton({
 		Name = "PayModeCashBtn",
 		Text = "TUNAI",
-		Size = UDim2.fromOffset(80, 28),
+		Size = UDim2.fromOffset(80, 34),
 		Position = UDim2.new(1, -158, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.SurfaceWhite,
@@ -582,7 +583,7 @@ function PaymentModal.init(parentGui: ScreenGui)
 	local qTab = Theme.createButton({
 		Name = "PayModeQrisBtn",
 		Text = "⚡ QRIS",
-		Size = UDim2.fromOffset(94, 28),
+		Size = UDim2.fromOffset(94, 34),
 		Position = UDim2.new(1, -58, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.PrimaryDark,
@@ -610,7 +611,7 @@ function PaymentModal.init(parentGui: ScreenGui)
 	local closeBtn = Theme.createButton({
 		Name = "ClosePaymentBtn",
 		Text = "X",
-		Size = UDim2.fromOffset(44, 30),
+		Size = UDim2.fromOffset(44, 36),
 		Position = UDim2.new(1, -5, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.PrimaryDark,
@@ -785,7 +786,7 @@ function PaymentModal.init(parentGui: ScreenGui)
 		local minusOne = Theme.createButton({
 			Name = "Minus_" .. key,
 			Text = "−1",
-			Size = UDim2.fromOffset(36, 24),
+			Size = UDim2.fromOffset(36, 30),
 			Position = UDim2.new(1, -6, 1, -6),
 			AnchorPoint = Vector2.new(1, 1),
 			BgColor = Theme.Colors.TextMain,

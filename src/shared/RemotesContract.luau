@@ -24,6 +24,7 @@ local RemotesContract = {
 		RequestRedeemCode = "RequestRedeemCode",
 		RequestUpdateSettings = "RequestUpdateSettings",
 		RequestSetLoketName = "RequestSetLoketName",
+		RequestToggleLoketOpen = "RequestToggleLoketOpen",
 	},
 
 	ServerToClient = {

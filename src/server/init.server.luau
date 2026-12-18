@@ -146,6 +146,10 @@ local function onPlayerAdded(player: Player)
 	initializedPlayers[player] = true
 
 	local data = EconomyService.initPlayer(player)
+	if not player.Parent or not initializedPlayers[player] then
+		EconomyService.cleanupPlayer(player)
+		return
+	end
 	MonetizationService.initPlayer(player)
 	QuestService.ensureDailyQuests(player)
 	local plotIndex = PlotService.assignPlot(player, data.upgrades)
@@ -447,6 +451,12 @@ if RunService:IsStudio() then
 			end
 			local plotIndex = PlotService.getPlayerPlotIndex(player)
 			local meta = TransactionService.buildSyncMeta(player, plotIndex)
+			local plotModel = if plotIndex then PlotService.getPlotModel(plotIndex) else nil
+			local statusPlaque = if plotModel then plotModel:FindFirstChild("StatusPlaque", true) else nil
+			local statusSignMode = if statusPlaque then statusPlaque:GetAttribute("StatusMode") else nil
+			local graceStatus = if plotIndex then CustomerService.getPlotGraceStatusForTest(plotIndex) else nil
+			local isRestMode = if plotIndex then PlotService.isRestMode(plotIndex) else false
+			local activeCustomerCount = if plotIndex then CustomerService.getActiveCustomerCount(plotIndex) else 0
 			local counterCustomers: { [string]: any } = {}
 			if plotIndex then
 				for cIdx = 1, 3 do
@@ -491,6 +501,11 @@ if RunService:IsStudio() then
 				employeeTrayCash = meta.employeeTrayCash,
 				activeEmployees = meta.activeEmployees,
 				restMode = meta.restMode,
+				isRestMode = isRestMode,
+				hasOwnerEnteredLoket = if graceStatus then graceStatus.hasOwnerEnteredLoket else false,
+				graceActive = if graceStatus then graceStatus.graceActive else false,
+				statusSignMode = statusSignMode,
+				activeCustomerCount = activeCustomerCount,
 				disruptions = meta.disruptions,
 				dayTimeLabel = meta.dayTimeLabel,
 				clockTime = meta.clockTime,
@@ -620,8 +635,8 @@ if RunService:IsStudio() then
 			if not plotIndex then
 				return false, "pemain belum memiliki plot"
 			end
-			if typeof(arg1) == "boolean" then
-				PlotService.setRestMode(plotIndex, arg1)
+			if typeof(pArg1) == "boolean" then
+				PlotService.setRestMode(plotIndex, pArg1)
 			else
 				PlotService.toggleRestMode(player)
 			end
@@ -1165,8 +1180,9 @@ if RunService:IsStudio() then
 				end
 			end
 
+			PlotService.setRestMode(plotIndex, false)
 			TransactionService.syncPlayerState(player, plotIndex)
-			local passed = (#remoteNames == 18) and (#runtimeErrors == 0) and (#mutations == 0)
+			local passed = (#remoteNames >= 18) and (#runtimeErrors == 0) and (#mutations == 0)
 			return passed, {
 				passed = passed,
 				remotesTested = #remoteNames,

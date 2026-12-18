@@ -54,6 +54,7 @@ type AmbientWalker = {
 	speed: number,
 	pauseUntil: number,
 	playingMove: boolean,
+	animPaused: boolean,
 	bridgeX: number?,
 	bridgeHalfSpan: number?,
 	bridgeLift: number?,
@@ -109,6 +110,7 @@ type AmbientChatGroup = {
 	speakers: { AmbientChatSpeaker },
 	activeSlot: number,
 	nextSwitchAt: number,
+	animPaused: boolean,
 }
 
 type ActiveVisual = {
@@ -119,6 +121,8 @@ type ActiveVisual = {
 	anim: RigAnimBundle,
 	currentCFrame: CFrame,
 	targetCFrame: CFrame,
+	waypoints: { CFrame },
+	waypointIdx: number,
 	isMoving: boolean,
 	playingWalk: boolean,
 	playingSit: boolean,
@@ -131,6 +135,7 @@ type ActiveVisual = {
 	lastState: string,
 	lastStepAt: number,
 	nextThrottledStepAt: number,
+	lastPatienceUiAt: number,
 	bobPhase: number,
 }
 
@@ -153,14 +158,19 @@ local lastReportedCrowdThrottle = false
 local lastReportedFarThrottled = -1
 local rigPools: { [string]: { Model } } = {}
 local rigAnims: { [Model]: RigAnimBundle } = {}
+local animatorTrackCache: { [Animator]: { [string]: AnimationTrack } } = setmetatable({}, { __mode = "k" }) :: any
 local worldContainer: Folder? = nil
 local renderConn: RBXScriptConnection? = nil
 local ambientConns: { RBXScriptConnection } = {}
+local plotSyncConns: { RBXScriptConnection } = {}
+local hookedEmployeePlots: { [Model]: boolean } = {}
+local employeeSyncQueued = false
 local customerListenerRegistered = false
 local stateListenerRegistered = false
 local fxListenerRegistered = false
 local lastKnownRebirthCount = -1
 local rebirthCleanupUntil = 0
+local nextChatSwayAt = 0
 
 local idleAnimObj: Animation? = nil
 local walkAnimObj: Animation? = nil
@@ -239,11 +249,26 @@ local function loadTrackSafe(
 	priority: Enum.AnimationPriority,
 	looped: boolean
 ): AnimationTrack?
+	local cache = animatorTrackCache[animator]
+	if not cache then
+		cache = {}
+		animatorTrackCache[animator] = cache
+	end
+
+	local cachedTrack = cache[anim.AnimationId]
+	if cachedTrack then
+		cachedTrack.Priority = priority
+		cachedTrack.Looped = looped
+		return cachedTrack
+	end
+
 	-- Reuse existing track on this Animator if already loaded (prevents 64-track cap overflow)
 	for _, existingTrack in ipairs(animator:GetPlayingAnimationTracks()) do
 		if existingTrack.Animation and existingTrack.Animation.AnimationId == anim.AnimationId then
 			existingTrack.Priority = priority
 			existingTrack.Looped = looped
+			cache[anim.AnimationId] = existingTrack
+			animator:SetAttribute("TracksCached", true)
 			return existingTrack
 		end
 	end
@@ -253,6 +278,8 @@ local function loadTrackSafe(
 	if ok and track then
 		track.Priority = priority
 		track.Looped = looped
+		cache[anim.AnimationId] = track
+		animator:SetAttribute("TracksCached", true)
 		return track
 	end
 	return nil
@@ -470,6 +497,131 @@ local function resolveTargetCFrame(data: ClientState.ClientCustomer, hipOffset: 
 	return nil
 end
 
+local function classifyPlotZone(localPos: Vector3): string
+	if localPos.Z <= -12.5 then
+		return "courtyard"
+	elseif localPos.X < 2.0 then
+		return "ruko"
+	elseif localPos.Z <= 5.0 then
+		return "wing1"
+	else
+		return "wing2"
+	end
+end
+
+local function buildPathWaypoints(
+	plot: Model,
+	fromWorldPos: Vector3,
+	targetCf: CFrame,
+	data: ClientState.ClientCustomer,
+	hipOffset: number
+): { CFrame }
+	local refPart = (plot:FindFirstChild("PlotGround") or plot.PrimaryPart) :: BasePart?
+	if not refPart then
+		return { targetCf }
+	end
+
+	local refCf = refPart.CFrame
+	local fromLocal = refCf:PointToObjectSpace(fromWorldPos)
+	local toLocal = refCf:PointToObjectSpace(targetCf.Position)
+	local finalTargetCf = targetCf
+
+	if data.state == "LEAVING_HAPPY" or data.state == "LEAVING_ANGRY" then
+		local sumBytes = 0
+		for i = 1, #data.id do
+			sumBytes += string.byte(data.id, i)
+		end
+		local spread = ((sumBytes % 5) - 2) * 0.85
+		toLocal = Vector3.new(toLocal.X + spread, toLocal.Y, toLocal.Z)
+		finalTargetCf = CFrame.new(refCf:PointToWorldSpace(toLocal)) * targetCf.Rotation
+	end
+
+	local floorY = refPart.Size.Y * 0.5 + hipOffset
+	local rukoDoor = Vector3.new(-13.5, floorY, -14.2)
+	local wing1Apron = Vector3.new(14.5, floorY, -16.8)
+	local wing1Aisle = Vector3.new(13.2, floorY, -4.5)
+	local wing2Arch = Vector3.new(14.2, floorY, 5.5)
+
+	local fromZone = classifyPlotZone(fromLocal)
+	local toZone = classifyPlotZone(toLocal)
+	local rawIntermediates: { Vector3 } = {}
+
+	local function pushIfForward(pt: Vector3, skipCondition: boolean)
+		if skipCondition then
+			return
+		end
+		local prev = if #rawIntermediates > 0 then rawIntermediates[#rawIntermediates] else fromLocal
+		local xzPrev = Vector2.new(pt.X - prev.X, pt.Z - prev.Z).Magnitude
+		local xzTarget = Vector2.new(toLocal.X - pt.X, toLocal.Z - pt.Z).Magnitude
+		if xzPrev >= 1.0 and xzTarget >= 1.0 then
+			table.insert(rawIntermediates, pt)
+		end
+	end
+
+	if fromZone ~= toZone then
+		if fromZone == "courtyard" and toZone == "ruko" then
+			local alreadyAtDoor = fromLocal.Z > -14.2 and math.abs(fromLocal.X - (-13.5)) < 3.0
+			pushIfForward(rukoDoor, alreadyAtDoor)
+		elseif fromZone == "ruko" and toZone == "courtyard" then
+			pushIfForward(rukoDoor, fromLocal.Z <= -14.0)
+		elseif fromZone == "courtyard" and toZone == "wing1" then
+			local pastApron = fromLocal.Z > -16.8 and fromLocal.X >= 9.5 and fromLocal.X <= 19.5
+			pushIfForward(wing1Apron, pastApron)
+		elseif fromZone == "wing1" and toZone == "courtyard" then
+			pushIfForward(wing1Apron, fromLocal.Z <= -16.8)
+		elseif fromZone == "ruko" and toZone == "wing1" then
+			pushIfForward(rukoDoor, fromLocal.Z <= -14.0)
+			pushIfForward(wing1Apron, false)
+		elseif fromZone == "wing1" and toZone == "ruko" then
+			pushIfForward(wing1Apron, fromLocal.Z <= -16.8)
+			pushIfForward(rukoDoor, false)
+		elseif fromZone == "courtyard" and toZone == "wing2" then
+			local pastApron = fromLocal.Z > -16.8 and fromLocal.X >= 9.5 and fromLocal.X <= 19.5
+			local pastAisle = fromLocal.Z > -4.5 and fromLocal.X >= 9.5 and fromLocal.X <= 15.0
+			pushIfForward(wing1Apron, pastApron)
+			pushIfForward(wing1Aisle, pastAisle)
+			pushIfForward(wing2Arch, fromLocal.Z > 5.5)
+		elseif fromZone == "ruko" and toZone == "wing2" then
+			pushIfForward(rukoDoor, fromLocal.Z <= -14.0)
+			pushIfForward(wing1Apron, false)
+			pushIfForward(wing1Aisle, false)
+			pushIfForward(wing2Arch, false)
+		elseif fromZone == "wing1" and toZone == "wing2" then
+			local pastAisle = fromLocal.Z > -4.5 and fromLocal.X <= 15.0
+			pushIfForward(wing1Aisle, pastAisle)
+			pushIfForward(wing2Arch, fromLocal.Z > 5.5)
+		elseif fromZone == "wing2" and toZone == "wing1" then
+			pushIfForward(wing2Arch, fromLocal.Z <= 5.5)
+			local needAisle = toLocal.Z < -4.5 or toLocal.X > 15.0
+			pushIfForward(wing1Aisle, not needAisle)
+		elseif fromZone == "wing2" and toZone == "courtyard" then
+			pushIfForward(wing2Arch, fromLocal.Z <= 5.5)
+			pushIfForward(wing1Aisle, false)
+			pushIfForward(wing1Apron, false)
+		elseif fromZone == "wing2" and toZone == "ruko" then
+			pushIfForward(wing2Arch, fromLocal.Z <= 5.5)
+			pushIfForward(wing1Aisle, false)
+			pushIfForward(wing1Apron, false)
+			pushIfForward(rukoDoor, false)
+		end
+	end
+
+	local waypoints: { CFrame } = {}
+	for i, localPt in ipairs(rawIntermediates) do
+		local wpWorld = refCf:PointToWorldSpace(localPt)
+		local nextWorld = if i < #rawIntermediates
+			then refCf:PointToWorldSpace(rawIntermediates[i + 1])
+			else finalTargetCf.Position
+		local flatDir = Vector3.new(nextWorld.X - wpWorld.X, 0, nextWorld.Z - wpWorld.Z)
+		local wpCf = if flatDir.Magnitude > 0.05
+			then CFrame.lookAt(wpWorld, wpWorld + flatDir.Unit)
+			else (CFrame.new(wpWorld) * finalTargetCf.Rotation)
+		table.insert(waypoints, wpCf)
+	end
+	table.insert(waypoints, finalTargetCf)
+	return waypoints
+end
+
 local function resolveSpawnCFrame(plotIndex: number, hipOffset: number): CFrame
 	local plot = getPlot(plotIndex)
 	if plot then
@@ -517,10 +669,21 @@ local function clearVIPDecorations(rig: Model)
 	end
 end
 
+local function hideVIPDecorations(rig: Model)
+	local existingHL = rig:FindFirstChild("VIPJuraganHighlight")
+	if existingHL and existingHL:IsA("Highlight") then
+		existingHL.Enabled = false
+	end
+	local existingAccent = rig:FindFirstChild("VIPGoldAccent")
+	if existingAccent and existingAccent:IsA("BasePart") then
+		existingAccent.Transparency = 1
+	end
+end
+
 local function applyVIPDecorations(rig: Model, pillCard: Frame, isVIP: boolean)
 	local stroke = pillCard:FindFirstChildOfClass("UIStroke")
 	if not isVIP then
-		clearVIPDecorations(rig)
+		hideVIPDecorations(rig)
 		pillCard.BackgroundColor3 = Color3.fromRGB(252, 249, 242)
 		if stroke then
 			stroke.Color = Color3.fromRGB(210, 202, 188)
@@ -537,7 +700,10 @@ local function applyVIPDecorations(rig: Model, pillCard: Frame, isVIP: boolean)
 	end
 
 	-- Highlight Warm Gold lembut (Occluded agar tidak tembus dinding)
-	if not rig:FindFirstChild("VIPJuraganHighlight") then
+	local existingHL = rig:FindFirstChild("VIPJuraganHighlight")
+	if existingHL and existingHL:IsA("Highlight") then
+		existingHL.Enabled = true
+	else
 		local hl = Instance.new("Highlight")
 		hl.Name = "VIPJuraganHighlight"
 		hl.FillColor = Color3.fromRGB(255, 208, 72)
@@ -549,7 +715,10 @@ local function applyVIPDecorations(rig: Model, pillCard: Frame, isVIP: boolean)
 	end
 
 	-- Pin / bros emas ringan terpasang rapi di dada R15 UpperTorso
-	if not rig:FindFirstChild("VIPGoldAccent") then
+	local existingAccent = rig:FindFirstChild("VIPGoldAccent")
+	if existingAccent and existingAccent:IsA("BasePart") then
+		existingAccent.Transparency = 0
+	else
 		local torso = rig:FindFirstChild("UpperTorso") or rig:FindFirstChild("Torso")
 		if torso and torso:IsA("BasePart") then
 			local pin = Instance.new("Part")
@@ -589,10 +758,10 @@ local function releaseRig(archetypeId: string, rig: Model)
 			anim.sitTrack:Stop(0)
 		end
 	end
-	clearVIPDecorations(rig)
+	hideVIPDecorations(rig)
 	local existingBb = rig:FindFirstChild("CustomerOverhead", true)
-	if existingBb then
-		existingBb:Destroy()
+	if existingBb and existingBb:IsA("BillboardGui") then
+		existingBb.Enabled = false
 	end
 	rig.Parent = nil
 	local pool = rigPools[archetypeId]
@@ -611,6 +780,26 @@ end
 -- Label NPC antrean 1 baris ringkas, MaxDistance ketat (28 studs), AlwaysOnTop = false, ukuran skala dunia kecil
 local function attachOverheadBillboard(rig: Model): (BillboardGui, Frame, TextLabel, TextLabel, Frame)
 	local head = rig:FindFirstChild("Head") or rig.PrimaryPart
+	local existingBb = rig:FindFirstChild("CustomerOverhead")
+	if existingBb and existingBb:IsA("BillboardGui") then
+		local existingCard = existingBb:FindFirstChild("PillCard")
+		local existingBadge = existingCard and (existingCard:FindFirstChild("ServiceBadge") or existingCard:FindFirstChild("NeedBadge"))
+		local existingName = existingCard and (existingCard:FindFirstChild("NameLabel") or existingCard:FindFirstChild("CustomerName"))
+		local existingBarBg = existingCard and (existingCard:FindFirstChild("PatienceBg") or existingCard:FindFirstChild("PatienceBar"))
+		local existingFill = existingBarBg and existingBarBg:FindFirstChild("Fill")
+		if
+			existingCard and existingCard:IsA("Frame")
+			and existingBadge and existingBadge:IsA("TextLabel")
+			and existingName and existingName:IsA("TextLabel")
+			and existingFill and existingFill:IsA("Frame")
+		then
+			existingBb.Adornee = head :: BasePart?
+			existingBb.Enabled = true
+			return existingBb, existingCard, existingBadge, existingName, existingFill
+		end
+		existingBb:Destroy()
+	end
+
 	local bb = Instance.new("BillboardGui")
 	bb.Name = "CustomerOverhead"
 	bb.Size = UDim2.fromScale(2.35, 0.44)
@@ -740,6 +929,11 @@ local function upsertVisual(data: ClientState.ClientCustomer)
 			return
 		end
 		local spawnCf = resolveSpawnCFrame(data.plotIndex, hOff)
+		local plot = getPlot(data.plotIndex)
+		local waypoints = if plot
+			then buildPathWaypoints(plot, spawnCf.Position, targetCf, data, hOff)
+			else { targetCf }
+		local finalTargetCf = waypoints[#waypoints]
 		rig.Name = "NPC_" .. data.id
 		rig:PivotTo(spawnCf)
 		rig.Parent = worldContainer
@@ -755,7 +949,9 @@ local function upsertVisual(data: ClientState.ClientCustomer)
 			rig = rig,
 			anim = animBundle,
 			currentCFrame = spawnCf,
-			targetCFrame = targetCf,
+			targetCFrame = finalTargetCf,
+			waypoints = waypoints,
+			waypointIdx = 1,
 			isMoving = true,
 			playingWalk = false,
 			playingSit = false,
@@ -768,23 +964,41 @@ local function upsertVisual(data: ClientState.ClientCustomer)
 			lastState = "",
 			lastStepAt = now,
 			nextThrottledStepAt = now + ((visualSpawnSeq % 5) * 0.02),
+			lastPatienceUiAt = 0,
 			bobPhase = (visualSpawnSeq % 12) * 0.55,
 		}
 		activeVisuals[data.id] = vis
 		activeVisualCount += 1
 		setRigMotionState(vis, true)
 	else
+		local prevState = vis.lastState
 		vis.data = data
+		if data.state ~= prevState then
+			vis.lastPatienceUiAt = 0
+		end
 		local targetCf = resolveTargetCFrame(data, vis.anim.hipOffset)
 		if targetCf then
-			if (vis.targetCFrame.Position - targetCf.Position).Magnitude > 0.25 then
-				vis.targetCFrame = targetCf
+			local plot = getPlot(data.plotIndex)
+			local nextWaypoints = if plot
+				then buildPathWaypoints(plot, vis.currentCFrame.Position, targetCf, data, vis.anim.hipOffset)
+				else { targetCf }
+			local finalTargetCf = nextWaypoints[#nextWaypoints]
+			if (vis.targetCFrame.Position - finalTargetCf.Position).Magnitude > 0.25 then
+				vis.waypoints = nextWaypoints
+				vis.waypointIdx = 1
+				vis.targetCFrame = finalTargetCf
 				vis.isMoving = true
 				vis.lastStepAt = os.clock()
 				vis.nextThrottledStepAt = 0
 				setRigMotionState(vis, true)
 			else
-				vis.targetCFrame = targetCf
+				if #vis.waypoints > 0 then
+					vis.waypoints[#vis.waypoints] = finalTargetCf
+				else
+					vis.waypoints = { finalTargetCf }
+					vis.waypointIdx = 1
+				end
+				vis.targetCFrame = finalTargetCf
 				if not vis.isMoving then
 					setRigMotionState(vis, false)
 				end
@@ -1071,6 +1285,7 @@ local function registerAmbientCitizen(npc: Model, seedIdx: number)
 				speed = moveSpd,
 				pauseUntil = 0,
 				playingMove = true,
+				animPaused = false,
 				bridgeX = if typeof(bX) == "number" then bX else nil,
 				bridgeHalfSpan = if typeof(bSpan) == "number" then bSpan else nil,
 				bridgeLift = if typeof(bLift) == "number" then bLift else nil,
@@ -1144,6 +1359,7 @@ local function registerAmbientCitizen(npc: Model, seedIdx: number)
 				speakers = {},
 				activeSlot = 1,
 				nextSwitchAt = now + CHAT_TURN_INTERVAL - stagger,
+				animPaused = false,
 			}
 			ambientChatGroups[pairId] = group
 			table.insert(ambientChatGroupList, group)
@@ -1227,6 +1443,7 @@ local function clearAmbientState()
 	table.clear(ambientRallyCourts)
 	table.clear(ambientChatGroups)
 	table.clear(ambientChatGroupList)
+	nextChatSwayAt = 0
 end
 
 local function attachWargaAmbientFolder(wargaFolder: Instance)
@@ -1281,7 +1498,50 @@ local function startAmbientKampungCitizens()
 	table.insert(ambientConns, envConn)
 end
 
+local function setAmbientWalkerAnimPaused(w: AmbientWalker, paused: boolean, now: number)
+	if w.animPaused == paused then
+		return
+	end
+	w.animPaused = paused
+	if paused then
+		if w.anim.idleTrack and w.anim.idleTrack.IsPlaying then
+			w.anim.idleTrack:Stop(0)
+		end
+		if w.anim.walkTrack and w.anim.walkTrack.IsPlaying then
+			w.anim.walkTrack:Stop(0)
+		end
+		if w.anim.runTrack and w.anim.runTrack.IsPlaying then
+			w.anim.runTrack:Stop(0)
+		end
+	else
+		if now < w.pauseUntil then
+			w.playingMove = false
+			if w.anim.idleTrack and not w.anim.idleTrack.IsPlaying then
+				w.anim.idleTrack:Play(0.2)
+			end
+		else
+			w.playingMove = true
+			if w.mode == "jog" then
+				local runRate = math.clamp(w.speed / 12.0, 0.88, 1.15)
+				if w.anim.runTrack and not w.anim.runTrack.IsPlaying then
+					w.anim.runTrack:Play(0.18, 1, runRate)
+				elseif w.anim.walkTrack and not w.anim.walkTrack.IsPlaying then
+					w.anim.walkTrack:Play(0.18, 1, 1.45)
+				end
+			else
+				local walkRate = math.clamp(w.speed / 6.6, 0.85, 1.22)
+				if w.anim.walkTrack and not w.anim.walkTrack.IsPlaying then
+					w.anim.walkTrack:Play(0.18, 1, walkRate)
+				end
+			end
+		end
+	end
+end
+
 local function setWalkerMoveAnim(w: AmbientWalker, moving: boolean)
+	if w.animPaused then
+		return
+	end
 	if moving then
 		if not w.playingMove then
 			w.playingMove = true
@@ -1554,10 +1814,28 @@ local function stepRallyCourt(court: AmbientRallyCourt, now: number, stepDt: num
 end
 
 local function stepChatGroups(now: number, camPos: Vector3)
+	local doSway = now >= nextChatSwayAt
 	for groupIdx, group in ipairs(ambientChatGroupList) do
 		local count = #group.speakers
 		if count == 0 then
 			continue
+		end
+
+		local camDist = (group.centerPos - camPos).Magnitude
+		if not group.animPaused and camDist > 185.0 then
+			group.animPaused = true
+			for _, sp in ipairs(group.speakers) do
+				if sp.anim.idleTrack and sp.anim.idleTrack.IsPlaying then
+					sp.anim.idleTrack:Stop(0)
+				end
+			end
+		elseif group.animPaused and camDist < 175.0 then
+			group.animPaused = false
+			for _, sp in ipairs(group.speakers) do
+				if sp.anim.idleTrack and not sp.anim.idleTrack.IsPlaying then
+					sp.anim.idleTrack:Play(0.25, 1, 0.95)
+				end
+			end
 		end
 
 		if now >= group.nextSwitchAt then
@@ -1573,8 +1851,8 @@ local function stepChatGroups(now: number, camPos: Vector3)
 			end
 		end
 
-		-- Gestur angguk/menoleh halus hanya untuk pasangan dalam radius kamera dekat (<= 95 studs)
-		if (group.centerPos - camPos).Magnitude <= 95.0 then
+		-- Gestur angguk/menoleh halus hanya untuk pasangan dalam radius kamera dekat (<= 85 studs, 12 Hz)
+		if doSway and camDist <= 85.0 then
 			for slotIdx, sp in ipairs(group.speakers) do
 				if not sp.rig.Parent then
 					continue
@@ -1585,6 +1863,9 @@ local function stepChatGroups(now: number, camPos: Vector3)
 				sp.rig:PivotTo(sp.baseCFrame * CFrame.Angles(0, swayYaw, 0))
 			end
 		end
+	end
+	if doSway then
+		nextChatSwayAt = now + 0.083
 	end
 end
 
@@ -1832,7 +2113,13 @@ local function cleanupPlotVisualsOnRebirth(plotIndex: number?)
 		elseif plotIndex ~= nil and vis.plotIndex == plotIndex then
 			local targetCf = resolveTargetCFrame(vis.data, vis.anim.hipOffset)
 			if targetCf then
-				vis.targetCFrame = targetCf
+				local plot = getPlot(vis.plotIndex)
+				local nextWaypoints = if plot
+					then buildPathWaypoints(plot, vis.currentCFrame.Position, targetCf, vis.data, vis.anim.hipOffset)
+					else { targetCf }
+				vis.waypoints = nextWaypoints
+				vis.waypointIdx = 1
+				vis.targetCFrame = nextWaypoints[#nextWaypoints]
 				vis.isMoving = true
 				setRigMotionState(vis, true)
 			end
@@ -1854,6 +2141,93 @@ local function cleanupPlotVisualsOnRebirth(plotIndex: number?)
 	syncEmployeeVisuals()
 	task.delay(0.25, syncEmployeeVisuals)
 	task.delay(0.9, syncEmployeeVisuals)
+end
+
+local function scheduleEmployeeSync()
+	if employeeSyncQueued then
+		return
+	end
+	employeeSyncQueued = true
+	task.defer(function()
+		employeeSyncQueued = false
+		if worldContainer then
+			syncEmployeeVisuals()
+		end
+	end)
+end
+
+local function hookPlotEmployeeSignals(plot: Model)
+	if hookedEmployeePlots[plot] then
+		return
+	end
+	hookedEmployeePlots[plot] = true
+	table.insert(plotSyncConns, plot:GetAttributeChangedSignal("ActiveEmployeeCount"):Connect(scheduleEmployeeSync))
+	table.insert(plotSyncConns, plot:GetAttributeChangedSignal("OwnerUserId"):Connect(scheduleEmployeeSync))
+	for _, cIdx in ipairs({ 1, 2, 3 }) do
+		local cFolder = findCounterFolderInPlot(plot, cIdx)
+		if cFolder then
+			table.insert(plotSyncConns, cFolder:GetAttributeChangedSignal("HasEmployee"):Connect(scheduleEmployeeSync))
+		end
+	end
+end
+
+local function clearPlotSyncSignals()
+	for _, conn in ipairs(plotSyncConns) do
+		conn:Disconnect()
+	end
+	table.clear(plotSyncConns)
+	table.clear(hookedEmployeePlots)
+	employeeSyncQueued = false
+end
+
+local function stepCustomerMovement(vis: ActiveVisual, step: number, now: number, applyBob: boolean)
+	if not vis.isMoving then
+		return
+	end
+	local currPos = vis.currentCFrame.Position
+	local wpList = vis.waypoints
+	local wpIdx = math.clamp(vis.waypointIdx, 1, math.max(1, #wpList))
+	local activeTarget = wpList[wpIdx] or vis.targetCFrame
+	local destPos = activeTarget.Position
+	local delta = destPos - currPos
+	local dist = delta.Magnitude
+
+	if dist <= step + 0.05 then
+		if wpIdx < #wpList then
+			vis.waypointIdx = wpIdx + 1
+			local nextWp = wpList[vis.waypointIdx]
+			local nextDelta = nextWp.Position - destPos
+			local flatDir = Vector3.new(nextDelta.X, 0, nextDelta.Z)
+			local facingCf = if flatDir.Magnitude > 0.01
+				then CFrame.lookAt(destPos, destPos + flatDir.Unit)
+				else activeTarget
+			vis.currentCFrame = facingCf
+			if applyBob then
+				local bobY = math.abs(math.sin(now * WALK_MICRO_BOB_FREQ + vis.bobPhase)) * WALK_MICRO_BOB_AMP
+				vis.rig:PivotTo(facingCf * CFrame.new(0, bobY, 0))
+			else
+				vis.rig:PivotTo(facingCf)
+			end
+		else
+			vis.currentCFrame = vis.targetCFrame
+			vis.isMoving = false
+			vis.rig:PivotTo(vis.currentCFrame)
+			setRigMotionState(vis, false)
+		end
+	else
+		local nextPos = currPos + delta.Unit * step
+		local flatDir = Vector3.new(delta.X, 0, delta.Z)
+		local facingCf = if flatDir.Magnitude > 0.01
+			then CFrame.lookAt(nextPos, nextPos + flatDir.Unit)
+			else CFrame.new(nextPos)
+		vis.currentCFrame = facingCf
+		if applyBob then
+			local bobY = math.abs(math.sin(now * WALK_MICRO_BOB_FREQ + vis.bobPhase)) * WALK_MICRO_BOB_AMP
+			vis.rig:PivotTo(facingCf * CFrame.new(0, bobY, 0))
+		else
+			vis.rig:PivotTo(facingCf)
+		end
+	end
 end
 
 function CustomerVisualController.init()
@@ -1912,6 +2286,23 @@ function CustomerVisualController.init()
 	end
 	syncEmployeeVisuals()
 
+	clearPlotSyncSignals()
+	local plotsFolder = Workspace:FindFirstChild("Plots")
+	if plotsFolder then
+		for idx = 1, 6 do
+			local plot = plotsFolder:FindFirstChild("Plot_" .. tostring(idx))
+			if plot and plot:IsA("Model") then
+				hookPlotEmployeeSignals(plot)
+			end
+		end
+		table.insert(plotSyncConns, plotsFolder.ChildAdded:Connect(function(child: Instance)
+			if child:IsA("Model") and string.sub(child.Name, 1, 5) == "Plot_" then
+				hookPlotEmployeeSignals(child)
+				scheduleEmployeeSync()
+			end
+		end))
+	end
+
 	local speed = CustomersConfig.WalkSpeedStudsPerSec
 	if renderConn then
 		renderConn:Disconnect()
@@ -1944,55 +2335,20 @@ function CustomerVisualController.init()
 				vis.lastStepAt = now
 				vis.nextThrottledStepAt = now + FAR_CUSTOMER_STEP_INTERVAL
 
-				updatePatienceVisual(vis, now)
-
-				if vis.isMoving then
-					local destPos = vis.targetCFrame.Position
-					local delta = destPos - currPos
-					local dist = delta.Magnitude
-					local step = speed * stepDt
-
-					if dist <= step + 0.05 then
-						vis.currentCFrame = vis.targetCFrame
-						vis.isMoving = false
-						vis.rig:PivotTo(vis.currentCFrame)
-						setRigMotionState(vis, false)
-					else
-						local nextPos = currPos + delta.Unit * step
-						local flatDir = Vector3.new(delta.X, 0, delta.Z)
-						local facingCf = if flatDir.Magnitude > 0.01
-							then CFrame.lookAt(nextPos, nextPos + flatDir.Unit)
-							else CFrame.new(nextPos)
-						vis.currentCFrame = facingCf
-						vis.rig:PivotTo(facingCf)
-					end
+				if distToCam <= 34.0 and (now - vis.lastPatienceUiAt) >= 0.10 then
+					vis.lastPatienceUiAt = now
+					updatePatienceVisual(vis, now)
 				end
+
+				stepCustomerMovement(vis, speed * stepDt, now, false)
 			else
 				vis.lastStepAt = now
-				updatePatienceVisual(vis, now)
-
-				if vis.isMoving then
-					local destPos = vis.targetCFrame.Position
-					local delta = destPos - currPos
-					local dist = delta.Magnitude
-					local step = speed * clampedDt
-
-					if dist <= step + 0.05 then
-						vis.currentCFrame = vis.targetCFrame
-						vis.isMoving = false
-						vis.rig:PivotTo(vis.currentCFrame)
-						setRigMotionState(vis, false)
-					else
-						local nextPos = currPos + delta.Unit * step
-						local flatDir = Vector3.new(delta.X, 0, delta.Z)
-						local facingCf = if flatDir.Magnitude > 0.01
-							then CFrame.lookAt(nextPos, nextPos + flatDir.Unit)
-							else CFrame.new(nextPos)
-						vis.currentCFrame = facingCf
-						local bobY = math.abs(math.sin(now * WALK_MICRO_BOB_FREQ + vis.bobPhase)) * WALK_MICRO_BOB_AMP
-						vis.rig:PivotTo(facingCf * CFrame.new(0, bobY, 0))
-					end
+				if distToCam <= 34.0 and (now - vis.lastPatienceUiAt) >= 0.10 then
+					vis.lastPatienceUiAt = now
+					updatePatienceVisual(vis, now)
 				end
+
+				stepCustomerMovement(vis, speed * clampedDt, now, true)
 			end
 		end
 
@@ -2017,6 +2373,12 @@ function CustomerVisualController.init()
 				continue
 			end
 			local distToCam = (w.pos - camPos).Magnitude
+			if distToCam > 185.0 then
+				setAmbientWalkerAnimPaused(w, true, now)
+			elseif distToCam < 175.0 then
+				setAmbientWalkerAnimPaused(w, false, now)
+			end
+
 			if distToCam <= ambientCullDist then
 				w.lastStepAt = now
 				stepAmbientWalker(w, now, clampedDt, true)
@@ -2073,6 +2435,7 @@ function CustomerVisualController.destroy()
 		renderConn:Disconnect()
 		renderConn = nil
 	end
+	clearPlotSyncSignals()
 	clearAmbientState()
 	for id in pairs(activeVisuals) do
 		removeVisual(id)

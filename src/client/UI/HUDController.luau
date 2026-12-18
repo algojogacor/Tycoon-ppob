@@ -36,8 +36,7 @@ local clockPill: Frame? = nil
 local clockLabel: TextLabel? = nil
 local surgePill: Frame? = nil
 local surgeLabel: TextLabel? = nil
-local restBadge: Frame? = nil
-local restBadgeLabel: TextLabel? = nil
+local restBadge: TextButton? = nil
 local eventBoostRow: Frame? = nil
 local seasonalEventPill: Frame? = nil
 local seasonalEventStroke: UIStroke? = nil
@@ -48,9 +47,9 @@ local hudRootRef: Frame? = nil
 local lastAnnouncedEventId: string? = nil
 local wasBoostActive = false
 
-local TOP_STRIP_BASE_WIDTH = 576
+local TOP_STRIP_BASE_WIDTH = 602
 local CLOCK_PILL_WIDTH = 156
-local REST_BADGE_WIDTH = 70
+local REST_BADGE_WIDTH = 96
 local ROW_GAP_PX = 5
 local currentStripWidth = TOP_STRIP_BASE_WIDTH
 local currentCenterScaleX = 0.5
@@ -65,6 +64,8 @@ local disruptionFixBtn: TextButton? = nil
 local sfxAudioBtn: TextButton? = nil
 local bgmAudioBtn: TextButton? = nil
 local serveBtn: TextButton? = nil
+local toggleLoketBtn: TextButton? = nil
+local toggleLoketStroke: UIStroke? = nil
 local upgradeDot: Frame? = nil
 local questBtn: TextButton? = nil
 local questClaimableDot: Frame? = nil
@@ -78,8 +79,11 @@ local offlineBanner: Frame? = nil
 local offlineSubLabel: TextLabel? = nil
 local offlineDismissToken = 0
 local lastOfflineBannerKey: string? = nil
+local shouldShowDisruptionBanner = false
+local shouldShowOfflineBanner = false
 
 local onServeRequested: (() -> ())? = nil
+local onToggleLoketOpenRequested: (() -> ())? = nil
 local onRenameRequested: (() -> ())? = nil
 local onShopRequested: (() -> ())? = nil
 local onQuestRequested: (() -> ())? = nil
@@ -100,6 +104,10 @@ local activeTopDisruption: ClientState.ActiveDisruption? = nil
 
 function HUDController.onServeButtonClicked(cb: () -> ())
 	onServeRequested = cb
+end
+
+function HUDController.onToggleLoketOpenClicked(cb: () -> ())
+	onToggleLoketOpenRequested = cb
 end
 
 function HUDController.onRenameButtonClicked(cb: () -> ())
@@ -250,19 +258,25 @@ local function layoutTopCenterStack()
 		end
 	end
 
+	local centerOpen = isAnyCenterModalOpen()
+
 	local objY = 10 + stripH + 6
 	if objectiveFrame then
+		objectiveFrame.Visible = not centerOpen
 		objectiveFrame.Size = UDim2.fromOffset(stripW, 38)
 		objectiveFrame.Position = UDim2.new(centerScaleX, centerOffsetX, 0, objY)
 	end
 
 	local disruptY = objY + 38 + 6
 	if disruptionBanner then
+		disruptionBanner.Visible = (not centerOpen) and shouldShowDisruptionBanner
 		disruptionBanner.Size = UDim2.fromOffset(stripW, 40)
 		disruptionBanner.Position = UDim2.new(centerScaleX, centerOffsetX, 0, disruptY)
 	end
 
 	if offlineBanner then
+		offlineBanner.Visible = (not centerOpen) and shouldShowOfflineBanner
+		offlineBanner.Size = UDim2.fromOffset(math.min(468, stripW), 66)
 		local bannerY = if disruptionBanner and disruptionBanner.Visible then (disruptY + 46) else disruptY
 		offlineBanner.Position = UDim2.new(centerScaleX, centerOffsetX, 0, bannerY)
 	end
@@ -277,25 +291,33 @@ local function updateTouchControlsForDrawer()
 		or isNameModalOpen
 		or isQuestModalOpen
 		or isRebirthModalOpen
-	if UserInputService.PreferredInput == Enum.PreferredInput.Touch then
+	if not anyOpen then
 		pcall(function()
-			GuiService.TouchControlsEnabled = not anyOpen
+			GuiService.TouchControlsEnabled = true
+		end)
+	elseif UserInputService.PreferredInput == Enum.PreferredInput.Touch then
+		pcall(function()
+			GuiService.TouchControlsEnabled = false
 		end)
 	end
 end
 
 local function refreshLeftDockVisibility()
+	local dockVisible = not (
+		isTransactionDrawerOpen
+		or isShopModalOpen
+		or isExchangeModalOpen
+		or isNameModalOpen
+		or isQuestModalOpen
+		or isRebirthModalOpen
+	)
 	if leftDock then
-		leftDock.Visible = not (
-			isTransactionDrawerOpen
-			or isShopModalOpen
-			or isExchangeModalOpen
-			or isNameModalOpen
-			or isQuestModalOpen
-			or isRebirthModalOpen
-		)
+		leftDock.Visible = dockVisible
 	end
-	updateToastPlacement()
+	if collectTrayBtn then
+		collectTrayBtn.Visible = dockVisible and (ClientState.getEmployeeTrayCash() > 0)
+	end
+	layoutTopCenterStack()
 end
 
 function HUDController.isTransactionModalOpen(): boolean
@@ -487,9 +509,9 @@ local function refreshDisruptionBanner()
 			disruptionFixBtn.Text = if tapTag ~= "" then ("PERBAIKI " .. tapTag) else "ATASI GANGGUAN!"
 		end
 
-		disruptionBanner.Visible = true
+		shouldShowDisruptionBanner = true
 	else
-		disruptionBanner.Visible = false
+		shouldShowDisruptionBanner = false
 	end
 	layoutTopCenterStack()
 end
@@ -515,7 +537,11 @@ local function refreshObjective()
 			or cust.state == "READY_HANDOVER"
 		)
 
-	if hasReady and cust then
+	if state.restMode == true then
+		serveBtn.BackgroundColor3 = Theme.Colors.DangerSoft
+		serveBtn.TextColor3 = Theme.Colors.Danger
+		serveBtn.Text = "LOKET\nTUTUP"
+	elseif hasReady and cust then
 		if isAtCashierZone then
 			serveBtn.BackgroundColor3 = Theme.Colors.Primary
 			serveBtn.TextColor3 = Theme.Colors.TextInverse
@@ -532,9 +558,9 @@ local function refreshObjective()
 	end
 
 	if state.restMode == true then
-		objectiveLabel.Text = "Mode ISTIRAHAT aktif — pelanggan baru dijeda. Selesaikan antrean tersisa atau tukar uang!"
-		objectiveFrame.BackgroundColor3 = Theme.Colors.WarnSoft
-		objectiveLabel.TextColor3 = Theme.Colors.GoldText
+		objectiveLabel.Text = "Loket sedang TUTUP (bebas penalti reputasi) — bebas keliling kampung atau tap 'BUKA LOKET' kapan saja!"
+		objectiveFrame.BackgroundColor3 = Theme.Colors.DangerSoft
+		objectiveLabel.TextColor3 = Theme.Colors.Danger
 	elseif state.upgrades.sign_level == 0 and state.cash >= 4000 then
 		objectiveLabel.Text = "Saldo cukup! Tap 'TOKO & UPGRADE' untuk pasang Spanduk Baru (Rp4.000)!"
 		objectiveFrame.BackgroundColor3 = Theme.Colors.GoldSoft
@@ -697,17 +723,34 @@ local function refreshTopBarM2(state: ClientState.SyncedState)
 		surgeLabel.TextColor3 = if hasSurge then Theme.Colors.GoldText else Theme.Colors.PrimaryDark
 	end
 
-	-- 3. Badge Status BUKA / ISTIRAHAT
-	if restBadge and restBadgeLabel then
-		local resting = state.restMode == true
+	-- 3. Badge Status BUKA / TUTUP & Tombol Grid Toggle Loket
+	local resting = state.restMode == true
+	if restBadge then
 		if resting then
-			restBadge.BackgroundColor3 = Theme.Colors.Warn
-			restBadgeLabel.Text = "ISTIRAHAT"
-			restBadgeLabel.TextColor3 = Theme.Colors.TextInverse
+			restBadge.BackgroundColor3 = Theme.Colors.Danger
+			restBadge.Text = "■ TUTUP"
+			restBadge.TextColor3 = Theme.Colors.TextInverse
 		else
 			restBadge.BackgroundColor3 = Theme.Colors.Primary
-			restBadgeLabel.Text = "● BUKA"
-			restBadgeLabel.TextColor3 = Theme.Colors.TextInverse
+			restBadge.Text = "● BUKA"
+			restBadge.TextColor3 = Theme.Colors.TextInverse
+		end
+	end
+	if toggleLoketBtn then
+		if resting then
+			toggleLoketBtn.BackgroundColor3 = Theme.Colors.Primary
+			toggleLoketBtn.TextColor3 = Theme.Colors.TextInverse
+			toggleLoketBtn.Text = "BUKA\nLOKET"
+			if toggleLoketStroke then
+				toggleLoketStroke.Color = Theme.Colors.PrimaryDark
+			end
+		else
+			toggleLoketBtn.BackgroundColor3 = Theme.Colors.WarnSoft
+			toggleLoketBtn.TextColor3 = Theme.Colors.Danger
+			toggleLoketBtn.Text = "TUTUP\nLOKET"
+			if toggleLoketStroke then
+				toggleLoketStroke.Color = Theme.Colors.Danger
+			end
 		end
 	end
 
@@ -749,13 +792,13 @@ function HUDController.showOfflineEarningsBanner(amount: number, offlineSeconds:
 		FormatUtil.formatRupiah(amount),
 		durText
 	)
-	offlineBanner.Visible = true
+	shouldShowOfflineBanner = true
 	layoutTopCenterStack()
 	AudioController.play("sfx_coin_reward")
 
 	task.delay(9.5, function()
 		if offlineDismissToken == myToken and offlineBanner then
-			offlineBanner.Visible = false
+			shouldShowOfflineBanner = false
 			layoutTopCenterStack()
 		end
 	end)
@@ -831,12 +874,13 @@ local function refreshHUD(state: ClientState.SyncedState)
 		end
 	end
 
-	-- Badge Ambil Komisi Pegawai bila employeeTrayCash > 0
+	-- Badge Ambil Komisi Pegawai bila employeeTrayCash > 0 & LeftDock terlihat
 	if collectTrayBtn then
 		local trayCash = ClientState.getEmployeeTrayCash()
-		collectTrayBtn.Visible = trayCash > 0
+		local dockVisible = if leftDock then leftDock.Visible else true
+		collectTrayBtn.Visible = dockVisible and (trayCash > 0)
 		if trayCash > 0 then
-			collectTrayBtn.Text = "KOMISI PEGAWAI\n+" .. FormatUtil.formatShortRupiah(trayCash)
+			collectTrayBtn.Text = "KOMISI PEGAWAI +" .. FormatUtil.formatShortRupiah(trayCash)
 		end
 	end
 
@@ -953,11 +997,11 @@ function HUDController.init(): ScreenGui
 	Theme.attachResponsiveScale(root)
 
 	-- =========================================================================
-	-- 1. Top-Left Card: Identitas Loket, Saldo Komisi & Reputasi (264x96)
+	-- 1. Top-Left Card: Identitas Loket, Saldo Komisi & Reputasi (264x98)
 	-- =========================================================================
 	local statsCard = Instance.new("Frame")
 	statsCard.Name = "StatsCard"
-	statsCard.Size = UDim2.fromOffset(264, 96)
+	statsCard.Size = UDim2.fromOffset(264, 98)
 	statsCard.Position = UDim2.new(0.014, 0, 0, 10)
 	statsCard.BackgroundColor3 = Theme.Colors.Surface
 	statsCard.BorderSizePixel = 0
@@ -968,7 +1012,7 @@ function HUDController.init(): ScreenGui
 
 	local badgePill = Instance.new("TextButton")
 	badgePill.Name = "PlotBadgePill"
-	badgePill.Size = UDim2.new(1, 0, 0, 22)
+	badgePill.Size = UDim2.new(1, 0, 0, 26)
 	badgePill.BackgroundColor3 = Theme.Colors.GoldSoft
 	badgePill.Text = ""
 	badgePill.AutoButtonColor = true
@@ -996,7 +1040,7 @@ function HUDController.init(): ScreenGui
 
 	local topRow = Instance.new("Frame")
 	topRow.Size = UDim2.new(1, 0, 0, 16)
-	topRow.Position = UDim2.new(0, 0, 0, 24)
+	topRow.Position = UDim2.new(0, 0, 0, 28)
 	topRow.BackgroundTransparency = 1
 	topRow.Parent = statsCard
 
@@ -1026,7 +1070,7 @@ function HUDController.init(): ScreenGui
 	local cashLbl = Instance.new("TextLabel")
 	cashLbl.Name = "CashValue"
 	cashLbl.Size = UDim2.new(1, 0, 0, 24)
-	cashLbl.Position = UDim2.new(0, 0, 0, 38)
+	cashLbl.Position = UDim2.new(0, 0, 0, 42)
 	cashLbl.BackgroundTransparency = 1
 	cashLbl.Text = "Rp0"
 	cashLbl.TextColor3 = Theme.Colors.PrimaryDark
@@ -1039,7 +1083,7 @@ function HUDController.init(): ScreenGui
 	local repLbl = Instance.new("TextLabel")
 	repLbl.Name = "ReputationValue"
 	repLbl.Size = UDim2.new(1, 0, 0, 16)
-	repLbl.Position = UDim2.new(0, 0, 0, 64)
+	repLbl.Position = UDim2.new(0, 0, 0, 66)
 	repLbl.BackgroundTransparency = 1
 	repLbl.Text = "★ Reputasi 0"
 	repLbl.TextColor3 = Theme.Colors.GoldText
@@ -1130,28 +1174,30 @@ function HUDController.init(): ScreenGui
 	sLbl.Parent = sPill
 	surgeLabel = sLbl
 
-	local rBadge = Instance.new("Frame")
+	local rBadge = Instance.new("TextButton")
 	rBadge.Name = "RestModeBadge"
 	rBadge.Size = UDim2.fromOffset(REST_BADGE_WIDTH, 30)
 	rBadge.BackgroundColor3 = Theme.Colors.Primary
+	rBadge.AutoButtonColor = true
+	rBadge.AutoLocalize = false
+	rBadge.RichText = false
+	rBadge.Text = "● BUKA"
+	rBadge.TextColor3 = Theme.Colors.TextInverse
+	rBadge.Font = Theme.Fonts.Heading
+	rBadge.TextSize = 12
+	rBadge.TextTruncate = Enum.TextTruncate.AtEnd
 	rBadge.BorderSizePixel = 0
 	rBadge.LayoutOrder = 3
 	rBadge.Parent = topInfoRow
 	Theme.addCorner(rBadge, 9)
+	Theme.addPadding(rBadge, 0, 0, 6, 6)
+	rBadge.MouseButton1Click:Connect(function()
+		AudioController.play("sfx_ui_click")
+		if onToggleLoketOpenRequested then
+			onToggleLoketOpenRequested()
+		end
+	end)
 	restBadge = rBadge
-
-	local rLbl = Instance.new("TextLabel")
-	rLbl.Name = "RestModeText"
-	rLbl.Size = UDim2.fromScale(1, 1)
-	rLbl.BackgroundTransparency = 1
-	rLbl.AutoLocalize = false
-	rLbl.RichText = false
-	rLbl.Text = "● BUKA"
-	rLbl.TextColor3 = Theme.Colors.TextInverse
-	rLbl.Font = Theme.Fonts.Heading
-	rLbl.TextSize = 11
-	rLbl.Parent = rBadge
-	restBadgeLabel = rLbl
 
 	-- Sub-baris 2A-2 (Kondisional di dalam TopInfoStrip): Event Musiman + Countdown 2x Komisi Boost (MM:SS)
 	local subRow = Instance.new("Frame")
@@ -1264,7 +1310,7 @@ function HUDController.init(): ScreenGui
 	dBanner.Parent = root
 	Theme.addCorner(dBanner, 11)
 	Theme.addStroke(dBanner, Theme.Colors.Danger, 1.8)
-	Theme.addPadding(dBanner, 4, 4, 12, 6)
+	Theme.addPadding(dBanner, 2, 2, 12, 6)
 	disruptionBanner = dBanner
 
 	local dText = Instance.new("TextLabel")
@@ -1284,7 +1330,7 @@ function HUDController.init(): ScreenGui
 	local fixBtn = Theme.createButton({
 		Name = "FixDisruptionBtn",
 		Text = "ATASI GANGGUAN!",
-		Size = UDim2.fromOffset(148, 32),
+		Size = UDim2.fromOffset(148, 36),
 		Position = UDim2.new(1, 0, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.Danger,
@@ -1390,30 +1436,33 @@ function HUDController.init(): ScreenGui
 	if rootScaleInst and rootScaleInst:IsA("UIScale") then
 		rootScaleInst:GetPropertyChangedSignal("Scale"):Connect(layoutTopCenterStack)
 	end
+	UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(updateTouchControlsForDrawer)
 	layoutTopCenterStack()
 
 	-- =========================================================================
-	-- 4. Left Dock (top-anchored aman di bawah StatsCard Y=112, muat rapi di iPhone SE 568x320!)
+	-- 4. Left Dock: Grid 2 kolom kompak (264x138, Y = 112..250 aman di atas thumbstick HP!)
 	-- =========================================================================
 	local dock = Instance.new("Frame")
 	dock.Name = "LeftDock"
-	dock.Size = UDim2.fromOffset(138, 286)
+	dock.Size = UDim2.fromOffset(264, 138)
 	dock.Position = UDim2.new(0.014, 0, 0, 112)
 	dock.AnchorPoint = Vector2.new(0, 0)
 	dock.BackgroundTransparency = 1
 	dock.Parent = root
 	leftDock = dock
 
-	local dockLayout = Instance.new("UIListLayout")
-	dockLayout.FillDirection = Enum.FillDirection.Vertical
-	dockLayout.Padding = UDim.new(0, 5)
+	local dockLayout = Instance.new("UIGridLayout")
+	dockLayout.CellSize = UDim2.fromOffset(129, 42)
+	dockLayout.CellPadding = UDim2.fromOffset(6, 6)
+	dockLayout.FillDirection = Enum.FillDirection.Horizontal
+	dockLayout.FillDirectionMaxCells = 2
 	dockLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	dockLayout.Parent = dock
 
 	local serveButton = Theme.createButton({
 		Name = "QuickServeBtn",
 		Text = "LOKET 1\n(Tunggu)",
-		Size = UDim2.fromOffset(134, 44),
+		Size = UDim2.fromOffset(129, 42),
 		BgColor = Theme.Colors.SurfaceWhite,
 		TextColor = Theme.Colors.TextMuted,
 		Font = Theme.Fonts.Heading,
@@ -1431,17 +1480,40 @@ function HUDController.init(): ScreenGui
 	end)
 	serveBtn = serveButton
 
+	local toggleLoketButton = Theme.createButton({
+		Name = "ToggleLoketOpenBtn",
+		Text = "TUTUP\nLOKET",
+		Size = UDim2.fromOffset(129, 42),
+		BgColor = Theme.Colors.WarnSoft,
+		TextColor = Theme.Colors.Danger,
+		Font = Theme.Fonts.Heading,
+		TextSize = 12,
+		Radius = 11,
+		LayoutOrder = 2,
+		Parent = dock,
+	})
+	toggleLoketButton.AutoLocalize = false
+	toggleLoketButton.RichText = false
+	toggleLoketStroke = Theme.addStroke(toggleLoketButton, Theme.Colors.Danger, 1.5)
+	toggleLoketButton.MouseButton1Click:Connect(function()
+		AudioController.play("sfx_ui_click")
+		if onToggleLoketOpenRequested then
+			onToggleLoketOpenRequested()
+		end
+	end)
+	toggleLoketBtn = toggleLoketButton
+
 	-- Tetap gunakan nama "UpgradeMenuBtn" agar tombol "Toko & Upgrade" kompatibel penuh dengan QA
 	local shopButton = Theme.createButton({
 		Name = "UpgradeMenuBtn",
 		Text = "TOKO &\nUPGRADE",
-		Size = UDim2.fromOffset(134, 44),
+		Size = UDim2.fromOffset(129, 42),
 		BgColor = Theme.Colors.Gold,
 		TextColor = Theme.Colors.TextMain,
 		Font = Theme.Fonts.Heading,
 		TextSize = 12,
 		Radius = 11,
-		LayoutOrder = 2,
+		LayoutOrder = 3,
 		Parent = dock,
 	})
 	Theme.addStroke(shopButton, Color3.fromRGB(186, 128, 0), 1.5)
@@ -1470,14 +1542,14 @@ function HUDController.init(): ScreenGui
 	-- Tombol M3: MISI & WARGA (dengan QuestClaimableDot hijau/emas)
 	local misiButton = Theme.createButton({
 		Name = "MisiWargaBtn",
-		Text = "MISI & WARGA",
-		Size = UDim2.fromOffset(134, 42),
+		Text = "MISI &\nWARGA",
+		Size = UDim2.fromOffset(129, 42),
 		BgColor = Theme.Colors.PrimarySoft,
 		TextColor = Theme.Colors.PrimaryDark,
 		Font = Theme.Fonts.Heading,
 		TextSize = 12,
 		Radius = 11,
-		LayoutOrder = 3,
+		LayoutOrder = 4,
 		Parent = dock,
 	})
 	misiButton.AutoLocalize = false
@@ -1510,13 +1582,13 @@ function HUDController.init(): ScreenGui
 	local rebirthButton = Theme.createButton({
 		Name = "RebirthMenuBtn",
 		Text = "REBIRTH\nLv.0 Pemula",
-		Size = UDim2.fromOffset(134, 42),
+		Size = UDim2.fromOffset(129, 42),
 		BgColor = Theme.Colors.SurfaceWhite,
 		TextColor = Theme.Colors.TextMain,
 		Font = Theme.Fonts.Heading,
 		TextSize = 12,
 		Radius = 11,
-		LayoutOrder = 4,
+		LayoutOrder = 5,
 		Parent = dock,
 	})
 	rebirthButton.AutoLocalize = false
@@ -1547,31 +1619,32 @@ function HUDController.init(): ScreenGui
 
 	local renameDockBtn = Theme.createButton({
 		Name = "RenameLoketBtn",
-		Text = "NAMA LOKET",
-		Size = UDim2.fromOffset(134, 38),
+		Text = "NAMA\nLOKET",
+		Size = UDim2.fromOffset(129, 42),
 		BgColor = Theme.Colors.SurfaceWhite,
 		TextColor = Theme.Colors.PrimaryDark,
-		Font = Theme.Fonts.Heading,
-		TextSize = 12,
-		Radius = 10,
-		LayoutOrder = 5,
-		Parent = dock,
-	})
-	Theme.addStroke(renameDockBtn, Theme.Colors.Primary, 1.4)
-	renameDockBtn.MouseButton1Click:Connect(triggerRenameModal)
-
-	-- Badge Ambil Komisi Pegawai (hanya muncul bila employeeTrayCash > 0)
-	local trayBtn = Theme.createButton({
-		Name = "CollectTrayBtn",
-		Text = "KOMISI PEGAWAI\n+Rp0",
-		Size = UDim2.fromOffset(134, 42),
-		BgColor = Theme.Colors.Primary,
-		TextColor = Theme.Colors.TextInverse,
 		Font = Theme.Fonts.Heading,
 		TextSize = 12,
 		Radius = 11,
 		LayoutOrder = 6,
 		Parent = dock,
+	})
+	Theme.addStroke(renameDockBtn, Theme.Colors.Primary, 1.4)
+	renameDockBtn.MouseButton1Click:Connect(triggerRenameModal)
+
+	-- Badge Ambil Komisi Pegawai di luar UIGridLayout, tepat di bawah LeftDock (Y=256)
+	local trayBtn = Theme.createButton({
+		Name = "CollectTrayBtn",
+		Text = "KOMISI PEGAWAI +Rp0",
+		Size = UDim2.fromOffset(264, 40),
+		Position = UDim2.new(0.014, 0, 0, 256),
+		AnchorPoint = Vector2.new(0, 0),
+		BgColor = Theme.Colors.Primary,
+		TextColor = Theme.Colors.TextInverse,
+		Font = Theme.Fonts.Heading,
+		TextSize = 12,
+		Radius = 11,
+		Parent = root,
 	})
 	trayBtn.Visible = false
 	Theme.addStroke(trayBtn, Theme.Colors.Gold, 2)
@@ -1656,7 +1729,7 @@ function HUDController.init(): ScreenGui
 	offDismissBtn.MouseButton1Click:Connect(function()
 		AudioController.play("sfx_ui_click")
 		offlineDismissToken += 1
-		offBanner.Visible = false
+		shouldShowOfflineBanner = false
 		layoutTopCenterStack()
 	end)
 
@@ -1669,6 +1742,7 @@ function HUDController.init(): ScreenGui
 	toasts.Position = UDim2.new(0.5, 0, 0, 96)
 	toasts.AnchorPoint = Vector2.new(0.5, 0)
 	toasts.BackgroundTransparency = 1
+	toasts.ZIndex = 35
 	toasts.Parent = root
 	toastContainer = toasts
 

@@ -359,6 +359,32 @@ function DisruptionService.clearAllDisruptions(plotIndex: number)
 	end
 end
 
+function DisruptionService.clearCounterDisruptions(plotIndex: number, counterIndex: number?)
+	local pState = plotStates[plotIndex]
+	if not pState then
+		return
+	end
+	local clearedAny = false
+	for _, kindName in ipairs({ "PC_STALLED", "PRINTER_JAMMED" }) do
+		local info = pState.active[kindName]
+		if info and (counterIndex == nil or info.counterIndex == counterIndex) then
+			local cIdx = info.counterIndex
+			pState.active[kindName] = nil
+			clearVisualsForDisruption(plotIndex, kindName :: DisruptionKind, cIdx)
+			if isRealPlayer(pState.owner) and pState.owner.Parent then
+				fireFX(pState.owner, "disruption_fixed", plotIndex, cIdx, {
+					kind = kindName,
+					clearedByLeave = true,
+				})
+			end
+			clearedAny = true
+		end
+	end
+	if clearedAny and pState.owner.Parent then
+		notifyChanged(pState.owner, plotIndex)
+	end
+end
+
 function DisruptionService.onDisruptionFixed(callback: (Player, number, DisruptionKind, number) -> ())
 	table.insert(fixedListeners, callback)
 end

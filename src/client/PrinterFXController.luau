@@ -19,6 +19,7 @@ local ClientState = require(script.Parent.ClientState)
 local PrinterFXController = {}
 
 local activeReceipts: { [string]: Model } = {}
+local lastPrinterJamAt: { [string]: number } = {}
 
 local function getKey(plotIndex: number, counterIndex: number): string
 	return tostring(plotIndex) .. "_" .. tostring(counterIndex)
@@ -31,6 +32,40 @@ local function getPlotModel(plotIndex: number): Model?
 		return plot
 	end
 	return nil
+end
+
+local function isPlotNearCamera(plotIndex: number, maxDist: number): boolean
+	if plotIndex <= 0 then
+		return true
+	end
+	local plot = getPlotModel(plotIndex)
+	if not plot then
+		return false
+	end
+	local plotPos = if plot.PrimaryPart then plot.PrimaryPart.Position else plot:GetPivot().Position
+	local cam = Workspace.CurrentCamera
+	if cam then
+		return (cam.CFrame.Position - plotPos).Magnitude <= maxDist
+	end
+	local lp = Players.LocalPlayer
+	local char = lp and lp.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hrp and hrp:IsA("BasePart") then
+		return (hrp.Position - plotPos).Magnitude <= maxDist
+	end
+	return false
+end
+
+local function clearPlotReceipts(plotIndex: number)
+	local prefix = tostring(plotIndex) .. "_"
+	for key, receipt in pairs(activeReceipts) do
+		if string.sub(key, 1, #prefix) == prefix then
+			activeReceipts[key] = nil
+			if receipt and receipt.Parent then
+				receipt:Destroy()
+			end
+		end
+	end
 end
 
 local function getCounterParts(plotIndex: number, counterIndex: number): (Model?, BasePart?, BasePart?)
@@ -238,7 +273,8 @@ local function spawnFloatingPopup(
 	mainColor: Color3,
 	subText: string?,
 	subColor: Color3?,
-	widthPx: number?
+	_widthPx: number?,
+	isOwnPlot: boolean?
 )
 	local anchor = Instance.new("Part")
 	anchor.Name = "CashPopupAnchor"
@@ -251,10 +287,11 @@ local function spawnFloatingPopup(
 	anchor.CFrame = CFrame.new(worldPos)
 	anchor.Parent = Workspace
 
+	local own = isOwnPlot == true
 	local bb = Instance.new("BillboardGui")
-	bb.Size = UDim2.fromOffset(widthPx or 200, 62)
-	bb.AlwaysOnTop = true
-	bb.MaxDistance = 85
+	bb.Size = UDim2.fromScale(4.2, 1.25)
+	bb.AlwaysOnTop = own
+	bb.MaxDistance = if own then 65 else 36
 	bb.Adornee = anchor
 	bb.Parent = anchor
 
@@ -326,7 +363,7 @@ local function resolveEffectWorldPos(plotIndex: number, counterIndex: number, pr
 	return nil
 end
 
-local function spawnCashPopup(plotIndex: number, counterIndex: number, totalCash: number, tip: number)
+local function spawnCashPopup(plotIndex: number, counterIndex: number, totalCash: number, tip: number, isOwnPlot: boolean)
 	local _, customerSpot = getCounterParts(plotIndex, counterIndex)
 	if not customerSpot then
 		return
@@ -337,7 +374,9 @@ local function spawnCashPopup(plotIndex: number, counterIndex: number, totalCash
 		"+" .. FormatUtil.formatRupiah(totalCash),
 		Color3.fromRGB(38, 212, 134),
 		tipText,
-		Color3.fromRGB(255, 210, 72)
+		Color3.fromRGB(255, 210, 72),
+		nil,
+		isOwnPlot
 	)
 end
 
@@ -353,9 +392,14 @@ local function handleDotMatrixStart(plotIndex: number, counterIndex: number, dur
 		return
 	end
 
+	local isOwnPlot = ClientState.getMyPlotIndex() == plotIndex
 	setPrinterLedColor(printer, Color3.fromRGB(245, 178, 38))
-	if ClientState.getMyPlotIndex() == plotIndex and payload.isEmployee ~= true then
+	if isOwnPlot and payload.isEmployee ~= true then
 		AudioController.play("sfx_dotmatrix_print")
+	end
+
+	if not isOwnPlot and not isPlotNearCamera(plotIndex, 85) then
+		return
 	end
 
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
@@ -435,9 +479,21 @@ local function handleHandover(plotIndex: number, counterIndex: number, payload: 
 	local receipt = activeReceipts[key]
 	activeReceipts[key] = nil
 
-	if ClientState.getMyPlotIndex() == plotIndex and payload.isEmployee ~= true then
-		AudioController.play("sfx_paper_tear")
-		AudioController.play("sfx_coin_reward")
+	local isOwnPlot = ClientState.getMyPlotIndex() == plotIndex
+	if isOwnPlot then
+		AudioController.stop("sfx_dotmatrix_print")
+		if payload.isEmployee ~= true then
+			AudioController.play("sfx_paper_tear")
+			AudioController.play("sfx_coin_reward")
+		end
+	end
+
+	local nearFx = isOwnPlot or isPlotNearCamera(plotIndex, 85)
+	if not nearFx then
+		if receipt and receipt.Parent then
+			receipt:Destroy()
+		end
+		return
 	end
 
 	local _, customerSpot = getCounterParts(plotIndex, counterIndex)
@@ -477,7 +533,7 @@ local function handleHandover(plotIndex: number, counterIndex: number, payload: 
 	local totalCash = tonumber(payload.totalCashEarned) or 0
 	local tip = tonumber(payload.tip) or 0
 	if totalCash > 0 then
-		spawnCashPopup(plotIndex, counterIndex, totalCash, tip)
+		spawnCashPopup(plotIndex, counterIndex, totalCash, tip, isOwnPlot)
 	end
 end
 
@@ -520,12 +576,26 @@ function PrinterFXController.init()
 			if isOwnPlot then
 				AudioController.play("sfx_cash_drawer")
 			end
+		elseif kind == "loket_closed" then
+			clearPlotReceipts(plotIndex)
+			if isOwnPlot then
+				AudioController.stop("sfx_dotmatrix_print")
+			end
 		elseif kind == "paper_jam" or kind == "printer_jammed" or (kind == "disruption_started" and payload.kind == "PRINTER_JAMMED") then
 			local printer = getCounterParts(plotIndex, counterIndex)
 			setPrinterLedColor(printer, Color3.fromRGB(224, 52, 52))
 			if isOwnPlot then
 				AudioController.stop("sfx_dotmatrix_print")
-				AudioController.play("sfx_printer_jam")
+				local jamKey = getKey(plotIndex, counterIndex)
+				local now = os.clock()
+				if kind == "printer_jammed" then
+					lastPrinterJamAt[jamKey] = now
+					AudioController.play("sfx_printer_jam")
+				elseif kind == "paper_jam" then
+					if (now - (lastPrinterJamAt[jamKey] or 0)) > 0.6 then
+						AudioController.play("sfx_printer_jam")
+					end
+				end
 			end
 		elseif kind == "fraud_scammed" then
 			if isOwnPlot then
@@ -535,7 +605,8 @@ function PrinterFXController.init()
 			if kind == "router_down" or payload.kind == "ROUTER_DOWN" then
 				setPlotRouterLedColor(plotIndex, Color3.fromRGB(224, 52, 52))
 			end
-			if isOwnPlot then
+			local isInfra = (kind == "router_down" or kind == "mcb_jeglek" or payload.kind == "ROUTER_DOWN" or payload.kind == "MCB_JEGLEK")
+			if isOwnPlot and (not isInfra or isPlotNearCamera(plotIndex, 75)) then
 				AudioController.play("sfx_pc_lag")
 			end
 		elseif kind == "disruption_fixed" then
@@ -549,16 +620,20 @@ function PrinterFXController.init()
 			if isOwnPlot then
 				AudioController.play("sfx_coin_reward")
 			end
-			local _, customerSpot = getCounterParts(plotIndex, counterIndex)
-			if customerSpot then
-				emitBurstParticles(customerSpot.Position + Vector3.new(0, 4.2, 0), Color3.fromRGB(46, 212, 134), Color3.fromRGB(255, 224, 92), 10)
-				spawnFloatingPopup(
-					customerSpot.Position + Vector3.new(0, 5.1, 0),
-					"MODUSAN DITOLAK!",
-					Color3.fromRGB(38, 212, 134),
-					"+Reputasi Amanah",
-					Color3.fromRGB(255, 216, 76)
-				)
+			if isOwnPlot or isPlotNearCamera(plotIndex, 85) then
+				local _, customerSpot = getCounterParts(plotIndex, counterIndex)
+				if customerSpot then
+					emitBurstParticles(customerSpot.Position + Vector3.new(0, 4.2, 0), Color3.fromRGB(46, 212, 134), Color3.fromRGB(255, 224, 92), 10)
+					spawnFloatingPopup(
+						customerSpot.Position + Vector3.new(0, 5.1, 0),
+						"MODUSAN DITOLAK!",
+						Color3.fromRGB(38, 212, 134),
+						"+Reputasi Amanah",
+						Color3.fromRGB(255, 216, 76),
+						nil,
+						isOwnPlot
+					)
+				end
 			end
 		elseif kind == "vip_spawned" then
 			if isOwnPlot then
@@ -572,18 +647,22 @@ function PrinterFXController.init()
 			if isOwnPlot then
 				AudioController.play("sfx_coin_reward")
 			end
-			local amt = tonumber(payload.amount) or tonumber(payload.totalCash) or 0
-			local _, customerSpot, cashTrayAnchor = getCounterParts(plotIndex, counterIndex)
-			local anchorPart = cashTrayAnchor or customerSpot
-			if anchorPart and amt > 0 then
-				emitBurstParticles(anchorPart.Position + Vector3.new(0, 1.8, 0), Color3.fromRGB(255, 210, 68), Color3.fromRGB(38, 212, 134), 12)
-				spawnFloatingPopup(
-					anchorPart.Position + Vector3.new(0, 3.0, 0),
-					"+" .. FormatUtil.formatRupiah(amt),
-					Color3.fromRGB(255, 214, 72),
-					"Komisi Pegawai Diambil!",
-					Color3.fromRGB(38, 212, 134)
-				)
+			if isOwnPlot or isPlotNearCamera(plotIndex, 85) then
+				local amt = tonumber(payload.amount) or tonumber(payload.totalCash) or 0
+				local _, customerSpot, cashTrayAnchor = getCounterParts(plotIndex, counterIndex)
+				local anchorPart = cashTrayAnchor or customerSpot
+				if anchorPart and amt > 0 then
+					emitBurstParticles(anchorPart.Position + Vector3.new(0, 1.8, 0), Color3.fromRGB(255, 210, 68), Color3.fromRGB(38, 212, 134), 12)
+					spawnFloatingPopup(
+						anchorPart.Position + Vector3.new(0, 3.0, 0),
+						"+" .. FormatUtil.formatRupiah(amt),
+						Color3.fromRGB(255, 214, 72),
+						"Komisi Pegawai Diambil!",
+						Color3.fromRGB(38, 212, 134),
+						nil,
+						isOwnPlot
+					)
+				end
 			end
 		elseif kind == "golden_receipt_unlocked" then
 			local forSelf = isOwnPlot or plotIndex == 0
@@ -591,92 +670,103 @@ function PrinterFXController.init()
 				AudioController.play("sfx_vip_spawn")
 				AudioController.play("sfx_coin_reward")
 			end
-			local fxPos = resolveEffectWorldPos(plotIndex, counterIndex, false)
-			if fxPos then
-				emitBurstParticles(fxPos, Color3.fromRGB(255, 214, 52), Color3.fromRGB(38, 212, 134), 22)
-				local archLabel = if typeof(payload.title) == "string" and payload.title ~= ""
-					then payload.title
-					elseif typeof(payload.roleLabel) == "string" and payload.roleLabel ~= "" then payload.roleLabel
-					elseif typeof(payload.archetypeName) == "string" and payload.archetypeName ~= "" then payload.archetypeName
-					elseif typeof(payload.displayName) == "string" and payload.displayName ~= "" then payload.displayName
-					else "Buku Warga Kampung"
-				spawnFloatingPopup(
-					fxPos + Vector3.new(0, 0.7, 0),
-					"★ STRUK EMAS BARU! (+1% Komisi)",
-					Color3.fromRGB(255, 216, 56),
-					archLabel,
-					Color3.fromRGB(160, 248, 206),
-					300
-				)
+			if forSelf or isPlotNearCamera(plotIndex, 85) then
+				local fxPos = resolveEffectWorldPos(plotIndex, counterIndex, false)
+				if fxPos then
+					emitBurstParticles(fxPos, Color3.fromRGB(255, 214, 52), Color3.fromRGB(38, 212, 134), 22)
+					local archLabel = if typeof(payload.title) == "string" and payload.title ~= ""
+						then payload.title
+						elseif typeof(payload.roleLabel) == "string" and payload.roleLabel ~= "" then payload.roleLabel
+						elseif typeof(payload.archetypeName) == "string" and payload.archetypeName ~= "" then payload.archetypeName
+						elseif typeof(payload.displayName) == "string" and payload.displayName ~= "" then payload.displayName
+						else "Buku Warga Kampung"
+					spawnFloatingPopup(
+						fxPos + Vector3.new(0, 0.7, 0),
+						"★ STRUK EMAS BARU! (+1% Komisi)",
+						Color3.fromRGB(255, 216, 56),
+						archLabel,
+						Color3.fromRGB(160, 248, 206),
+						300,
+						forSelf
+					)
+				end
 			end
 		elseif kind == "rebirth_completed" then
 			local forSelf = isOwnPlot or plotIndex == 0
+			clearPlotReceipts(plotIndex)
 			if forSelf then
+				AudioController.stop("sfx_dotmatrix_print")
 				AudioController.play("sfx_upgrade_buy")
 				AudioController.play("sfx_vip_spawn")
 			end
-			local fxPos = resolveEffectWorldPos(plotIndex, 1, forSelf)
-			if fxPos then
-				emitBurstParticles(fxPos, Color3.fromRGB(255, 212, 56), Color3.fromRGB(34, 208, 132), 26)
-				task.delay(0.25, function()
-					emitBurstParticles(fxPos + Vector3.new(0, 1.0, 0), Color3.fromRGB(255, 244, 180), Color3.fromRGB(255, 190, 28), 18)
-				end)
-				local rTitle = if typeof(payload.rebirthTitle) == "string" and payload.rebirthTitle ~= ""
-					then payload.rebirthTitle
-					elseif typeof(payload.title) == "string" and payload.title ~= "" then payload.title
-					else ClientState.getRebirthTitle()
-				local rMult = tonumber(payload.rebirthMultiplier) or tonumber(payload.multiplier) or ClientState.getRebirthMultiplier()
-				spawnFloatingPopup(
-					fxPos + Vector3.new(0, 0.8, 0),
-					"REBIRTH BERHASIL! " .. string.upper(rTitle),
-					Color3.fromRGB(255, 218, 62),
-					string.format("Komisi Permanen ×%.2f!", rMult),
-					Color3.fromRGB(142, 248, 198),
-					320
-				)
+			if forSelf or isPlotNearCamera(plotIndex, 85) then
+				local fxPos = resolveEffectWorldPos(plotIndex, 1, forSelf)
+				if fxPos then
+					emitBurstParticles(fxPos, Color3.fromRGB(255, 212, 56), Color3.fromRGB(34, 208, 132), 26)
+					task.delay(0.25, function()
+						emitBurstParticles(fxPos + Vector3.new(0, 1.0, 0), Color3.fromRGB(255, 244, 180), Color3.fromRGB(255, 190, 28), 18)
+					end)
+					local rTitle = if typeof(payload.rebirthTitle) == "string" and payload.rebirthTitle ~= ""
+						then payload.rebirthTitle
+						elseif typeof(payload.title) == "string" and payload.title ~= "" then payload.title
+						else ClientState.getRebirthTitle()
+					local rMult = tonumber(payload.rebirthMultiplier) or tonumber(payload.multiplier) or ClientState.getRebirthMultiplier()
+					spawnFloatingPopup(
+						fxPos + Vector3.new(0, 0.8, 0),
+						"REBIRTH BERHASIL! " .. string.upper(rTitle),
+						Color3.fromRGB(255, 218, 62),
+						string.format("Komisi Permanen ×%.2f!", rMult),
+						Color3.fromRGB(142, 248, 198),
+						320,
+						forSelf
+					)
+				end
 			end
 		elseif kind == "quest_claimed" then
 			local forSelf = isOwnPlot or plotIndex == 0
 			if forSelf then
 				AudioController.play("sfx_coin_reward")
 			end
-			local fxPos = resolveEffectWorldPos(plotIndex, counterIndex, forSelf)
-			if fxPos then
-				emitBurstParticles(fxPos, Color3.fromRGB(38, 212, 134), Color3.fromRGB(255, 214, 68), 14)
-				local rewardCash = tonumber(payload.rewardCash) or tonumber(payload.cash) or 0
-				local rewardRep = tonumber(payload.rewardRep) or tonumber(payload.reputation) or 0
-				local boostSec = tonumber(payload.boostSec) or 0
-				local isPromoCode = typeof(payload.code) == "string" and payload.code ~= ""
-				local mainTxt: string
-				if isPromoCode then
-					mainTxt = if rewardCash > 0
-						then ("KODE PROMO! +" .. FormatUtil.formatRupiah(rewardCash))
-						else "KODE PROMO BERHASIL!"
-				elseif rewardCash > 0 then
-					mainTxt = "MISI SELESAI! +" .. FormatUtil.formatRupiah(rewardCash)
-				else
-					mainTxt = "MISI SELESAI!"
+			if forSelf or isPlotNearCamera(plotIndex, 85) then
+				local fxPos = resolveEffectWorldPos(plotIndex, counterIndex, forSelf)
+				if fxPos then
+					emitBurstParticles(fxPos, Color3.fromRGB(38, 212, 134), Color3.fromRGB(255, 214, 68), 14)
+					local rewardCash = tonumber(payload.rewardCash) or tonumber(payload.cash) or 0
+					local rewardRep = tonumber(payload.rewardRep) or tonumber(payload.reputation) or 0
+					local boostSec = tonumber(payload.boostSec) or 0
+					local isPromoCode = typeof(payload.code) == "string" and payload.code ~= ""
+					local mainTxt: string
+					if isPromoCode then
+						mainTxt = if rewardCash > 0
+							then ("KODE PROMO! +" .. FormatUtil.formatRupiah(rewardCash))
+							else "KODE PROMO BERHASIL!"
+					elseif rewardCash > 0 then
+						mainTxt = "MISI SELESAI! +" .. FormatUtil.formatRupiah(rewardCash)
+					else
+						mainTxt = "MISI SELESAI!"
+					end
+					local subTxt: string
+					if boostSec > 0 then
+						subTxt = string.format("Boost Komisi 2x (%d Menit)!", math.max(1, math.floor(boostSec / 60)))
+					elseif rewardRep > 0 then
+						subTxt = string.format("+%d Reputasi Kampung", rewardRep)
+					elseif isPromoCode then
+						subTxt = "Kode: " .. tostring(payload.code)
+					elseif typeof(payload.title) == "string" and payload.title ~= "" then
+						subTxt = payload.title
+					else
+						subTxt = "Hadiah Misi Diklaim!"
+					end
+					spawnFloatingPopup(
+						fxPos + Vector3.new(0, 0.5, 0),
+						mainTxt,
+						Color3.fromRGB(48, 224, 144),
+						subTxt,
+						Color3.fromRGB(255, 216, 72),
+						275,
+						forSelf
+					)
 				end
-				local subTxt: string
-				if boostSec > 0 then
-					subTxt = string.format("Boost Komisi 2x (%d Menit)!", math.max(1, math.floor(boostSec / 60)))
-				elseif rewardRep > 0 then
-					subTxt = string.format("+%d Reputasi Kampung", rewardRep)
-				elseif isPromoCode then
-					subTxt = "Kode: " .. tostring(payload.code)
-				elseif typeof(payload.title) == "string" and payload.title ~= "" then
-					subTxt = payload.title
-				else
-					subTxt = "Hadiah Misi Diklaim!"
-				end
-				spawnFloatingPopup(
-					fxPos + Vector3.new(0, 0.5, 0),
-					mainTxt,
-					Color3.fromRGB(48, 224, 144),
-					subTxt,
-					Color3.fromRGB(255, 216, 72),
-					275
-				)
 			end
 		elseif kind == "daily_claimed" then
 			local forSelf = isOwnPlot or plotIndex == 0
@@ -684,45 +774,51 @@ function PrinterFXController.init()
 				AudioController.play("sfx_coin_reward")
 				AudioController.play("sfx_pc_ding")
 			end
-			local fxPos = resolveEffectWorldPos(plotIndex, counterIndex, forSelf)
-			if fxPos then
-				emitBurstParticles(fxPos, Color3.fromRGB(255, 212, 62), Color3.fromRGB(38, 212, 134), 18)
-				local dayNum = math.max(1, math.floor(tonumber(payload.day) or tonumber(payload.dailyStreak) or ClientState.getDailyStreak()))
-				local rewardCash = tonumber(payload.rewardCash) or tonumber(payload.cash) or 0
-				local subTxt = if typeof(payload.rewardLabel) == "string" and payload.rewardLabel ~= ""
-					then payload.rewardLabel
-					elseif typeof(payload.label) == "string" and payload.label ~= "" then payload.label
-					elseif rewardCash > 0 then ("+" .. FormatUtil.formatRupiah(rewardCash))
-					else "Streak Harian Bertambah!"
-				spawnFloatingPopup(
-					fxPos + Vector3.new(0, 0.6, 0),
-					string.format("★ HADIAH HARI KE-%d!", dayNum),
-					Color3.fromRGB(255, 216, 64),
-					subTxt,
-					Color3.fromRGB(142, 248, 198),
-					270
-				)
+			if forSelf or isPlotNearCamera(plotIndex, 85) then
+				local fxPos = resolveEffectWorldPos(plotIndex, counterIndex, forSelf)
+				if fxPos then
+					emitBurstParticles(fxPos, Color3.fromRGB(255, 212, 62), Color3.fromRGB(38, 212, 134), 18)
+					local dayNum = math.max(1, math.floor(tonumber(payload.day) or tonumber(payload.dailyStreak) or ClientState.getDailyStreak()))
+					local rewardCash = tonumber(payload.rewardCash) or tonumber(payload.cash) or 0
+					local subTxt = if typeof(payload.rewardLabel) == "string" and payload.rewardLabel ~= ""
+						then payload.rewardLabel
+						elseif typeof(payload.label) == "string" and payload.label ~= "" then payload.label
+						elseif rewardCash > 0 then ("+" .. FormatUtil.formatRupiah(rewardCash))
+						else "Streak Harian Bertambah!"
+					spawnFloatingPopup(
+						fxPos + Vector3.new(0, 0.6, 0),
+						string.format("★ HADIAH HARI KE-%d!", dayNum),
+						Color3.fromRGB(255, 216, 64),
+						subTxt,
+						Color3.fromRGB(142, 248, 198),
+						270,
+						forSelf
+					)
+				end
 			end
 		elseif kind == "code_redeemed" then
 			local forSelf = isOwnPlot or plotIndex == 0
 			if forSelf then
 				AudioController.play("sfx_coin_reward")
 			end
-			local fxPos = resolveEffectWorldPos(plotIndex, counterIndex, forSelf)
-			if fxPos then
-				emitBurstParticles(fxPos, Color3.fromRGB(255, 214, 68), Color3.fromRGB(38, 212, 134), 16)
-				local subTxt = if typeof(payload.rewardLabel) == "string" and payload.rewardLabel ~= ""
-					then payload.rewardLabel
-					elseif typeof(payload.code) == "string" and payload.code ~= "" then ("Kode: " .. payload.code)
-					else "Hadiah Promo Masuk!"
-				spawnFloatingPopup(
-					fxPos + Vector3.new(0, 0.5, 0),
-					"KODE PROMO BERHASIL!",
-					Color3.fromRGB(48, 224, 144),
-					subTxt,
-					Color3.fromRGB(255, 216, 72),
-					260
-				)
+			if forSelf or isPlotNearCamera(plotIndex, 85) then
+				local fxPos = resolveEffectWorldPos(plotIndex, counterIndex, forSelf)
+				if fxPos then
+					emitBurstParticles(fxPos, Color3.fromRGB(255, 214, 68), Color3.fromRGB(38, 212, 134), 16)
+					local subTxt = if typeof(payload.rewardLabel) == "string" and payload.rewardLabel ~= ""
+						then payload.rewardLabel
+						elseif typeof(payload.code) == "string" and payload.code ~= "" then ("Kode: " .. payload.code)
+						else "Hadiah Promo Masuk!"
+					spawnFloatingPopup(
+						fxPos + Vector3.new(0, 0.5, 0),
+						"KODE PROMO BERHASIL!",
+						Color3.fromRGB(48, 224, 144),
+						subTxt,
+						Color3.fromRGB(255, 216, 72),
+						260,
+						forSelf
+					)
+				end
 			end
 		end
 	end)

@@ -59,6 +59,8 @@ type PlotQueueState = {
 	nextSpawnAt: number,
 	seq: number,
 	spawnedCount: number,
+	hasOwnerEnteredLoket: boolean,
+	hasCompletedSessionTx: boolean,
 }
 
 -- Fallback definisi archetype M2 jika CustomersConfig masih versi M1 selama build paralel
@@ -184,6 +186,7 @@ local MAX_COUNTERS = 3
 local initialized = false
 local plotQueues: { [number]: PlotQueueState } = {}
 local remotesFolder: Folder? = nil
+local counterAbortedListeners: { (number, number, string) -> () } = {}
 local rng = Random.new()
 
 local BILL_UTILITY_SERVICES: { [string]: boolean } = {
@@ -356,6 +359,61 @@ local function getQueueNodePart(plot: Model?, nodeIndex: number): BasePart?
 		return part
 	end
 	return nil
+end
+
+local function getSeatNodePart(plot: Model?, seatIndex: number): BasePart?
+	if not plot then
+		return nil
+	end
+	local seatFolder = plot:FindFirstChild("SeatNodes")
+	if not seatFolder then
+		return nil
+	end
+	local part = seatFolder:FindFirstChild(string.format("SeatNode_%02d", seatIndex))
+	if part and part:IsA("BasePart") then
+		return part
+	end
+	return nil
+end
+
+local function isInitialGraceActive(qState: PlotQueueState): boolean
+	return (not isSyntheticOwner(qState.owner))
+		and (not qState.hasOwnerEnteredLoket)
+		and (not qState.hasCompletedSessionTx)
+end
+
+local function computeWalkDurationFromPos(fromPos: Vector3?, toPart: BasePart?, extraStuds: number?): number
+	if not toPart then
+		return 2.0
+	end
+	local walkSpeed = CustomersConfig.WalkSpeedStudsPerSec or 10.5
+	local dist = if fromPos then (toPart.Position - fromPos).Magnitude else 18.0
+	return math.clamp((dist + (extraStuds or 0)) / walkSpeed + 0.35, 1.15, 5.2)
+end
+
+local function computeExitLeaveDuration(qState: PlotQueueState, rt: PlotCustomerRuntime): number
+	local plot = PlotService.getPlotModel(qState.plotIndex)
+	local exitPart = if plot then plot:FindFirstChild("ExitPoint") else nil
+	local fromPart: BasePart? = nil
+	if rt.record.counterIndex then
+		fromPart = getCustomerSpot(qState.plotIndex, rt.record.counterIndex)
+	elseif rt.seatIndex then
+		fromPart = getSeatNodePart(plot, rt.seatIndex)
+	elseif rt.record.nodeType == "queue" and rt.record.nodeIndex > 0 then
+		fromPart = getQueueNodePart(plot, rt.record.nodeIndex)
+	end
+	if not fromPart and plot then
+		local sp = plot:FindFirstChild("SpawnPoint")
+		if sp and sp:IsA("BasePart") then
+			fromPart = sp
+		end
+	end
+	local walkSpeed = CustomersConfig.WalkSpeedStudsPerSec or 10.5
+	if fromPart and exitPart and exitPart:IsA("BasePart") then
+		local exitDist = (exitPart.Position - fromPart.Position).Magnitude
+		return math.clamp(exitDist / walkSpeed + 0.45, 2.4, 5.0)
+	end
+	return 2.6
 end
 
 local function getAllArchetypes(): { any }
@@ -733,12 +791,22 @@ local function updateCounterPrompt(qState: PlotQueueState, counterIndex: number)
 	end
 
 	if not cId then
-		PlotService.setCounterPromptStatus(
-			qState.plotIndex,
-			counterIndex,
-			false,
-			string.format("Loket %d (Menunggu pelanggan...)", counterIndex)
-		)
+		if PlotService.isRestMode(qState.plotIndex) then
+			PlotService.setCounterPromptStatus(
+				qState.plotIndex,
+				counterIndex,
+				false,
+				"Loket Sedang Tutup",
+				false
+			)
+		else
+			PlotService.setCounterPromptStatus(
+				qState.plotIndex,
+				counterIndex,
+				false,
+				string.format("Loket %d (Menunggu pelanggan...)", counterIndex)
+			)
+		end
 		return
 	end
 	local rt = qState.customers[cId]
@@ -879,13 +947,30 @@ local function promoteNextInQueue(qState: PlotQueueState)
 			continue
 		end
 
+		local plot = PlotService.getPlotModel(qState.plotIndex)
+		local fromPart: BasePart? = nil
+		if rt.record.nodeType == "seat" or rt.seatIndex then
+			fromPart = getSeatNodePart(plot, rt.seatIndex or rt.record.nodeIndex)
+		elseif rt.record.nodeType == "queue" and rt.record.nodeIndex > 0 then
+			fromPart = getQueueNodePart(plot, rt.record.nodeIndex)
+		end
+		if not fromPart and plot then
+			local sp = plot:FindFirstChild("SpawnPoint")
+			if sp and sp:IsA("BasePart") then
+				fromPart = sp
+			end
+		end
+		local fromPos = if fromPart then fromPart.Position else nil
+		local toSpot = getCustomerSpot(qState.plotIndex, freeCounter)
+		local extraStuds = if freeCounter >= 2 then 12 else 0
+
 		releaseCustomerSeat(qState, rt)
 		qState.counterCustomerId[freeCounter] = nextId
 		rt.record.nodeType = "counter"
 		rt.record.nodeIndex = freeCounter
 		rt.record.counterIndex = freeCounter
 		rt.record.state = "APPROACHING_COUNTER"
-		rt.arriveAt = os.clock() + 1.15
+		rt.arriveAt = os.clock() + computeWalkDurationFromPos(fromPos, toSpot, extraStuds)
 		fireAll("CustomerUpdated", serializeRecord(qState.plotIndex, rt))
 		updateCounterPrompt(qState, freeCounter)
 		promotedAny = true
@@ -1166,12 +1251,13 @@ function CustomerService.completeCounterCustomer(plotIndex: number, counterIndex
 	if qState.counterCustomerId[counterIndex] == customerId then
 		qState.counterCustomerId[counterIndex] = nil
 	end
+	local leaveDur = computeExitLeaveDuration(qState, rt)
 	releaseCustomerSeat(qState, rt)
 
 	rt.record.state = "LEAVING_HAPPY"
 	rt.record.nodeType = "none"
 	rt.record.counterIndex = nil
-	rt.removeAt = os.clock() + 2.4
+	rt.removeAt = os.clock() + leaveDur
 	fireAll("CustomerUpdated", serializeRecord(plotIndex, rt))
 
 	if #qState.queueOrder == 0 and not PlotService.isRestMode(plotIndex) then
@@ -1193,12 +1279,13 @@ function CustomerService.rejectCounterCustomer(plotIndex: number, counterIndex: 
 	if qState.counterCustomerId[counterIndex] == customerId then
 		qState.counterCustomerId[counterIndex] = nil
 	end
+	local leaveDur = computeExitLeaveDuration(qState, rt)
 	releaseCustomerSeat(qState, rt)
 
 	rt.record.state = "LEAVING_ANGRY"
 	rt.record.nodeType = "none"
 	rt.record.counterIndex = nil
-	rt.removeAt = os.clock() + 2.2
+	rt.removeAt = os.clock() + leaveDur
 	fireAll("CustomerUpdated", serializeRecord(plotIndex, rt))
 
 	if #qState.queueOrder == 0 and not PlotService.isRestMode(plotIndex) then
@@ -1273,6 +1360,75 @@ function CustomerService.clearPlotCustomers(plotIndex: number, pauseSpawnSec: nu
 			end
 		end
 	end
+end
+
+function CustomerService.notifyOwnerActiveInLoket(plotIndex: number, completedTx: boolean?)
+	local qState = plotQueues[plotIndex]
+	if not qState then
+		return
+	end
+	qState.hasOwnerEnteredLoket = true
+	if completedTx == true then
+		qState.hasCompletedSessionTx = true
+	end
+end
+
+function CustomerService.getPlotGraceStatusForTest(plotIndex: number): {
+	hasOwnerEnteredLoket: boolean,
+	hasCompletedSessionTx: boolean,
+	graceActive: boolean,
+}?
+	local qState = plotQueues[plotIndex]
+	if not qState then
+		return nil
+	end
+	return {
+		hasOwnerEnteredLoket = qState.hasOwnerEnteredLoket,
+		hasCompletedSessionTx = qState.hasCompletedSessionTx,
+		graceActive = isInitialGraceActive(qState),
+	}
+end
+
+function CustomerService.onCounterCustomerAborted(cb: (number, number, string) -> ())
+	table.insert(counterAbortedListeners, cb)
+end
+
+function CustomerService.dismissCustomersOnLoketClosed(plotIndex: number): number
+	local qState = plotQueues[plotIndex]
+	if not qState then
+		return 0
+	end
+	local now = os.clock()
+	local dismissed = 0
+	for _, rt in pairs(qState.customers) do
+		local rec = rt.record
+		if rec.state ~= "LEAVING_HAPPY" and rec.state ~= "LEAVING_ANGRY" then
+			local leaveDur = computeExitLeaveDuration(qState, rt)
+			releaseCustomerSeat(qState, rt)
+			rec.state = "LEAVING_HAPPY"
+			rec.nodeType = "none"
+			rec.nodeIndex = 0
+			rec.counterIndex = nil
+			rt.arriveAt = nil
+			rt.postponedUntil = nil
+			rt.removeAt = now + leaveDur
+			fireAll("CustomerUpdated", serializeRecord(plotIndex, rt))
+			dismissed += 1
+		end
+	end
+	table.clear(qState.queueOrder)
+	table.clear(qState.seatOccupant)
+	table.clear(qState.counterCustomerId)
+
+	local playerData = EconomyService.getPlayerData(qState.owner)
+	if playerData then
+		for cIdx = 1, MAX_COUNTERS do
+			if PlotService.isCounterUnlocked(playerData.upgrades, cIdx) then
+				updateCounterPrompt(qState, cIdx)
+			end
+		end
+	end
+	return dismissed
 end
 
 export type SpawnTestCustomerOptions = {
@@ -1559,6 +1715,9 @@ function CustomerService.spawnVIPCustomer(plotIndex: number): (boolean, string?)
 	if not qState then
 		return false, "Loket belum aktif."
 	end
+	if PlotService.isRestMode(plotIndex) then
+		return false, "Loket sedang TUTUP! Buka loket dulu untuk memanggil pelanggan VIP."
+	end
 	local playerData = EconomyService.getPlayerData(qState.owner)
 	if not playerData then
 		return false, "Data pemain tidak ditemukan."
@@ -1589,6 +1748,7 @@ function CustomerService.spawnVIPCustomer(plotIndex: number): (boolean, string?)
 end
 
 function CustomerService.registerPlot(plotIndex: number, owner: any)
+	local isSynth = isSyntheticOwner(owner)
 	plotQueues[plotIndex] = {
 		plotIndex = plotIndex,
 		owner = owner,
@@ -1599,6 +1759,8 @@ function CustomerService.registerPlot(plotIndex: number, owner: any)
 		nextSpawnAt = os.clock() + (CustomersConfig.FirstSpawnDelaySec or 1.0),
 		seq = 0,
 		spawnedCount = 0,
+		hasOwnerEnteredLoket = isSynth,
+		hasCompletedSessionTx = isSynth,
 	}
 	-- Pastikan DisruptionService juga aktif untuk plot ini (idempoten)
 	DisruptionService.registerPlot(plotIndex, owner)
@@ -1630,9 +1792,20 @@ local function stepPlot(qState: PlotQueueState, now: number, dt: number)
 		return
 	end
 
-	-- 1. Cek spawn pelanggan baru (berhenti otomatis saat mode ISTIRAHAT!)
-	if not PlotService.isRestMode(qState.plotIndex) and now >= qState.nextSpawnAt then
-		spawnCustomerForPlot(qState)
+	if not qState.hasOwnerEnteredLoket and isRealPlayer(qState.owner) then
+		if PlotService.isPlayerInsideOwnLoketBuilding(qState.owner) then
+			qState.hasOwnerEnteredLoket = true
+		end
+	end
+
+	local graceActive = isInitialGraceActive(qState)
+	local isClosed = PlotService.isRestMode(qState.plotIndex)
+
+	-- 1. Cek spawn pelanggan baru (berhenti otomatis saat mode TUTUP/ISTIRAHAT!)
+	if not isClosed and now >= qState.nextSpawnAt then
+		if not (graceActive and CustomerService.getActiveCustomerCount(qState.plotIndex) >= 2) then
+			spawnCustomerForPlot(qState)
+		end
 		local signLv = tonumber((playerData.upgrades :: any).sign_level) or 0
 		local signCfg = (UpgradesConfig :: any).sign_level
 		local signTier = signCfg and signCfg.tiers and (signCfg.tiers[signLv] or signCfg.tiers[0])
@@ -1678,7 +1851,9 @@ local function stepPlot(qState: PlotQueueState, now: number, dt: number)
 		end
 
 		local drainFactor = 0
-		if not isPostponed then
+		if graceActive then
+			rec.patience = rec.patienceMax
+		elseif not isClosed and not isPostponed then
 			if rec.state == "QUEUING_STANDING" or rec.state == "WAITING_INPUT" then
 				drainFactor = 1.0
 			elseif rec.state == "QUEUING_SEATED" then
@@ -1693,8 +1868,10 @@ local function stepPlot(qState: PlotQueueState, now: number, dt: number)
 		if drainFactor > 0 then
 			rec.patience = math.max(0, rec.patience - (rec.drainRatePerSec * drainFactor * dt))
 			if rec.patience <= 0 then
-				if rec.counterIndex and qState.counterCustomerId[rec.counterIndex] == cId then
-					qState.counterCustomerId[rec.counterIndex] = nil
+				local oldCounterIdx = rec.counterIndex
+				local leaveDur = computeExitLeaveDuration(qState, rt)
+				if oldCounterIdx and qState.counterCustomerId[oldCounterIdx] == cId then
+					qState.counterCustomerId[oldCounterIdx] = nil
 				else
 					local idx = table.find(qState.queueOrder, cId)
 					if idx then
@@ -1706,12 +1883,19 @@ local function stepPlot(qState: PlotQueueState, now: number, dt: number)
 				rec.state = "LEAVING_ANGRY"
 				rec.nodeType = "none"
 				rec.counterIndex = nil
-				rt.removeAt = now + 2.4
+				rt.removeAt = now + leaveDur
+
+				if oldCounterIdx then
+					DisruptionService.clearCounterDisruptions(qState.plotIndex, oldCounterIdx)
+					for _, cb in ipairs(counterAbortedListeners) do
+						task.spawn(cb, qState.plotIndex, oldCounterIdx, cId)
+					end
+				end
 
 				-- Penipu yang pergi karena kesal tidak mengurangi reputasi pemilik loket!
 				if not rt.isFraud then
 					EconomyService.penalizeAngryLeave(qState.owner)
-					fireFX(qState.owner, "customer_angry", qState.plotIndex, rec.counterIndex or 1, {
+					fireFX(qState.owner, "customer_angry", qState.plotIndex, oldCounterIdx or 1, {
 						customerId = cId,
 						displayName = rec.displayName,
 					})
@@ -1754,7 +1938,20 @@ function CustomerService.init(remotes: Folder)
 
 	PlotService.onRestModeChanged(function(_player: Player, plotIndex: number, isRest: boolean)
 		local qState = plotQueues[plotIndex]
-		if qState and not isRest then
+		if not qState then
+			return
+		end
+		if isRest then
+			CustomerService.dismissCustomersOnLoketClosed(plotIndex)
+		else
+			local playerData = EconomyService.getPlayerData(qState.owner)
+			if playerData then
+				for cIdx = 1, MAX_COUNTERS do
+					if PlotService.isCounterUnlocked(playerData.upgrades, cIdx) then
+						updateCounterPrompt(qState, cIdx)
+					end
+				end
+			end
 			qState.nextSpawnAt = math.min(qState.nextSpawnAt, os.clock() + 1.5)
 		end
 	end)
