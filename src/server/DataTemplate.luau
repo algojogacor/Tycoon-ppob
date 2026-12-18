@@ -5,6 +5,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local DenominationsConfig = require(ReplicatedStorage.Shared.Config.DenominationsConfig)
+local PPOBConfig = require(ReplicatedStorage.Shared.Config.PPOBConfig)
 local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
 
 local DataTemplate = {}
@@ -14,6 +15,7 @@ DataTemplate.SCHEMA_VERSION = 2
 local MAX_SAFE_INT = 9_000_000_000_000 -- batas wajar integer JSON/Luau
 local MAX_DRAWER_NOTES_PER_DENOM = 10_000
 local MAX_RECEIPT_HISTORY = 80
+local MAX_DAILY_RECAP_ENTRIES = 40
 
 local function isFiniteNumber(v: any): boolean
 	return typeof(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
@@ -82,11 +84,61 @@ function DataTemplate.createDefaultUpgrades(): { [string]: number }
 	}
 end
 
+function DataTemplate.createDefaultDailyRecap(dayKey: string?): { [string]: any }
+	return {
+		dayKey = if typeof(dayKey) == "string" and dayKey ~= "" then dayKey else "Hari_1",
+		txCount = 0,
+		totalNominal = 0,
+		totalDepositCut = 0,
+		totalAdminRevenue = 0,
+		totalNetProfit = 0,
+		wrongIdpelCount = 0,
+		wrongIdpelLoss = 0,
+		wrongChangeCount = 0,
+		wrongChangeLoss = 0,
+		entries = {},
+	}
+end
+
+function DataTemplate.createDefaultNightState(): { [string]: any }
+	return {
+		lastSleptDay = 0,
+		tiredLevel = 0,
+		rollingDoorClosed = false,
+		lastBurglaryLoss = 0,
+		totalNightsSlept = 0,
+	}
+end
+
+function DataTemplate.createDefaultLearningState(): { [string]: any }
+	return {
+		mastered = {
+			pc_power = false,
+			app_login = false,
+			read_media = false,
+			inquiry_check = false,
+			cash_change = false,
+			printer_power = false,
+			ambiguous_ask = false,
+			low_deposit = false,
+			night_door = false,
+			phone_order = false,
+		},
+		forgiven = {
+			wrongIdpel = false,
+			wrongChange = false,
+		},
+		adaptiveSkill = 0,
+	}
+end
+
 function DataTemplate.createDefault(): { [string]: any }
 	return {
 		schemaVersion = DataTemplate.SCHEMA_VERSION,
 		loketName = "",
 		cash = 0,
+		depositBalance = PPOBConfig.InitialDepositBalance,
+		kasSetor = 0,
 		lifetimeCommission = 0,
 		reputation = 0,
 		rebirthCount = 0,
@@ -98,6 +150,11 @@ function DataTemplate.createDefault(): { [string]: any }
 		speedBoostCooldownUntil = 0,
 		drawerStock = DataTemplate.createStarterFloat(1.0),
 		upgrades = DataTemplate.createDefaultUpgrades(),
+		adminFeeSettings = PPOBConfig.getDefaultAdminFeeSettings(),
+		dailyRecap = DataTemplate.createDefaultDailyRecap("Hari_1"),
+		hasPhoneWA = false,
+		nightState = DataTemplate.createDefaultNightState(),
+		learningState = DataTemplate.createDefaultLearningState(),
 		pendingTrayCash = {
 			["1"] = 0,
 			["2"] = 0,
@@ -120,6 +177,18 @@ function DataTemplate.createDefault(): { [string]: any }
 			musicMuted = false,
 			sfxMuted = false,
 			lowGraphics = false,
+		},
+		storyProgress = {
+			introSeen = false,
+			prologueDone = false,
+			chapter = 1,
+			activeMissionId = "",
+			activeStepIndex = 0,
+			stepProgress = 0,
+			completedMissions = {},
+			unlockedTitles = {},
+			unlockedCosmetics = {},
+			trackedMissionId = "",
 		},
 	}
 end
@@ -319,6 +388,160 @@ local function sanitizeReceiptHistory(rawPrimary: any, rawFallback: any?): { str
 	return out
 end
 
+local function sanitizeStoryProgress(rawStory: any, isVeteranSave: boolean): { [string]: any }
+	local defaultPassed = isVeteranSave == true
+	if typeof(rawStory) ~= "table" then
+		return {
+			introSeen = defaultPassed,
+			prologueDone = defaultPassed,
+			chapter = 1,
+			activeMissionId = "",
+			activeStepIndex = 0,
+			stepProgress = 0,
+			completedMissions = {},
+			unlockedTitles = {},
+			unlockedCosmetics = {},
+			trackedMissionId = "",
+		}
+	end
+	local completed = sanitizeBoolFlagMap(rawStory.completedMissions, 48)
+	local hasAnyCompleted = next(completed) ~= nil
+	local prologueDone = rawStory.prologueDone == true or defaultPassed or hasAnyCompleted
+	local introSeen = rawStory.introSeen == true or prologueDone
+	local activeId = cleanSafeString(rawStory.activeMissionId, "", 64)
+	local activeStep = if activeId ~= "" then cleanNonNegInt(rawStory.activeStepIndex, 1, 32) else 0
+	if activeId ~= "" and activeStep < 1 then
+		activeStep = 1
+	end
+	local stepProg = if activeId ~= "" then cleanNonNegInt(rawStory.stepProgress, 0, 1000) else 0
+	return {
+		introSeen = introSeen,
+		prologueDone = prologueDone,
+		chapter = math.max(1, cleanNonNegInt(rawStory.chapter, 1, 16)),
+		activeMissionId = activeId,
+		activeStepIndex = activeStep,
+		stepProgress = stepProg,
+		completedMissions = completed,
+		unlockedTitles = sanitizeBoolFlagMap(rawStory.unlockedTitles, 32),
+		unlockedCosmetics = sanitizeBoolFlagMap(rawStory.unlockedCosmetics, 32),
+		trackedMissionId = cleanSafeString(rawStory.trackedMissionId, "", 64),
+	}
+end
+
+local function sanitizeAdminFeeSettings(rawFees: any): { [string]: number }
+	local clean = PPOBConfig.getDefaultAdminFeeSettings()
+	if typeof(rawFees) ~= "table" then
+		return clean
+	end
+	for _, prodId in ipairs(PPOBConfig.ProductOrder) do
+		local rawVal = rawFees[prodId]
+		if isFiniteNumber(rawVal) then
+			clean[prodId] = PPOBConfig.clampAdminFee(prodId, rawVal :: number)
+		end
+	end
+	return clean
+end
+
+local function sanitizeDailyRecap(rawRecap: any): { [string]: any }
+	local def = DataTemplate.createDefaultDailyRecap("Hari_1")
+	if typeof(rawRecap) ~= "table" then
+		return def
+	end
+	local cleanEntries: { { [string]: any } } = {}
+	if typeof(rawRecap.entries) == "table" then
+		local total = #rawRecap.entries
+		local startIdx = math.max(1, total - MAX_DAILY_RECAP_ENTRIES + 1)
+		for i = startIdx, total do
+			local item = rawRecap.entries[i]
+			if typeof(item) == "table" then
+				local prodId = cleanSafeString(item.productId, "pln_prepaid", 32)
+				local statusStr = if item.status == "SALAH_IDPEL" then "SALAH_IDPEL" else "SUKSES"
+				local srcStr = if item.source == "phone" or item.source == "kolektif" then item.source else "counter"
+				table.insert(cleanEntries, {
+					txId = cleanSafeString(item.txId, "TX" .. tostring(i), 32),
+					timeLabel = cleanSafeString(item.timeLabel, "00:00", 16),
+					productId = prodId,
+					productName = cleanSafeString(item.productName, prodId, 48),
+					idpel = cleanSafeString(item.idpel, "", 24),
+					customerName = cleanSafeString(item.customerName, "Warga", 48),
+					nominalPokok = cleanNonNegInt(item.nominalPokok, 0),
+					baseAdmin = cleanNonNegInt(item.baseAdmin, 0, 1_000_000),
+					loketAdmin = cleanNonNegInt(item.loketAdmin, 0, 1_000_000),
+					totalTagihan = cleanNonNegInt(item.totalTagihan, 0),
+					netProfit = cleanNonNegInt(item.netProfit, 0, 10_000_000),
+					status = statusStr,
+					source = srcStr,
+				})
+			end
+		end
+	end
+	return {
+		dayKey = cleanSafeString(rawRecap.dayKey, "Hari_1", 24),
+		txCount = cleanNonNegInt(rawRecap.txCount, 0, 1_000_000),
+		totalNominal = cleanNonNegInt(rawRecap.totalNominal, 0),
+		totalDepositCut = cleanNonNegInt(rawRecap.totalDepositCut, 0),
+		totalAdminRevenue = cleanNonNegInt(rawRecap.totalAdminRevenue, 0),
+		totalNetProfit = cleanNonNegInt(rawRecap.totalNetProfit, 0),
+		wrongIdpelCount = cleanNonNegInt(rawRecap.wrongIdpelCount, 0, 1_000_000),
+		wrongIdpelLoss = cleanNonNegInt(rawRecap.wrongIdpelLoss, 0),
+		wrongChangeCount = cleanNonNegInt(rawRecap.wrongChangeCount, 0, 1_000_000),
+		wrongChangeLoss = cleanNonNegInt(rawRecap.wrongChangeLoss, 0),
+		entries = cleanEntries,
+	}
+end
+
+local function sanitizeNightState(rawNight: any): { [string]: any }
+	local def = DataTemplate.createDefaultNightState()
+	if typeof(rawNight) ~= "table" then
+		return def
+	end
+	return {
+		lastSleptDay = cleanNonNegInt(rawNight.lastSleptDay, 0, 10_000_000),
+		tiredLevel = math.clamp(cleanNonNegInt(rawNight.tiredLevel, 0, 2), 0, 2),
+		rollingDoorClosed = rawNight.rollingDoorClosed == true,
+		lastBurglaryLoss = cleanNonNegInt(rawNight.lastBurglaryLoss, 0),
+		totalNightsSlept = cleanNonNegInt(rawNight.totalNightsSlept, 0, 10_000_000),
+	}
+end
+
+local LEARNING_MASTERED_KEYS: { string } = {
+	"pc_power",
+	"app_login",
+	"read_media",
+	"inquiry_check",
+	"cash_change",
+	"printer_power",
+	"ambiguous_ask",
+	"low_deposit",
+	"night_door",
+	"phone_order",
+}
+
+local function sanitizeLearningState(rawLearning: any): { [string]: any }
+	local def = DataTemplate.createDefaultLearningState()
+	if typeof(rawLearning) ~= "table" then
+		return def
+	end
+	local rawM = if typeof(rawLearning.mastered) == "table" then rawLearning.mastered else {}
+	local cleanM: { [string]: boolean } = {}
+	for _, key in ipairs(LEARNING_MASTERED_KEYS) do
+		cleanM[key] = rawM[key] == true
+	end
+	local rawF = if typeof(rawLearning.forgiven) == "table" then rawLearning.forgiven else {}
+	local rawSkill = rawLearning.adaptiveSkill
+	local cleanSkill = if isFiniteNumber(rawSkill)
+		then math.floor(math.clamp(rawSkill :: number, -1.0, 1.0) * 1000 + 0.5) / 1000
+		else 0
+	return {
+		mastered = cleanM,
+		forgiven = {
+			wrongIdpel = rawF.wrongIdpel == true,
+			wrongChange = rawF.wrongChange == true,
+		},
+		adaptiveSkill = cleanSkill,
+	}
+end
+
 -- Migrasi lossless v1 -> v2 + sanitasi penuh terhadap NaN, infinity, angka negatif, dan data korup.
 function DataTemplate.reconcile(saved: any): { [string]: any }
 	local defaults = DataTemplate.createDefault()
@@ -357,24 +580,39 @@ function DataTemplate.reconcile(saved: any): { [string]: any }
 		lowGraphics = rawSettings.lowGraphics == true,
 	}
 
+	local cleanTotalServed = math.max(
+		fallbackServed,
+		cleanNonNegInt(saved.totalCustomersServed, fallbackServed)
+	)
+	local cleanRebirth = cleanNonNegInt(saved.rebirthCount, 0, 10_000)
+	local isVeteranSave = cleanTotalServed > 0 or cleanRebirth > 0 or tutorialsCompleted > 0
+
+	local cleanDeposit = if saved.depositBalance == nil
+		then PPOBConfig.InitialDepositBalance
+		else cleanNonNegInt(saved.depositBalance, PPOBConfig.InitialDepositBalance)
+
 	local reconciled: { [string]: any } = {
 		schemaVersion = DataTemplate.SCHEMA_VERSION,
 		loketName = cleanSafeString(saved.loketName, "", 66),
 		cash = cleanNonNegInt(saved.cash, 0),
+		depositBalance = cleanDeposit,
+		kasSetor = cleanNonNegInt(saved.kasSetor, 0),
 		lifetimeCommission = cleanNonNegInt(saved.lifetimeCommission, 0),
 		reputation = cleanNonNegInt(saved.reputation, 0),
-		rebirthCount = cleanNonNegInt(saved.rebirthCount, 0, 10_000),
+		rebirthCount = cleanRebirth,
 		tutorialsCompleted = tutorialsCompleted,
-		totalCustomersServed = math.max(
-			fallbackServed,
-			cleanNonNegInt(saved.totalCustomersServed, fallbackServed)
-		),
+		totalCustomersServed = cleanTotalServed,
 		offlineEarningsLast = cleanNonNegInt(saved.offlineEarningsLast, 0),
 		permenUsedCount = cleanNonNegInt(saved.permenUsedCount, 0),
 		restMode = false, -- selalu mulai BUKA saat sesi baru dimuat
 		speedBoostCooldownUntil = 0,
 		drawerStock = sanitizeDrawerStock(saved.drawerStock, defaults.drawerStock),
 		upgrades = sanitizeUpgrades(saved.upgrades),
+		adminFeeSettings = sanitizeAdminFeeSettings(saved.adminFeeSettings),
+		dailyRecap = sanitizeDailyRecap(saved.dailyRecap),
+		hasPhoneWA = saved.hasPhoneWA == true,
+		nightState = sanitizeNightState(saved.nightState),
+		learningState = sanitizeLearningState(saved.learningState),
 		pendingTrayCash = cleanPending,
 		boostExpiresAt = cleanNonNegInt(saved.boostExpiresAt, 0),
 		dailyStreak = cleanNonNegInt(saved.dailyStreak, 0, 100_000),
@@ -390,6 +628,7 @@ function DataTemplate.reconcile(saved: any): { [string]: any }
 		goldenReceiptCount = goldenCount,
 		lastLogoutAt = cleanNonNegInt(saved.lastLogoutAt, 0),
 		settings = cleanSettings,
+		storyProgress = sanitizeStoryProgress(saved.storyProgress, isVeteranSave),
 	}
 
 	-- Sinkronkan in-place pada tabel `saved` agar pemegang referensi lama tetap konsisten
@@ -401,26 +640,20 @@ function DataTemplate.reconcile(saved: any): { [string]: any }
 	return saved
 end
 
+local function deepCloneSafe(val: any, depth: number): any
+	if typeof(val) ~= "table" or depth > 8 then
+		return val
+	end
+	local copy: { [any]: any } = {}
+	for k, v in pairs(val) do
+		copy[k] = deepCloneSafe(v, depth + 1)
+	end
+	return copy
+end
+
 -- Menghasilkan salinan baru yang bersih & aman di-serialize ke JSON DataStore (tanpa referensi bersama).
 function DataTemplate.cloneForSave(data: any): { [string]: any }
-	local copy: { [string]: any } = {}
-	if typeof(data) == "table" then
-		for k, v in pairs(data) do
-			if typeof(v) == "table" then
-				local sub: { [any]: any } = {}
-				for sk, sv in pairs(v) do
-					if typeof(sv) == "table" then
-						sub[sk] = table.clone(sv)
-					else
-						sub[sk] = sv
-					end
-				end
-				copy[k] = sub
-			else
-				copy[k] = v
-			end
-		end
-	end
+	local copy = if typeof(data) == "table" then deepCloneSafe(data, 0) else {}
 	return DataTemplate.reconcile(copy)
 end
 

@@ -18,7 +18,7 @@ local DataTemplate = require(script.Parent.DataTemplate)
 
 local DataService = {}
 
-local LIVE_STORE_NAME = "PPOB_PlayerData_v2"
+local LIVE_STORE_NAME = "PlayerData_SoftLaunch_v1"
 local STUDIO_SANDBOX_STORE_NAME = "PPOB_StudioSandbox_v2"
 local LOCK_TIMEOUT_SEC = 180
 local AUTO_SAVE_INTERVAL_SEC = 75
@@ -50,7 +50,9 @@ type PersistedEnvelope = {
 local initialized = false
 local closeBound = false
 local isShuttingDown = false
-local useMockStore = false
+-- Play solo tidak perlu mencoba API yang dimatikan. Pengujian persistensi
+-- sandbox tetap tersedia dengan atribut StudioUseSandbox pada modul ini.
+local useMockStore = IS_STUDIO and script:GetAttribute("StudioUseSandbox") ~= true
 local mockWarnEmitted = false
 local activeDataStore: GlobalDataStore? = nil
 
@@ -93,7 +95,7 @@ local function getOrInitDataStore(): GlobalDataStore?
 		return nil
 	end
 
-	warn("[DataService] Gagal mengakses DataStore live: " .. tostring(storeOrErr))
+	warn("[DATASTORE] Gagal mengakses DataStore live")
 	return nil
 end
 
@@ -190,7 +192,7 @@ local function runUpdateAsync(key: string, transformFn: (any) -> any): (boolean,
 		return executeOnMock()
 	end
 
-	warn(string.format("[DataService] UpdateAsync gagal pada key %s: %s", key, tostring(resultOrErr)))
+	warn("[DATASTORE] UpdateAsync gagal pada profil pemain")
 	return false, resultOrErr
 end
 
@@ -308,11 +310,14 @@ function DataService.savePlayer(player: Player, releaseLock: boolean?): boolean
 		return false
 	end
 
-	-- Tunggu singkat apabila ada penyimpanan sebelumnya yang sedang in-flight untuk pemain ini
+	-- Tunggu apabila ada penyimpanan sebelumnya yang sedang in-flight untuk pemain ini (maks 5 detik)
 	local waitTicks = 0
-	while session.saving and waitTicks < 20 do
+	while session.saving and waitTicks < 100 do
 		waitTicks += 1
 		task.wait(0.05)
+	end
+	if session.saving and releaseLock ~= true then
+		return false
 	end
 
 	if session.released and releaseLock ~= true then
@@ -481,13 +486,19 @@ function DataService.bindToClose()
 
 		for _, pl in ipairs(activePlayers) do
 			task.spawn(function()
-				pcall(DataService.releasePlayer, pl)
+				local okRel = pcall(DataService.releasePlayer, pl)
+				if not okRel then
+					warn("[DATASTORE] BindToClose releasePlayer gagal")
+				end
 				remaining -= 1
 			end)
 		end
 
 		while remaining > 0 and os.clock() < deadline do
 			task.wait(0.05)
+		end
+		if remaining > 0 then
+			warn("[DATASTORE] BindToClose timeout sebelum semua profil tersimpan")
 		end
 	end)
 end
@@ -516,7 +527,10 @@ function DataService.init()
 				local session = sessionsByPlayer[pl]
 				if session and not session.released and not session.saving then
 					task.spawn(function()
-						pcall(DataService.savePlayer, pl, false)
+						local okSave = pcall(DataService.savePlayer, pl, false)
+						if not okSave then
+							warn("[DATASTORE] AutoSave savePlayer gagal")
+						end
 					end)
 					task.wait(0.2)
 				end

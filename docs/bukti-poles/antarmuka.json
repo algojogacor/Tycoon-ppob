@@ -1,0 +1,97 @@
+{
+  "current": {
+    "minHeight": 48,
+    "wrongHit": [],
+    "truncated": [],
+    "buttons": 5,
+    "overflow": [],
+    "minWidth": 46,
+    "textCount": 11,
+    "small": []
+  },
+  "openCounterPC_1": false,
+  "openQuest_kode": {
+    "minHeight": 44,
+    "wrongHit": [],
+    "truncated": [],
+    "buttons": 10,
+    "overflow": [],
+    "minWidth": 44,
+    "textCount": 24,
+    "small": []
+  },
+  "openRebirth_": {
+    "minHeight": 44,
+    "wrongHit": [],
+    "truncated": [],
+    "buttons": 3,
+    "overflow": [],
+    "minWidth": 44,
+    "textCount": 23,
+    "small": []
+  },
+  "openShop_peralatan": {
+    "minHeight": 44,
+    "wrongHit": [],
+    "truncated": [],
+    "buttons": 12,
+    "overflow": [],
+    "minWidth": 44,
+    "textCount": 37,
+    "small": []
+  },
+  "openQuest_misi": {
+    "minHeight": 44,
+    "wrongHit": [],
+    "truncated": [],
+    "buttons": 13,
+    "overflow": [],
+    "minWidth": 44,
+    "textCount": 51,
+    "small": []
+  },
+  "openExchange_pos_bank_lokal": {
+    "minHeight": 48,
+    "wrongHit": [],
+    "truncated": [],
+    "buttons": 5,
+    "overflow": [],
+    "minWidth": 46,
+    "textCount": 11,
+    "small": []
+  },
+  "openQuest_harian": {
+    "minHeight": 44,
+    "wrongHit": [],
+    "truncated": [],
+    "buttons": 13,
+    "overflow": [],
+    "minWidth": 44,
+    "textCount": 37,
+    "small": []
+  },
+  "safe": "685, 280",
+  "openShop_karyawan": {
+    "minHeight": 44,
+    "wrongHit": [],
+    "truncated": [],
+    "buttons": 7,
+    "overflow": [],
+    "minWidth": 44,
+    "textCount": 12,
+    "small": []
+  },
+  "openPayment_1": false,
+  "openPayment_1_qr": false,
+  "openQuest_warga": {
+    "minHeight": 44,
+    "wrongHit": [],
+    "truncated": [],
+    "buttons": 5,
+    "overflow": [],
+    "minWidth": 44,
+    "textCount": 72,
+    "small": []
+  },
+  "viewport": "685, 338"
+}

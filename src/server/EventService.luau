@@ -16,6 +16,7 @@ local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
 local AnalyticsService = require(script.Parent.AnalyticsService)
 
 local EventService = {}
+local Calendar = require(ReplicatedStorage.Shared.Calendar)
 
 type NormalizedEventDef = {
 	id: string,
@@ -312,7 +313,7 @@ local function endCurrentEventInternal(sendNotice: boolean)
 	if sendNotice then
 		broadcastToast(
 			"info",
-			string.format("Event Musiman '%s' selesai. Suasana kampung kembali normal!", current.def.displayName)
+			string.format("Keramaian %s mulai reda. Suasana jalan kampung kembali seperti biasa.", current.def.displayName)
 		)
 	end
 
@@ -341,7 +342,7 @@ local function startEventInternal(def: NormalizedEventDef, durationOverrideSec: 
 
 	broadcastToast(
 		"info",
-		string.format("Event Kampung: %s — %s", def.displayName, def.description)
+		string.format("Kabar Kampung - %s: %s", def.displayName, def.description)
 	)
 
 	local payload = buildPayloadFromRuntime(activeRuntime) :: Types.ActiveSeasonalEvent
@@ -407,6 +408,19 @@ function EventService.onEventChanged(cb: (Types.ActiveSeasonalEvent?) -> ())
 	end
 end
 
+-- Kait Hadiah Event Kampung (Item 9): HP Operasional Loket (WargaChat) dapat diklaim selama ada event aktif.
+function EventService.isPhoneRewardClaimable(): boolean
+	return EventService.getActiveEvent() ~= nil
+end
+
+function EventService.getActiveEventBannerNote(): string
+	local ev = EventService.getActiveEvent()
+	if not ev then
+		return ""
+	end
+	return string.format("Kampung sedang ramai (%s): ambil HP Loket WargaChat!", ev.displayName)
+end
+
 function EventService.setActiveEventForTest(eventId: string, durationSec: number?): (boolean, Types.ActiveSeasonalEvent?)
 	if not RunService:IsStudio() then
 		return false, nil
@@ -458,7 +472,7 @@ function EventService.init(remotes: Folder?)
 	local manualId = EventsConfig.ManualOverrideEventId
 	if typeof(manualId) == "string" and manualId ~= "" then
 		local overrideDef = catalogById[string.lower(manualId)]
-		if overrideDef then
+		if overrideDef and Calendar.eligible(overrideDef.id, Calendar.at(DateTime.now().UnixTimestamp)) then
 			startEventInternal(overrideDef, overrideDef.durationSec, false)
 		end
 	end
@@ -468,17 +482,19 @@ function EventService.init(remotes: Folder?)
 		while true do
 			task.wait(STEP_TICK_SEC)
 			local now = os.clock()
+			local date = Calendar.at(DateTime.now().UnixTimestamp)
 			local current = activeRuntime
 			if current then
-				if now >= current.endsAtClock then
+				if now >= current.endsAtClock or (not current.isTestOverride and not Calendar.eligible(current.def.id, date)) then
 					endCurrentEventInternal(true)
 				end
 			else
 				if #rotationOrder > 0 and now >= nextScheduledStartAt then
+					-- Slot yang tidak cocok tanggal tetap jadi masa tenang.
+					-- Jangan mengganti semua slot kosong dengan mati listrik.
 					rotationCursor = (rotationCursor % #rotationOrder) + 1
-					local nextId = rotationOrder[rotationCursor]
-					local nextDef = catalogById[nextId]
-					if nextDef and nextDef.enabled then
+					local nextDef = catalogById[rotationOrder[rotationCursor]]
+					if nextDef and nextDef.enabled and Calendar.eligible(nextDef.id, date) then
 						startEventInternal(nextDef, nextDef.durationSec, false)
 					else
 						nextScheduledStartAt = now + readQuietCooldownSec()

@@ -1836,7 +1836,7 @@ function PlotService.assignPlot(player: Player, initialUpgrades: Types.UpgradeLe
 	end
 	plot:SetAttribute("IsVIPLoket", hasVipLoket)
 
-	AnalyticsService.logOnboardingStep(player, 1, "PlotClaimed", {
+	AnalyticsService.logOnboardingStep(player, 2, "KlaimLoket", {
 		plotIndex = chosenIndex,
 	})
 	AnalyticsService.logCustom(player, "plot_claimed", chosenIndex, {

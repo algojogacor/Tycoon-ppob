@@ -1,0 +1,15 @@
+{
+  "friday": true,
+  "daysChecked": 31,
+  "wib": {
+    "key": "2026-12-18",
+    "year": 2026,
+    "month": 12,
+    "count": 31,
+    "first": 2,
+    "weekday": 5,
+    "day": 18
+  },
+  "newYearWIB": true,
+  "leap": true
+}

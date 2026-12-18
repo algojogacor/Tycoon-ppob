@@ -1,0 +1,146 @@
+{
+  "sebelum-hp": {
+    "seconds": 10.02806,
+    "device": "samsung_galaxy_a16",
+    "clock": 9.84,
+    "fps": 23.53396,
+    "input": "Touch",
+    "renderCpuMs": {
+      "median": 30.07,
+      "max": 84.93,
+      "p95": 47.32,
+      "p99": 60.24
+    },
+    "frameMs": {
+      "median": 38.96,
+      "max": 103.86,
+      "p95": 63.76,
+      "p99": 91.57
+    },
+    "quality": "Enum.QualityLevel.Level10",
+    "viewport": "685, 338",
+    "streaming": true,
+    "parts": 16708,
+    "n": 236
+  },
+  "sebelum-hp-malam": {
+    "seconds": 10.024,
+    "device": "samsung_galaxy_a16",
+    "clock": 20.94,
+    "fps": 27.4341,
+    "input": "Touch",
+    "renderCpuMs": {
+      "median": 26.49,
+      "max": 58.77,
+      "p95": 40.77,
+      "p99": 51.75
+    },
+    "frameMs": {
+      "median": 35.27,
+      "max": 69.83,
+      "p95": 50.93,
+      "p99": 61.54
+    },
+    "quality": "Enum.QualityLevel.Level10",
+    "viewport": "685, 338",
+    "streaming": true,
+    "parts": 16708,
+    "n": 275
+  },
+  "sesudah-hp": {
+    "seconds": 10.011770599987358,
+    "device": "samsung_galaxy_a16",
+    "clock": 9.8,
+    "fps": 55.634514838035074,
+    "input": "Touch",
+    "renderCpuMs": {
+      "median": 14.01,
+      "max": 34.88,
+      "p95": 24.55,
+      "p99": 27.71
+    },
+    "frameMs": {
+      "median": 16.87,
+      "max": 37.66,
+      "p95": 28.74,
+      "p99": 33.67
+    },
+    "quality": "Enum.QualityLevel.Level10",
+    "viewport": "685, 338",
+    "streaming": true,
+    "parts": 16769,
+    "n": 557
+  },
+  "sesudah-hp-malam": {
+    "seconds": 10.017563200002769,
+    "device": "samsung_galaxy_a16",
+    "clock": 20.9,
+    "fps": 59.79498087916575,
+    "input": "Touch",
+    "renderCpuMs": {
+      "median": 13.75,
+      "max": 21.86,
+      "p95": 17.45,
+      "p99": 19.61
+    },
+    "frameMs": {
+      "median": 16.68,
+      "max": 23.35,
+      "p95": 18.87,
+      "p99": 20.83
+    },
+    "quality": "Enum.QualityLevel.Level10",
+    "viewport": "685, 338",
+    "streaming": true,
+    "parts": 16860,
+    "n": 599
+  },
+  "ulang-hp": {
+    "seconds": 10.000787700002547,
+    "device": "samsung_galaxy_a16",
+    "clock": 9.83,
+    "fps": 60.095266295858565,
+    "input": "Touch",
+    "renderCpuMs": {
+      "median": 12.72,
+      "max": 20.79,
+      "p95": 16.29,
+      "p99": 18.55
+    },
+    "frameMs": {
+      "median": 16.62,
+      "max": 21.7,
+      "p95": 18.5,
+      "p99": 19.51
+    },
+    "quality": "Enum.QualityLevel.Level10",
+    "viewport": "685, 338",
+    "streaming": true,
+    "parts": 16770,
+    "n": 601
+  },
+  "ulang-hp-malam": {
+    "seconds": 10.000267100025667,
+    "device": "samsung_galaxy_a16",
+    "clock": 20.9,
+    "fps": 60.098394771721395,
+    "input": "Touch",
+    "renderCpuMs": {
+      "median": 11.88,
+      "max": 21.64,
+      "p95": 15.85,
+      "p99": 17.24
+    },
+    "frameMs": {
+      "median": 16.64,
+      "max": 22.45,
+      "p95": 18.12,
+      "p99": 19.09
+    },
+    "quality": "Enum.QualityLevel.Level10",
+    "viewport": "685, 338",
+    "streaming": true,
+    "parts": 16814,
+    "n": 601
+  }
+}

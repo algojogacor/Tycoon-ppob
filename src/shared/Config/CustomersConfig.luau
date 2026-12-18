@@ -190,6 +190,43 @@ local CustomersConfig = {
 	SpeedBoostTipBonusMult = 1.25,
 	SpeedBoostCooldownSec = 8.0,
 
+	-- Kesabaran Adaptif Fleksibel (DDA) 100% server-authoritative (TIDAK bocor ke UI pemain)
+	AdaptivePatience = {
+		FirstCustomerPatienceSec = 240,
+		MinPatienceSec = 46, -- floor absolut aman untuk warga reguler agar adil diketik manual
+		MinPatienceComplexSec = 54, -- floor absolut aman untuk multi-tagihan / transfer_bank
+		MaxPatienceSec = 240, -- ceiling absolut
+		-- Progresi Hari & Jam Terbang (pemula sangat longgar -> makin hari makin menantang)
+		BeginnerMaxDay = 2,
+		BeginnerMaxServed = 8,
+		BeginnerStartMult = 1.85,
+		BeginnerEndMult = 1.65,
+		MidStartDay = 3,
+		MidEndDay = 6,
+		MidStartServed = 9,
+		MidEndServed = 40,
+		MidStartMult = 1.45,
+		MidEndMult = 1.05,
+		VeteranStartMult = 0.95,
+		VeteranMinMult = 0.82,
+		-- Adaptif Gaya Main (`adaptiveSkill` di [-1.0 .. +1.0])
+		SkillMin = -1.0,
+		SkillMax = 1.0,
+		SkillDeltaFastSuccess = 0.10,
+		SkillDeltaNormalSuccess = 0.04,
+		SkillDeltaFailure = -0.22,
+		FastSuccessPatienceRatio = 0.55,
+		StruggleRelaxMax = 0.42, -- skill < 0 => 1.0 + abs(skill) * 0.42 (hingga +42%)
+		ProTightenMax = 0.26, -- skill > 0 => 1.0 - skill * 0.26 (hingga -26%)
+		-- Perlindungan adil saat sedang dilayani & kursi tunggu
+		ActiveServeDrainMult = 0.60,
+		PrintingHandoverDrainMult = 0.25,
+		DisruptionDrainMult = 0.15,
+		SeatedBaseDrainMult = 0.62,
+		TiredDrainMult = 1.20,
+		MaxEffectiveDrainMult = 1.20,
+	},
+
 	-- Parameter Pelanggan VIP Langka (Milestone 3)
 	vipCommissionMult = 3.0,
 	VIPCommissionMult = 3.0,
@@ -660,6 +697,177 @@ function CustomersConfig.getVIPSpawnChance(signLevel: number?, vipBonusOverride:
 		return CustomersConfig.BaseVIPSpawnRate
 	end
 	return boostedVipWeight / totalWeight
+end
+
+export type AdaptivePatienceParams = {
+	basePatience: number,
+	dayIndex: number?,
+	totalServed: number?,
+	adaptiveSkill: number?,
+	isFirst: boolean?,
+	isComplexOrder: boolean?,
+}
+
+export type AdaptivePatienceBreakdown = {
+	progressMult: number,
+	skillMult: number,
+	floorSec: number,
+	ceilingSec: number,
+	rawScaled: number,
+}
+
+export type EffectiveDrainParams = {
+	state: string,
+	acDrainMult: number?,
+	seatedDrainMult: number?,
+	isPlayerBehindCounter: boolean?,
+	tiredLevel: number?,
+}
+
+local function isFinite(n: any): boolean
+	return typeof(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge
+end
+
+-- Pengali progresi hari & jam terbang: awal longgar (~1.85x) -> menengah (1.45x..1.05x) -> mahir (0.95x..0.82x).
+function CustomersConfig.computeProgressionPatienceMult(dayIndex: number?, totalServed: number?): number
+	local cfg = CustomersConfig.AdaptivePatience
+	local day = if isFinite(dayIndex) then math.max(1, math.floor(dayIndex :: number)) else 1
+	local served = if isFinite(totalServed) then math.max(0, math.floor(totalServed :: number)) else 0
+
+	local dayMult: number
+	if day <= cfg.BeginnerMaxDay then
+		local span = math.max(1, cfg.BeginnerMaxDay)
+		local frac = math.clamp((day - 1) / span, 0, 1)
+		dayMult = cfg.BeginnerStartMult - frac * (cfg.BeginnerStartMult - cfg.BeginnerEndMult)
+	elseif day <= cfg.MidEndDay then
+		local span = math.max(1, cfg.MidEndDay - cfg.MidStartDay)
+		local frac = math.clamp((day - cfg.MidStartDay) / span, 0, 1)
+		dayMult = cfg.MidStartMult - frac * (cfg.MidStartMult - cfg.MidEndMult)
+	else
+		local extraDays = math.min(10, math.max(0, day - (cfg.MidEndDay + 1)))
+		dayMult = math.max(
+			cfg.VeteranMinMult,
+			cfg.VeteranStartMult - (extraDays / 10) * (cfg.VeteranStartMult - cfg.VeteranMinMult)
+		)
+	end
+
+	local servedMult: number
+	if served <= cfg.BeginnerMaxServed then
+		local frac = math.clamp(served / math.max(1, cfg.BeginnerMaxServed), 0, 1)
+		servedMult = cfg.BeginnerStartMult - frac * (cfg.BeginnerStartMult - cfg.BeginnerEndMult)
+	elseif served <= cfg.MidEndServed then
+		local span = math.max(1, cfg.MidEndServed - cfg.MidStartServed)
+		local frac = math.clamp((served - cfg.MidStartServed) / span, 0, 1)
+		servedMult = cfg.MidStartMult - frac * (cfg.MidStartMult - cfg.MidEndMult)
+	else
+		local extraServed = math.min(60, math.max(0, served - (cfg.MidEndServed + 1)))
+		servedMult = math.max(
+			cfg.VeteranMinMult,
+			cfg.VeteranStartMult - (extraServed / 60) * (cfg.VeteranStartMult - cfg.VeteranMinMult)
+		)
+	end
+
+	return math.min(dayMult, servedMult)
+end
+
+-- Memperbarui skor adaptif performa pemain pada rentang [-1.0 .. +1.0].
+function CustomersConfig.updateAdaptiveSkill(
+	currentSkill: number?,
+	outcome: "fast_success" | "normal_success" | "failure"
+): number
+	local cfg = CustomersConfig.AdaptivePatience
+	local cur = if isFinite(currentSkill) then math.clamp(currentSkill :: number, cfg.SkillMin, cfg.SkillMax) else 0
+	local delta = 0
+	if outcome == "fast_success" then
+		delta = cfg.SkillDeltaFastSuccess
+	elseif outcome == "normal_success" then
+		delta = cfg.SkillDeltaNormalSuccess
+	elseif outcome == "failure" then
+		delta = cfg.SkillDeltaFailure
+	end
+	local nextVal = math.clamp(cur + delta, cfg.SkillMin, cfg.SkillMax)
+	-- Bulatkan ke 3 desimal agar tidak terjadi drift floating-point
+	return math.floor(nextVal * 1000 + 0.5) / 1000
+end
+
+-- Fungsi murni penghitung durasi kesabaran adaptif (DDA) dengan floor & ceiling aman.
+function CustomersConfig.computeAdaptivePatience(params: AdaptivePatienceParams): (number, AdaptivePatienceBreakdown)
+	local cfg = CustomersConfig.AdaptivePatience
+	local isFirst = params.isFirst == true
+	local isComplex = params.isComplexOrder == true
+	local floorSec = if isComplex then cfg.MinPatienceComplexSec else cfg.MinPatienceSec
+	local ceilingSec = cfg.MaxPatienceSec
+
+	if isFirst then
+		return cfg.FirstCustomerPatienceSec, {
+			progressMult = cfg.BeginnerStartMult,
+			skillMult = 1.0,
+			floorSec = floorSec,
+			ceilingSec = ceilingSec,
+			rawScaled = cfg.FirstCustomerPatienceSec,
+		}
+	end
+
+	local baseSec = if isFinite(params.basePatience) then math.max(30, params.basePatience) else 65
+	local progressMult = CustomersConfig.computeProgressionPatienceMult(params.dayIndex, params.totalServed)
+	local skill = if isFinite(params.adaptiveSkill)
+		then math.clamp(params.adaptiveSkill :: number, cfg.SkillMin, cfg.SkillMax)
+		else 0
+
+	local skillMult: number
+	if skill < 0 then
+		skillMult = 1.0 + math.abs(skill) * cfg.StruggleRelaxMax
+	elseif skill > 0 then
+		skillMult = 1.0 - skill * cfg.ProTightenMax
+	else
+		skillMult = 1.0
+	end
+
+	local rawScaled = baseSec * progressMult * skillMult
+	local finalSec = math.clamp(math.floor(rawScaled + 0.5), floorSec, ceilingSec)
+	return finalSec, {
+		progressMult = progressMult,
+		skillMult = skillMult,
+		floorSec = floorSec,
+		ceilingSec = ceilingSec,
+		rawScaled = rawScaled,
+	}
+end
+
+-- Fungsi murni laju berkurangnya kesabaran per detik (perlindungan aktif di meja, AC, kursi tunggu, & ngantuk).
+function CustomersConfig.computeEffectiveDrainRate(params: EffectiveDrainParams): number
+	local cfg = CustomersConfig.AdaptivePatience
+	local st = tostring(params.state or "")
+	local stateMult = 0
+
+	if st == "QUEUING_STANDING" then
+		stateMult = 1.0
+	elseif st == "QUEUING_SEATED" then
+		local seatRaw = if isFinite(params.seatedDrainMult) then (params.seatedDrainMult :: number) else cfg.SeatedBaseDrainMult
+		stateMult = math.clamp(math.min(cfg.SeatedBaseDrainMult, seatRaw), 0.30, cfg.SeatedBaseDrainMult)
+	elseif st == "WAITING_INPUT" then
+		stateMult = if params.isPlayerBehindCounter == true then cfg.ActiveServeDrainMult else 1.0
+	elseif st == "CASH_HANDLING" or st == "AWAITING_PAYMENT" or st == "QRIS_CONFIRM" or st == "READY_TO_PRINT" or st == "PROCESSING_PC" then
+		stateMult = cfg.ActiveServeDrainMult
+	elseif st == "PRINTING_RECEIPT" or st == "READY_HANDOVER" then
+		stateMult = cfg.PrintingHandoverDrainMult
+	elseif st == "PC_STALLED" or st == "PRINTER_JAMMED" then
+		stateMult = cfg.DisruptionDrainMult
+	else
+		return 0
+	end
+
+	local acMult = if isFinite(params.acDrainMult) then math.clamp(params.acDrainMult :: number, 0.50, 1.0) else 1.0
+	local tiredLv = if isFinite(params.tiredLevel) then math.max(0, math.floor(params.tiredLevel :: number)) else 0
+	local tiredMult = if tiredLv > 0 then cfg.TiredDrainMult else 1.0
+
+	-- Hormati efek ngantuk (+20% drain) tanpa melewati batas adil saat pemain sedang aktif melayani/mencetak
+	local effective = stateMult * acMult * tiredMult
+	local cap = if st == "PRINTING_RECEIPT" or st == "READY_HANDOVER"
+		then cfg.PrintingHandoverDrainMult * tiredMult
+		elseif st == "QUEUING_SEATED" then stateMult * tiredMult
+		else cfg.MaxEffectiveDrainMult
+	return math.min(effective, cap)
 end
 
 return CustomersConfig

@@ -1,0 +1,14 @@
+{
+  "seconds": 1.608716299990192,
+  "groundSamples": 96,
+  "footRangeStuds": 2.403765082359314,
+  "flatStanceSlipPercent": 1.7935087865344448,
+  "travelStuds": 19.02750852704048,
+  "flatStancePairs": 23,
+  "name": "Jogger_25_BundaranPromenade_A",
+  "handRangeStuds": 2.1104944944381714,
+  "samples": 96,
+  "belowMinus005": 0,
+  "minClearance": -0.000031713074356842785,
+  "maxClearance": 0.5832748147869524
+}

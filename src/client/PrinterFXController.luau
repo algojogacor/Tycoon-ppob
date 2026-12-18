@@ -682,7 +682,7 @@ function PrinterFXController.init()
 						else "Buku Warga Kampung"
 					spawnFloatingPopup(
 						fxPos + Vector3.new(0, 0.7, 0),
-						"★ STRUK EMAS BARU! (+1% Komisi)",
+						"★ KERTAS EMAS LANGKA!",
 						Color3.fromRGB(255, 216, 56),
 						archLabel,
 						Color3.fromRGB(160, 248, 206),

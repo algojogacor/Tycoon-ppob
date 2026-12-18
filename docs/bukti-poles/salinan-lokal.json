@@ -1,0 +1,17 @@
+{
+  "file": "Loket-PPOB-Poles-20261218.rbxl",
+  "bytes": 2223473,
+  "sha256": "118d27cdbadc6f08c56e40b1f1937b9fe77ccefaece37372c1334f6ec0d00eb5",
+  "instanceCount": 53359,
+  "markerCounts": {
+    "PerangkatKasir": 1,
+    "KasirTahap": 3,
+    "PengikatPasar": 1,
+    "PasarCFrameAsal": 355,
+    "Bu Sari": 16,
+    "PasarRakyatKampungHarapan": 1,
+    "KampungWeather": 2
+  },
+  "sourcesCompared": 45,
+  "missing": []
+}

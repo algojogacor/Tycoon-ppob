@@ -16,7 +16,10 @@ local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
 
 local AudioController = require(script.Parent.AudioController)
 local ClientState = require(script.Parent.ClientState)
+local View = require(script.Parent.CashierView)
+local BukuManualUI = require(script.Parent.UI.BukuManualUI)
 local CounterPCModal = require(script.Parent.UI.CounterPCModal)
+local DepositBankModal = require(script.Parent.UI.DepositBankModal)
 local ExchangeModal = require(script.Parent.UI.ExchangeModal)
 local HUDController = require(script.Parent.UI.HUDController)
 local LoketNameModal = require(script.Parent.UI.LoketNameModal)
@@ -36,7 +39,7 @@ local wayfindingBillboard: BillboardGui? = nil
 local wayfindingText: TextLabel? = nil
 local wayfindingPlotIndex: number? = nil
 local dismissedExchangeVisit: { [string]: boolean } = {}
-local questPromptCallback: (() -> ())? = nil
+local questPromptCallback: ((ProximityPrompt) -> ())? = nil
 
 local function computeWayfindingBeaconSize(): UDim2
 	local cam = Workspace.CurrentCamera
@@ -151,7 +154,8 @@ local function updateOwnPlotWayfindingBeacon()
 		plotDistStuds = math.min(plotDistStuds, (hrp.Position - plot.PrimaryPart.Position).Magnitude)
 	end
 
-	if plotDistStuds < 34 or activeCounterIndex ~= nil or HUDController.isAnyModalOpen() then
+	if plotDistStuds < 34 or activeCounterIndex ~= nil or HUDController.isAnyModalOpen()
+		or (Players.LocalPlayer:GetAttribute("OpeningStep") or 0) > 0 then
 		if wayfindingBillboard then
 			wayfindingBillboard.Enabled = false
 		end
@@ -248,22 +252,41 @@ local function closeAuxiliaryModals()
 	if ExchangeModal.isVisible() then
 		ExchangeModal.close()
 	end
+	if DepositBankModal.isVisible() then
+		DepositBankModal.close()
+	end
 end
 
 local function closeAllTransactionModals()
 	CounterPCModal.close()
 	PaymentModal.close()
 	ReceiptModal.close()
+	View.leave()
 	activeCounterIndex = nil
 	activeCustomerId = nil
 	HUDController.setTransactionModalOpen(false)
+end
+
+-- Selesai melayani tidak berarti berdiri. Pelanggan berikut tetap
+-- memerlukan ketukan baru sebelum kamera mendekati perangkat.
+local function backToSeat()
+	if not activeCounterIndex or not activeCustomerId then return end
+	activeCustomerId = nil
+	CounterPCModal.close()
+	PaymentModal.close()
+	ReceiptModal.close()
+	View.phase("duduk")
+end
+
+local function requestService()
+	ClientState.fireServer(RemotesContract.ClientToServer.RequestStartTransaction, activeCounterIndex or 1)
 end
 
 function InteractionController.closeTransactionDrawers()
 	closeAllTransactionModals()
 end
 
-function InteractionController.onQuestPromptTriggered(cb: () -> ())
+function InteractionController.onQuestPromptTriggered(cb: (ProximityPrompt) -> ())
 	questPromptCallback = cb
 end
 
@@ -319,8 +342,7 @@ local function updateExchangePointsProximity()
 end
 
 local function routeModalForCustomer(counterIndex: number, cust: ClientState.ClientCustomer, durationHint: number?)
-	activeCounterIndex = counterIndex
-	activeCustomerId = cust.id
+	if activeCounterIndex ~= counterIndex or activeCustomerId ~= cust.id then return end
 
 	if LoketNameModal.isVisible() then
 		LoketNameModal.close()
@@ -332,6 +354,9 @@ local function routeModalForCustomer(counterIndex: number, cust: ClientState.Cli
 		PaymentModal.close()
 		ReceiptModal.close()
 		CounterPCModal.open(counterIndex, cust)
+		if not (st == "WAITING_INPUT" and View.getCurrentPhase() == "berkas") then
+			View.phase("pc")
+		end
 		if st == "PROCESSING_PC" and durationHint then
 			CounterPCModal.showProcessing(durationHint)
 		end
@@ -340,14 +365,16 @@ local function routeModalForCustomer(counterIndex: number, cust: ClientState.Cli
 		CounterPCModal.close()
 		ReceiptModal.close()
 		PaymentModal.open(counterIndex, cust)
+		View.phase("laci")
 		HUDController.setTransactionModalOpen(true)
 	elseif st == "READY_TO_PRINT" or st == "PRINTING_RECEIPT" or st == "PRINTER_JAMMED" or st == "READY_HANDOVER" then
 		CounterPCModal.close()
 		PaymentModal.close()
 		ReceiptModal.open(counterIndex, cust, durationHint)
+		View.phase("struk")
 		HUDController.setTransactionModalOpen(true)
 	else
-		closeAllTransactionModals()
+		backToSeat()
 	end
 end
 
@@ -364,9 +391,7 @@ end
 
 function InteractionController.init()
 	local function onManualClose()
-		activeCounterIndex = nil
-		activeCustomerId = nil
-		HUDController.setTransactionModalOpen(false)
+		closeAllTransactionModals()
 	end
 
 	CounterPCModal.onClosed(onManualClose)
@@ -374,6 +399,9 @@ function InteractionController.init()
 	ReceiptModal.onClosed(onManualClose)
 	PaymentModal.onInfoToast(function(msg: string)
 		HUDController.showToast("info", msg)
+	end)
+	ReceiptModal.onInfoToast(function(lvl: string, msg: string)
+		HUDController.showToast(lvl :: any, msg)
 	end)
 
 	-- Sinkronisasi lifecycle ShopModal & ExchangeModal dengan HUDController
@@ -410,9 +438,7 @@ function InteractionController.init()
 	HUDController.onCloseAuxiliaryModals(closeAuxiliaryModals)
 
 	-- Tombol-tombol HUD M1 + M2
-	HUDController.onServeButtonClicked(function()
-		ClientState.fireServer(RemotesContract.ClientToServer.RequestStartTransaction, 1)
-	end)
+	HUDController.onServeButtonClicked(requestService)
 	HUDController.onToggleLoketOpenClicked(function()
 		local toggleRemote = ((RemotesContract.ClientToServer :: any).RequestToggleLoketOpen :: string?) or "RequestToggleLoketOpen"
 		ClientState.fireServer(toggleRemote)
@@ -476,7 +502,7 @@ function InteractionController.init()
 			closeAllTransactionModals()
 			AudioController.play("sfx_ui_click")
 			if questPromptCallback then
-				questPromptCallback()
+				questPromptCallback(prompt)
 			end
 		elseif
 			prompt.Name == "CollectPrompt"
@@ -519,9 +545,13 @@ function InteractionController.init()
 		end
 
 		local kc = input.KeyCode
-		if kc == Enum.KeyCode.ButtonB then
-			if ShopModal.isVisible() then
+		if kc == Enum.KeyCode.ButtonB or (activeCounterIndex and kc == Enum.KeyCode.Q) then
+			if BukuManualUI.isOpen() then
+				BukuManualUI.close()
+			elseif ShopModal.isVisible() then
 				ShopModal.close()
+			elseif DepositBankModal.isVisible() then
+				DepositBankModal.close()
 			elseif ExchangeModal.isVisible() then
 				ExchangeModal.close()
 			elseif LoketNameModal.isVisible() then
@@ -564,9 +594,12 @@ function InteractionController.init()
 	task.spawn(function()
 		while true do
 			local inZone = isLocalPlayerInCashierZone(1, 0)
+			View.preview()
 			HUDController.setAtCashierZone(inZone)
 			if activeCounterIndex and not isLocalPlayerInCashierZone(activeCounterIndex, 1.0) then
 				closeAllTransactionModals()
+			elseif activeCounterIndex then
+				View.refresh(activeCounterIndex)
 			end
 			updateOwnPlotWayfindingBeacon()
 			updateExchangePointsProximity()
@@ -593,8 +626,24 @@ function InteractionController.init()
 
 		if kind == "open_counter_ui" then
 			local cust = ClientState.getMyCounterCustomer(cIdx)
-			if cust then
+			if cust and cust.id == payload.customerId and isLocalPlayerInCashierZone(cIdx,1)
+				and (not activeCounterIndex or activeCounterIndex == cIdx)
+				and View.enter(cIdx, closeAllTransactionModals, requestService) then
+				activeCounterIndex, activeCustomerId = cIdx, cust.id
 				routeModalForCustomer(cIdx, cust, nil)
+			elseif payload.customerId == nil and isLocalPlayerInCashierZone(cIdx, 1)
+				and (not activeCounterIndex or activeCounterIndex == cIdx)
+				and View.enter(cIdx, closeAllTransactionModals, requestService) then
+				activeCounterIndex, activeCustomerId = cIdx, nil
+				if LoketNameModal.isVisible() then
+					LoketNameModal.close()
+				end
+				closeAuxiliaryModals()
+				PaymentModal.close()
+				ReceiptModal.close()
+				CounterPCModal.openStandalone(cIdx)
+				View.phase("pc")
+				HUDController.setTransactionModalOpen(true)
 			end
 		elseif kind == "pc_processing" or kind == "speed_boost_hit" then
 			if activeCounterIndex == cIdx then
@@ -608,6 +657,7 @@ function InteractionController.init()
 			or kind == "qris_ready"
 			or kind == "payment_method_changed"
 			or kind == "exact_cash_accepted"
+			or kind == "change_shortfall_demand"
 			or kind == "dotmatrix_start"
 			or kind == "dotmatrix_done"
 			or kind == "pc_stalled"
@@ -617,9 +667,30 @@ function InteractionController.init()
 			or kind == "disruption_progress"
 			or kind == "disruption_fixed"
 		then
-			if activeCounterIndex == cIdx or (kind == "pc_ready_cash" and isLocalPlayerInCashierZone(cIdx, 1.0)) then
+			if activeCounterIndex == cIdx then
 				local cust = ClientState.getMyCounterCustomer(cIdx)
-				if cust then
+				if
+					not activeCustomerId
+					and cust
+					and payload.phoneOrderId == nil
+					and payload.source ~= "phone"
+					and (
+						(typeof(payload.customerId) == "string" and cust.id == payload.customerId)
+						or (
+							payload.customerId == nil
+							and (
+								kind == "pc_ready_cash"
+								or kind == "payment_accepted"
+								or kind == "qris_scan_start"
+								or kind == "qris_ready"
+								or kind == "change_shortfall_demand"
+							)
+						)
+					)
+				then
+					activeCustomerId = cust.id
+				end
+				if activeCustomerId and cust then
 					routeModalForCustomer(cIdx, cust, tonumber(payload.duration))
 				end
 			end
@@ -628,7 +699,7 @@ function InteractionController.init()
 			AudioController.stop("sfx_dotmatrix_print")
 		elseif kind == "handover" or kind == "fraud_rejected" or kind == "fraud_scammed" or kind == "customer_postponed" then
 			if activeCounterIndex == cIdx then
-				closeAllTransactionModals()
+				backToSeat()
 			end
 		end
 	end)
@@ -641,7 +712,7 @@ function InteractionController.init()
 		if evtKind == "removed" then
 			local remId = if removedInfo then removedInfo.id elseif cust then cust.id else nil
 			if remId == activeCustomerId then
-				closeAllTransactionModals()
+				backToSeat()
 			end
 			return
 		end
@@ -654,7 +725,7 @@ function InteractionController.init()
 				or cust.state == "FRAUD_REJECTED"
 				or cust.state == "POSTPONED"
 			then
-				closeAllTransactionModals()
+				backToSeat()
 			else
 				routeModalForCustomer(activeCounterIndex, cust, nil)
 			end

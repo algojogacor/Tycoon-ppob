@@ -6,6 +6,8 @@ local RemotesContract = {
 	FolderName = "Remotes",
 
 	ClientToServer = {
+		RequestOpeningStep = "RequestOpeningStep",
+		RequestInvite = "RequestInvite",
 		RequestSyncState = "RequestSyncState",
 		RequestStartTransaction = "RequestStartTransaction",
 		RequestVerifyIdpel = "RequestVerifyIdpel",
@@ -25,9 +27,17 @@ local RemotesContract = {
 		RequestUpdateSettings = "RequestUpdateSettings",
 		RequestSetLoketName = "RequestSetLoketName",
 		RequestToggleLoketOpen = "RequestToggleLoketOpen",
+		RequestStoryAction = "RequestStoryAction",
+		RequestSeatAction = "RequestSeatAction",
+		RequestPPOBAction = "RequestPPOBAction",
+		RequestDepositAction = "RequestDepositAction",
+		RequestNightAction = "RequestNightAction",
+		RequestPhoneAction = "RequestPhoneAction",
+		RequestBugReportAction = "RequestBugReportAction",
 	},
 
 	ServerToClient = {
+		InvitationAnswer = "InvitationAnswer",
 		StateSync = "StateSync",
 		CustomerSpawned = "CustomerSpawned",
 		CustomerUpdated = "CustomerUpdated",
@@ -35,6 +45,12 @@ local RemotesContract = {
 		FXTrigger = "FXTrigger",
 		NotificationToast = "NotificationToast",
 		PromptMonetization = "PromptMonetization",
+		StorySync = "StorySync",
+		PPOBStateSync = "PPOBStateSync",
+		DepositEvent = "DepositEvent",
+		NightStateSync = "NightStateSync",
+		PhoneOrderSync = "PhoneOrderSync",
+		BugReportSync = "BugReportSync",
 	},
 }
 

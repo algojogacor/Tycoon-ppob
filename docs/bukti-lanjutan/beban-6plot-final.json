@@ -1,0 +1,693 @@
+{
+  "source": "studio-3",
+  "note": "Uji beban final 6 plot hujan malam setelah seluruh 87 modul Fase 2+3 (PPOB penuh, Deposit ATM/Teller, WargaChat, kursi universal, cerita, tangan FP) & optimasi cuaca visual masuk ke Studio",
+  "runs": {
+    "desktop_baseline_final_setup (Server)": {
+      "ok": true,
+      "activePlotCount": 1,
+      "totalCustomersAll": 1,
+      "mode": "baseline_1plot_pagi",
+      "totalEmployeesAll": 0,
+      "clockTime": 9.53
+    },
+    "desktop_baseline_final (Client)": {
+      "rigPool": {
+        "poolChildren": 1,
+        "farThrottledCount": 0,
+        "crowdThrottleActive": false,
+        "activeRigCount": 1
+      },
+      "simStepsPerRender": 1,
+      "instances": {
+        "baseParts": 18227,
+        "workspaceDescendants": 50951,
+        "humanoids": 108,
+        "meshParts": 2757
+      },
+      "renderCpuMs": {
+        "avg": 19.34,
+        "max": 34.62,
+        "median": 18.39,
+        "p99": 32,
+        "p95": 25.89,
+        "n": 490
+      },
+      "frameMs": {
+        "avg": 20.45,
+        "max": 40.88,
+        "median": 19.46,
+        "p99": 33.69,
+        "p95": 27.37,
+        "n": 490
+      },
+      "clientLuaHeapAfterMb": 10.82,
+      "weather": {
+        "jendelaNyala": 0,
+        "petakHujan": 0,
+        "kilauPart": 0,
+        "jalanBasah": 0,
+        "sorotAktif": 0,
+        "pitaPantulBeam": 0,
+        "payung": 0,
+        "genanganPart": 0,
+        "estimasiTetes": 0
+      },
+      "context": "Client",
+      "limitations": "Studio Solo satu proses PC (termasuk beban Server+Editor di memori); Device Simulator hanya meniru resolusi/DPI/sentuh, bukan CPU/GPU/RAM/termal HP fisik; Plot_2..6 sintetis bukan 6 klien jaringan nyata.",
+      "seconds": 10.02,
+      "heartbeatMs": {
+        "avg": 20.45,
+        "max": 45.94,
+        "median": 19.89,
+        "p99": 32.34,
+        "p95": 28.98,
+        "n": 490
+      },
+      "bridgePerfStats": {
+        "throttleMinRigs": 12,
+        "throttleIntervalSec": 0.1,
+        "activeCustomerRigs": 1,
+        "throttleDistStuds": 115,
+        "totalPoolRigs": 1,
+        "farThrottledCount": 0,
+        "activeEmployeeRigs": 0,
+        "crowdThrottleActive": false
+      },
+      "fps": 48.91,
+      "memoryTagsMb": {
+        "GraphicsMeshParts": 10.4,
+        "Script": 278.87,
+        "Animation": 14.89,
+        "Instances": 189.21,
+        "Sounds": 26.65,
+        "PhysicsParts": 130.65,
+        "Gui": 42.41,
+        "GraphicsParts": 22.99,
+        "GraphicsTexture": 146.34
+      },
+      "studioProcessTotalMemMb": 2371.07,
+      "env": {
+        "preferredInput": "KeyboardAndMouse",
+        "streamingEnabled": true,
+        "activeEvent": "",
+        "clockTime": 10.94,
+        "device": "default",
+        "raining": false,
+        "viewport": "1914x810",
+        "quality": "Enum.QualityLevel.Automatic"
+      },
+      "clientLuaHeapBeforeMb": 10.73,
+      "focusThrottled": false,
+      "clientPhysicsMs": {
+        "avg": 1.38,
+        "max": 7.52,
+        "median": 1.03,
+        "p99": 5.23,
+        "p95": 3.5,
+        "n": 489
+      }
+    },
+    "desktop_6plot_setup (Server)": {
+      "ok": true,
+      "activeEvent": "awal_bulan",
+      "totalEmployeesAll": 15,
+      "activePlotCount": 6,
+      "plots": {
+        "1": {
+          "activeEmployees": 2,
+          "plotIndex": 1,
+          "loketName": "Loket Mandiri Jaya",
+          "reputation": 55,
+          "counterCustomerCount": 3,
+          "lifetimeCommission": 250000,
+          "trayCash": 0,
+          "ownerUserId": 4245380319,
+          "gangName": "Gg. Masjid",
+          "isSynthetic": false,
+          "totalCustomers": 6,
+          "queueCount": 3,
+          "counterAttrEmployees": 2,
+          "disruptionCount": 0,
+          "cash": 250000
+        },
+        "2": {
+          "activeEmployees": 3,
+          "plotIndex": 2,
+          "ownerUserId": -102,
+          "reputation": 43,
+          "counterCustomerCount": 3,
+          "lifetimeCommission": 210000,
+          "disruptionCount": 0,
+          "trayCash": 0,
+          "gangName": "Gg. Kenanga",
+          "loketName": "Loket Sumber Rejeki",
+          "isSynthetic": true,
+          "queueCount": 2,
+          "totalCustomers": 5,
+          "counterAttrEmployees": 3,
+          "cash": 210000
+        },
+        "3": {
+          "activeEmployees": 2,
+          "plotIndex": 3,
+          "ownerUserId": -103,
+          "reputation": 47,
+          "counterCustomerCount": 2,
+          "lifetimeCommission": 225000,
+          "trayCash": 0,
+          "loketName": "Kios Pulsa Rakyat",
+          "gangName": "Gg. Sawah",
+          "isSynthetic": true,
+          "totalCustomers": 5,
+          "queueCount": 3,
+          "counterAttrEmployees": 2,
+          "disruptionCount": 1,
+          "cash": 225000
+        },
+        "4": {
+          "activeEmployees": 3,
+          "plotIndex": 4,
+          "ownerUserId": -104,
+          "reputation": 51,
+          "counterCustomerCount": 3,
+          "lifetimeCommission": 240000,
+          "totalCustomers": 5,
+          "disruptionCount": 1,
+          "gangName": "Gg. Mawar",
+          "loketName": "Loket Amanah",
+          "isSynthetic": true,
+          "queueCount": 2,
+          "counterAttrEmployees": 3,
+          "trayCash": 0,
+          "cash": 240000
+        },
+        "5": {
+          "activeEmployees": 2,
+          "plotIndex": 5,
+          "ownerUserId": -105,
+          "counterAttrEmployees": 2,
+          "counterCustomerCount": 2,
+          "lifetimeCommission": 255000,
+          "totalCustomers": 5,
+          "disruptionCount": 0,
+          "gangName": "Gg. Cempaka",
+          "loketName": "PPOB Sahabat Warga",
+          "isSynthetic": true,
+          "queueCount": 3,
+          "trayCash": 0,
+          "reputation": 55,
+          "cash": 255000
+        },
+        "6": {
+          "activeEmployees": 3,
+          "plotIndex": 6,
+          "ownerUserId": -106,
+          "reputation": 59,
+          "counterCustomerCount": 3,
+          "lifetimeCommission": 270000,
+          "trayCash": 0,
+          "disruptionCount": 0,
+          "gangName": "Gg. Melati",
+          "loketName": "Loket Berkah",
+          "isSynthetic": true,
+          "queueCount": 2,
+          "totalCustomers": 5,
+          "counterAttrEmployees": 3,
+          "cash": 270000
+        }
+      },
+      "workspaceDescendants": 51507,
+      "serverLuaHeapMb": 10.31,
+      "totalCustomersAll": 31,
+      "clockTime": 20.38
+    },
+    "server_6plot_final (Server)": {
+      "clockTime": 20.41,
+      "note": "Studio Solo menjalankan Server+Client+Editor dalam 1 proses PC; tick server Studio ~20 Hz (bukan 60 Hz server live) dan Plot_2..6 adalah pemilik sintetis.",
+      "totalCustomersAll": 22,
+      "studioProcessTotalMemMb": 2419.61,
+      "workspaceDescendants": 51512,
+      "streamingEnabled": true,
+      "activePlotCount": 6,
+      "workspaceHumanoids": 109,
+      "context": "Server",
+      "seconds": 10.01,
+      "heartbeatMs": {
+        "avg": 24.42,
+        "max": 50.12,
+        "median": 23.91,
+        "p99": 33.94,
+        "p95": 30.3,
+        "n": 411
+      },
+      "totalEarnDeltaRp": 109548,
+      "totalEmployeesAll": 15,
+      "workspaceBaseParts": 19636,
+      "serverLuaHeapAfterMb": 11.43,
+      "serverLuaHeapBeforeMb": 11.37,
+      "heartbeatHz": 41.07,
+      "plotsWithCompletedTx": 6
+    },
+    "desktop_6plot_rain_final (Client)": {
+      "rigPool": {
+        "poolChildren": 42,
+        "farThrottledCount": 21,
+        "crowdThrottleActive": true,
+        "activeRigCount": 42
+      },
+      "simStepsPerRender": 1,
+      "instances": {
+        "baseParts": 20148,
+        "workspaceDescendants": 63156,
+        "humanoids": 149,
+        "meshParts": 3441
+      },
+      "renderCpuMs": {
+        "avg": 20.67,
+        "max": 32.24,
+        "median": 20.01,
+        "p99": 28.66,
+        "p95": 26.14,
+        "n": 457
+      },
+      "frameMs": {
+        "avg": 21.95,
+        "max": 49.32,
+        "median": 21.29,
+        "p99": 30.35,
+        "p95": 27.42,
+        "n": 457
+      },
+      "clientLuaHeapAfterMb": 11.92,
+      "weather": {
+        "jendelaNyala": 90,
+        "petakHujan": 2,
+        "kilauPart": 4,
+        "jalanBasah": 8,
+        "sorotAktif": 2,
+        "pitaPantulBeam": 4,
+        "payung": 2,
+        "genanganPart": 0,
+        "estimasiTetes": 40
+      },
+      "context": "Client",
+      "limitations": "Studio Solo satu proses PC (termasuk beban Server+Editor di memori); Device Simulator hanya meniru resolusi/DPI/sentuh, bukan CPU/GPU/RAM/termal HP fisik; Plot_2..6 sintetis bukan 6 klien jaringan nyata.",
+      "seconds": 10.03,
+      "heartbeatMs": {
+        "avg": 21.93,
+        "max": 55.03,
+        "median": 21.04,
+        "p99": 32.01,
+        "p95": 29.01,
+        "n": 457
+      },
+      "bridgePerfStats": {
+        "throttleMinRigs": 12,
+        "activeEmployeeRigs": 17,
+        "totalPoolRigs": 42,
+        "throttleDistStuds": 115,
+        "activeCustomerRigs": 25,
+        "farThrottledCount": 21,
+        "throttleIntervalSec": 0.1,
+        "crowdThrottleActive": true
+      },
+      "fps": 45.58,
+      "memoryTagsMb": {
+        "GraphicsMeshParts": 10.4,
+        "Script": 278.87,
+        "Animation": 19.52,
+        "Instances": 194.77,
+        "Sounds": 26.18,
+        "PhysicsParts": 143.04,
+        "Gui": 45.07,
+        "GraphicsParts": 25.28,
+        "GraphicsTexture": 146.56
+      },
+      "studioProcessTotalMemMb": 2408.98,
+      "env": {
+        "preferredInput": "KeyboardAndMouse",
+        "streamingEnabled": true,
+        "activeEvent": "awal_bulan",
+        "clockTime": 20.35,
+        "device": "default",
+        "raining": true,
+        "viewport": "1914x810",
+        "quality": "Enum.QualityLevel.Automatic"
+      },
+      "clientLuaHeapBeforeMb": 11.83,
+      "focusThrottled": false,
+      "clientPhysicsMs": {
+        "avg": 1.99,
+        "max": 9.66,
+        "median": 1.61,
+        "p99": 6.53,
+        "p95": 4.43,
+        "n": 456
+      }
+    },
+    "desktop_teardown_server (Server)": {
+      "ok": true,
+      "activePlotCount": 1,
+      "activeEvent": "",
+      "leftovers": [],
+      "cleanedCount": 5,
+      "clockTime": 9.5
+    },
+    "desktop_teardown_client (Client)": {
+      "ok": true,
+      "activeRigAttr": 4,
+      "synthLeftovers": 0,
+      "remainingPoolChildren": 4
+    },
+    "hp_a16_baseline_final_setup (Server)": {
+      "ok": true,
+      "activePlotCount": 1,
+      "totalCustomersAll": 1,
+      "mode": "baseline_1plot_pagi",
+      "totalEmployeesAll": 0,
+      "clockTime": 9.5
+    },
+    "hp_a16_baseline_final (Client)": {
+      "rigPool": {
+        "poolChildren": 1,
+        "farThrottledCount": 0,
+        "crowdThrottleActive": false,
+        "activeRigCount": 1
+      },
+      "simStepsPerRender": 1,
+      "instances": {
+        "baseParts": 18227,
+        "workspaceDescendants": 50951,
+        "humanoids": 108,
+        "meshParts": 2757
+      },
+      "renderCpuMs": {
+        "avg": 13.22,
+        "max": 25.98,
+        "median": 12.85,
+        "p99": 20.4,
+        "p95": 16.31,
+        "n": 601
+      },
+      "frameMs": {
+        "avg": 16.67,
+        "max": 27.17,
+        "median": 16.65,
+        "p99": 21.06,
+        "p95": 18.61,
+        "n": 601
+      },
+      "clientLuaHeapAfterMb": 10.73,
+      "weather": {
+        "jendelaNyala": 0,
+        "petakHujan": 0,
+        "kilauPart": 0,
+        "jalanBasah": 0,
+        "sorotAktif": 0,
+        "pitaPantulBeam": 0,
+        "payung": 0,
+        "genanganPart": 0,
+        "estimasiTetes": 0
+      },
+      "context": "Client",
+      "limitations": "Studio Solo satu proses PC (termasuk beban Server+Editor di memori); Device Simulator hanya meniru resolusi/DPI/sentuh, bukan CPU/GPU/RAM/termal HP fisik; Plot_2..6 sintetis bukan 6 klien jaringan nyata.",
+      "seconds": 10,
+      "heartbeatMs": {
+        "avg": 16.67,
+        "max": 21.95,
+        "median": 16.91,
+        "p99": 20.04,
+        "p95": 18.95,
+        "n": 601
+      },
+      "bridgePerfStats": {
+        "throttleMinRigs": 12,
+        "activeEmployeeRigs": 0,
+        "throttleIntervalSec": 0.1,
+        "throttleDistStuds": 115,
+        "totalPoolRigs": 1,
+        "farThrottledCount": 0,
+        "activeCustomerRigs": 1,
+        "crowdThrottleActive": false
+      },
+      "fps": 60.1,
+      "memoryTagsMb": {
+        "GraphicsMeshParts": 10.3,
+        "Script": 278.22,
+        "Animation": 15.38,
+        "Instances": 189.05,
+        "Sounds": 25.27,
+        "PhysicsParts": 130.53,
+        "Gui": 42.38,
+        "GraphicsParts": 23.12,
+        "GraphicsTexture": 146.57
+      },
+      "studioProcessTotalMemMb": 2372.31,
+      "env": {
+        "preferredInput": "Touch",
+        "streamingEnabled": true,
+        "activeEvent": "",
+        "clockTime": 11.21,
+        "device": "samsung_galaxy_a16",
+        "raining": false,
+        "viewport": "685x338",
+        "quality": "Enum.QualityLevel.Level10"
+      },
+      "clientLuaHeapBeforeMb": 10.59,
+      "focusThrottled": false,
+      "clientPhysicsMs": {
+        "avg": 0.95,
+        "max": 3.48,
+        "median": 0.8,
+        "p99": 2.84,
+        "p95": 2.12,
+        "n": 600
+      }
+    },
+    "hp_a16_6plot_setup (Server)": {
+      "ok": true,
+      "activeEvent": "awal_bulan",
+      "totalEmployeesAll": 15,
+      "activePlotCount": 6,
+      "plots": {
+        "1": {
+          "activeEmployees": 2,
+          "plotIndex": 1,
+          "ownerUserId": 4245380319,
+          "reputation": 55,
+          "counterCustomerCount": 3,
+          "lifetimeCommission": 250000,
+          "trayCash": 0,
+          "disruptionCount": 0,
+          "gangName": "Gg. Masjid",
+          "loketName": "Loket Mandiri Jaya",
+          "totalCustomers": 6,
+          "queueCount": 3,
+          "isSynthetic": false,
+          "counterAttrEmployees": 2,
+          "cash": 250000
+        },
+        "2": {
+          "activeEmployees": 3,
+          "plotIndex": 2,
+          "ownerUserId": -102,
+          "reputation": 43,
+          "counterCustomerCount": 3,
+          "lifetimeCommission": 210000,
+          "disruptionCount": 0,
+          "trayCash": 0,
+          "gangName": "Gg. Kenanga",
+          "loketName": "Loket Sumber Rejeki",
+          "isSynthetic": true,
+          "queueCount": 2,
+          "totalCustomers": 5,
+          "counterAttrEmployees": 3,
+          "cash": 210000
+        },
+        "3": {
+          "activeEmployees": 2,
+          "plotIndex": 3,
+          "ownerUserId": -103,
+          "reputation": 47,
+          "counterCustomerCount": 2,
+          "lifetimeCommission": 225000,
+          "trayCash": 0,
+          "disruptionCount": 1,
+          "gangName": "Gg. Sawah",
+          "loketName": "Kios Pulsa Rakyat",
+          "isSynthetic": true,
+          "queueCount": 3,
+          "totalCustomers": 5,
+          "counterAttrEmployees": 2,
+          "cash": 225000
+        },
+        "4": {
+          "activeEmployees": 3,
+          "plotIndex": 4,
+          "ownerUserId": -104,
+          "reputation": 51,
+          "counterCustomerCount": 3,
+          "lifetimeCommission": 240000,
+          "trayCash": 0,
+          "loketName": "Loket Amanah",
+          "gangName": "Gg. Mawar",
+          "isSynthetic": true,
+          "disruptionCount": 1,
+          "queueCount": 2,
+          "totalCustomers": 5,
+          "counterAttrEmployees": 3,
+          "cash": 240000
+        },
+        "5": {
+          "activeEmployees": 2,
+          "plotIndex": 5,
+          "ownerUserId": -105,
+          "reputation": 55,
+          "counterCustomerCount": 2,
+          "lifetimeCommission": 255000,
+          "disruptionCount": 0,
+          "trayCash": 0,
+          "gangName": "Gg. Cempaka",
+          "loketName": "PPOB Sahabat Warga",
+          "isSynthetic": true,
+          "queueCount": 3,
+          "totalCustomers": 5,
+          "counterAttrEmployees": 2,
+          "cash": 255000
+        },
+        "6": {
+          "activeEmployees": 3,
+          "plotIndex": 6,
+          "ownerUserId": -106,
+          "reputation": 59,
+          "counterCustomerCount": 3,
+          "lifetimeCommission": 270000,
+          "disruptionCount": 0,
+          "trayCash": 0,
+          "gangName": "Gg. Melati",
+          "loketName": "Loket Berkah",
+          "isSynthetic": true,
+          "queueCount": 2,
+          "totalCustomers": 5,
+          "counterAttrEmployees": 3,
+          "cash": 270000
+        }
+      },
+      "workspaceDescendants": 51507,
+      "serverLuaHeapMb": 10.31,
+      "totalCustomersAll": 31,
+      "clockTime": 20.38
+    },
+    "hp_a16_6plot_rain_final (Client)": {
+      "rigPool": {
+        "poolChildren": 45,
+        "farThrottledCount": 22,
+        "crowdThrottleActive": true,
+        "activeRigCount": 45
+      },
+      "simStepsPerRender": 1,
+      "instances": {
+        "baseParts": 20247,
+        "workspaceDescendants": 64034,
+        "humanoids": 152,
+        "meshParts": 3496
+      },
+      "renderCpuMs": {
+        "avg": 13.16,
+        "max": 28.45,
+        "median": 11.54,
+        "p99": 22.52,
+        "p95": 18.91,
+        "n": 587
+      },
+      "frameMs": {
+        "avg": 17.06,
+        "max": 29.29,
+        "median": 16.94,
+        "p99": 23.7,
+        "p95": 20.43,
+        "n": 587
+      },
+      "clientLuaHeapAfterMb": 12.02,
+      "weather": {
+        "jendelaNyala": 90,
+        "petakHujan": 3,
+        "kilauPart": 8,
+        "jalanBasah": 8,
+        "sorotAktif": 3,
+        "pitaPantulBeam": 10,
+        "payung": 5,
+        "genanganPart": 0,
+        "estimasiTetes": 69
+      },
+      "context": "Client",
+      "limitations": "Studio Solo satu proses PC (termasuk beban Server+Editor di memori); Device Simulator hanya meniru resolusi/DPI/sentuh, bukan CPU/GPU/RAM/termal HP fisik; Plot_2..6 sintetis bukan 6 klien jaringan nyata.",
+      "seconds": 10.01,
+      "heartbeatMs": {
+        "avg": 17.09,
+        "max": 35.57,
+        "median": 16.99,
+        "p99": 25.12,
+        "p95": 20.48,
+        "n": 587
+      },
+      "bridgePerfStats": {
+        "throttleMinRigs": 12,
+        "throttleIntervalSec": 0.1,
+        "activeCustomerRigs": 28,
+        "throttleDistStuds": 115,
+        "totalPoolRigs": 45,
+        "farThrottledCount": 22,
+        "activeEmployeeRigs": 17,
+        "crowdThrottleActive": true
+      },
+      "fps": 58.62,
+      "memoryTagsMb": {
+        "GraphicsMeshParts": 10.3,
+        "Script": 278.22,
+        "Animation": 19.46,
+        "Instances": 194.46,
+        "Sounds": 25.8,
+        "PhysicsParts": 141.41,
+        "Gui": 44.95,
+        "GraphicsParts": 25.67,
+        "GraphicsTexture": 146.57
+      },
+      "studioProcessTotalMemMb": 2412.97,
+      "env": {
+        "preferredInput": "Touch",
+        "streamingEnabled": true,
+        "activeEvent": "awal_bulan",
+        "clockTime": 20.38,
+        "device": "samsung_galaxy_a16",
+        "raining": true,
+        "viewport": "685x338",
+        "quality": "Enum.QualityLevel.Level10"
+      },
+      "clientLuaHeapBeforeMb": 11.89,
+      "focusThrottled": false,
+      "clientPhysicsMs": {
+        "avg": 1.59,
+        "max": 8.77,
+        "median": 1.33,
+        "p99": 5.05,
+        "p95": 3.31,
+        "n": 586
+      }
+    },
+    "hp_a16_teardown_server (Server)": {
+      "ok": true,
+      "activePlotCount": 1,
+      "activeEvent": "",
+      "leftovers": [],
+      "cleanedCount": 5,
+      "clockTime": 9.53
+    },
+    "hp_a16_teardown_client (Client)": {
+      "ok": true,
+      "activeRigAttr": 5,
+      "synthLeftovers": 0,
+      "remainingPoolChildren": 5
+    }
+  }
+}

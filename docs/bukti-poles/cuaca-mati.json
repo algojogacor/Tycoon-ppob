@@ -1,0 +1,38 @@
+{
+  "kamera": "2.3936262130737305, 6.75341796875, 8.436616897583008",
+  "jam": 20.77,
+  "objek": {
+    "sorotDimuat": 40,
+    "OyenKalungHijau": 1
+  },
+  "audio": {
+    "Ayam": {
+      "volume": 0.11279035359621048,
+      "playing": false,
+      "ready": true
+    },
+    "Hujan": {
+      "volume": 0,
+      "playing": false,
+      "ready": true
+    },
+    "Adzan": {
+      "volume": 0.0949999988079071,
+      "playing": false,
+      "ready": true
+    },
+    "Motor": {
+      "volume": 0.04405179247260094,
+      "playing": false,
+      "ready": true
+    },
+    "Jangkrik": {
+      "volume": 0,
+      "playing": false,
+      "ready": true
+    }
+  },
+  "suaraMati": true,
+  "hujan": false,
+  "efekMati": true
+}

@@ -284,6 +284,23 @@ Seluruh temuan hardening pra-soft-launch telah diimplementasikan dan diverifikas
   - Video playtest `Plot_4` (`BUKA` -> `TUTUP` -> `BUKA` -> transaksi lengkap & struk 3D): `docs/videos/hardening_playtest_tutup_buka_dan_transaksi.mp4` (`41,29 MB`).
   - Build Rojo `rojo build -o build.rbxl` lulus, `MonetizationConfig.luau` tidak tersentuh, place tersimpan via `save_place` (tanpa publish).
 
+---
+
+## Pekerjaan Lanjutan: PPOB Asli (`NusaOS 11`), Kursi Universal 231 Slot, Tangan FP, Rolling Door 3-Sisi, Revisi Diegetik Berkas 3D & Buku Manual, Cerita Musim 1 Penuh, DDA, & Fix Kursor Modal (18 Des 2026)
+
+**Status:** **SELESAI & TERVERIFIKASI** (`tools/cek_luau.ps1` **92/92 PASS**, `rojo build -o build.rbxl` **EXIT 0**, Studio tersinkron `92/92` dalam mode `Edit`, `MonetizationConfig.luau` utuh `2.084 B` dengan `10/10 id == 0`, tidak publish, `fuzzAll18Remotes` **27/27** remote / `351` panggilan `0` error & `0` mutasi).
+
+Rincian lengkap pembuktian, bug yang diperbaiki sendiri, dan kritik jujur tersedia di tiga dokumen utama:
+- **[LAPORAN-LANJUTAN.md](LAPORAN-LANJUTAN.md)** (Bagian A: seluruh permintaan user, Bagian B: 14 flaw lain yang ditemukan dan diperbaiki sendiri, Bagian C: keterbatasan dan kritik jujur, lengkap dengan tautan ke **78 berkas bukti** di `docs/bukti-lanjutan/`).
+- **[PETA-CERITA.md](PETA-CERITA.md)** (Peta Musim 1 penuh Prolog + Bab 1-3 sebanyak 11 misi berakhir cliffhanger `Kunci Kuningan RK-02`, fondasi modular Bab 4+, dan panduan ekstensi).
+- **[AUDIT-TEKS-DIEGETIK.md](AUDIT-TEKS-DIEGETIK.md)** (Tabel gabungan pembersihan bahasa developer dan persentase RNG dari seluruh 7 jalur pengerjaan pada 92 modul `src/`).
+
+### Ringkasan Capaian Utama
+- **Pengalaman Kasir Fisik & PPOB Asli:** Tangan kasir FP R15 (`TanganKasir.luau`) dengan serah-terima uang/struk tangan-ke-tangan, baki kembalian `>7` lembar (teruji 15 lembar), desktop `NusaOS 11` + browser `NusaBayar` lebar penuh `1110 px` (tanpa sidebar meja), saklar power PC & printer fisik, login captcha 5x7, input nomor pelanggan 100% manual, deposit awal `Rp250.000`, ATM `GANGGUAN E-91` vs Teller bank antre nyata, `WargaChat` HP + foto struk, serta pengaturan tarif admin per produk.
+- **Revisi Diegetik, Berkas 3D Meja, & Buku Manual Tulis Tangan:** 5 variasi berkas 3D (`kertas_rapi`, `kertas_coretan` ambigu `1`/`7` + `"Tanya Pelanggan"`, `struk_lecek`, `kartu_resmi`, `lisan`), penyamaran nominal pra-inquiry, Post-it fisik Paman Hendra di bezel monitor, `BukuPanduanLoket` 3D (`BukuManualUI` dengan font tulisan tangan, 5 elemen *write-by-code*, dan bab sisipan klip biru), tutorial *learning-by-doing* (`PanduanDuniaController` + pengampunan kesalahan pertama), dan pembersihan total bahasa developer / `%` RNG (`NusaPC • Level 1..5` dan level toko tetap tampil).
+- **Dunia Hidup, Malam 3-Sisi, Performa, Cerita, DDA, & Kursor Modal:** 231 kursi/bangku `SeatWeld` server di seluruh peta, Rolling Door 3-sisi + transom plafon + ekspansi 6 plot, kasur tidur dengan dialog konfirmasi 100% netral dan 3 hasil pagi (`safe`, `burglary`, `open_door_lucky` + dialog bersyukur), optimasi hujan malam 6 plot (`38,67 -> 58,62 FPS` di simulator Galaxy A16, `+51,6%`), uji cerita ketat headless (`tools/cerita_qa/uji_cerita_ketat_headless.luau`: **`2.483 PASSED, 0 FAILED`** dalam `76 ms`), kesabaran pelanggan adaptif server-authoritative (`17 PASSED, 0 FAILED` headless), serta perbaikan kursor First Person / Shift-Lock (`Modal = true/false` di seluruh modal).
+
+
 
 
 

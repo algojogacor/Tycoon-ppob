@@ -1,392 +1,678 @@
 --!strict
--- ReceiptModal.luau
--- Bottom-docked cashier drawer Tahap 3 (940x256 = 35.6% di 720p, 37.5% di iPhone SE -> <= 38% batas keras!).
--- Milestone 2:
---   - Mencetak nama custom `loketName` milik pemain pada struk continuous-form (AutoLocalize=false!)
---   - Menampilkan metode bayar aktual (QRIS vs TUNAI)
---   - Menangani gangguan PRINTER_JAMMED (tombol cepat Tarik Kertas & Bereskan -> RequestFixMachine)
-
-local GuiService = game:GetService("GuiService")
+-- Satu printer per kursi (Fase 3).
+-- Sinkron saklar Power Printer (ON/OFF) dengan PPOBStateSync, validasi nyala printer
+-- sebelum cetak, serta mendukung cetak REKAP HARIAN / KOLEKTIF, CETAK ULANG,
+-- dan cetak + foto struk pesanan WargaChat.
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
 
-local CustomersConfig = require(ReplicatedStorage.Shared.Config.CustomersConfig)
-local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
-local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
-local TransactionsConfig = require(ReplicatedStorage.Shared.Config.TransactionsConfig)
-
-local AudioController = require(script.Parent.Parent.AudioController)
 local ClientState = require(script.Parent.Parent.ClientState)
-local Theme = require(script.Parent.Theme)
+local Audio = require(script.Parent.Parent.AudioController)
+local Remotes = require(ReplicatedStorage.Shared.RemotesContract)
+local Tangan = require(script.Parent.Parent.TanganKasir)
+local MejaPC = require(script.Parent.MejaPC)
+local Printer = require(script.Parent.PrinterLoket)
 
 local ReceiptModal = {}
+type SpecialMode = Printer.SpecialMode
 
-local RECEIPT_LINE_WIDTH = 40
+local device: Printer.Device? = nil
+local activeCustomer: string? = nil
+local counter = 1
+local stage = ""
+local nextPress = 0
+local nextPowerToggle = 0
+local initialized = false
+local revision = 0
+local onClose: (() -> ())? = nil
+local onToast: ((string, string) -> ())? = nil
 
-local drawer: Frame? = nil
-local receiptBodyLabel: TextLabel? = nil
-local statusLabel: TextLabel? = nil
-local printBarBg: Frame? = nil
-local printBarFill: Frame? = nil
-local primaryBtn: TextButton? = nil
+-- Status daya printer per counter (default false sesuai kontrak ppob #83: mati awal sesi/tidur/MCB)
+local printerPowerByCounter: { [number]: boolean } = { [1] = false, [2] = false, [3] = false }
+local lastDailyRecap: { [string]: any }? = nil
 
-local activeCounterIndex = 1
-local activeState = "READY_TO_PRINT"
-local printTween: Tween? = nil
-local onCloseCallback: (() -> ())? = nil
+-- State cetak khusus (REKAP HARIAN, KOLEKTIF, CETAK ULANG, atau order WargaChat)
+local specialActive = false
+local specialMode: SpecialMode? = nil
+local specialStage = ""
+local specialData: { [string]: any } = {}
+local specialOnDone: (() -> ())? = nil
+local specialReturnPhase: string? = nil
+local specialToken = 0
+local powerInteractive = false
 
-function ReceiptModal.onClosed(cb: () -> ())
-	onCloseCallback = cb
+type ViewBridge = {
+	isSeated: () -> boolean,
+	getCurrentPhase: () -> string,
+	phase: (string) -> (),
+}
+local viewBridge: ViewBridge? = nil
+
+function ReceiptModal.setViewBridge(bridge: ViewBridge?)
+	viewBridge = bridge
 end
 
-local function centerReceiptLine(raw: string): string
-	local text = raw
-	if #text > RECEIPT_LINE_WIDTH then
-		text = string.sub(text, 1, RECEIPT_LINE_WIDTH)
+local function getPhoneOrderController(): any?
+	local mod = script.Parent.Parent:FindFirstChild("PhoneOrderController")
+	if mod and mod:IsA("ModuleScript") then
+		local ok, res = pcall(require, mod)
+		if ok and type(res) == "table" then
+			return res
+		end
 	end
-	local padTotal = math.max(0, RECEIPT_LINE_WIDTH - #text)
-	local padLeft = math.floor(padTotal / 2)
-	local padRight = padTotal - padLeft
-	return string.rep(" ", padLeft) .. text .. string.rep(" ", padRight)
+	return nil
 end
 
-local function resolveCustomLoketHeader(): string
-	local state = ClientState.getState()
-	local rawName = state.loketName
-	if typeof(rawName) == "string" and rawName ~= "" then
-		return centerReceiptLine(string.upper(rawName) .. " - STRUK PPOB")
-	end
-	return centerReceiptLine("LOKET PPOB KAMPUNG - STRUK RESMI")
-end
-
-local function buildReceiptText(customer: ClientState.ClientCustomer): string
-	local canonicalSvcId = CustomersConfig.resolveServiceId(customer.order.serviceId)
-	local svc = TransactionsConfig.Services[canonicalSvcId] or TransactionsConfig.Services[customer.order.serviceId]
-	local svcName = if svc then string.upper(svc.shortLabel) else "PPOB"
-	local unitWord = FormatUtil.getBillUnitLabel(canonicalSvcId)
-	local maskedIdpel = FormatUtil.maskIdpel(customer.order.idpel)
-	local isQris = string.lower(tostring(customer.order.paymentMethod or "cash")) == "qris"
-	local payTag = if isQris then "QRIS " else "TUNAI"
-	local paidText = if isQris then "NON-TUNAI" else FormatUtil.formatRupiah(customer.order.paidAmount)
-	local changeText = if isQris then "Rp0" else FormatUtil.formatRupiah(customer.order.expectedChange)
-
-	local statusLine = if customer.state == "READY_HANDOVER"
-		then "TERCETAK - SIAP SERAH"
-		elseif customer.state == "PRINTER_JAMMED" then "KERTAS NYANGKUT!"
-		else "SIAP CETAK DOT-9"
-
-	return table.concat({
-		"========================================",
-		resolveCustomLoketHeader(),
-		"========================================",
-		string.format("PELANGGAN: %-13s LAYANAN: %s", string.sub(customer.displayName, 1, 13), svcName),
-		string.format("IDPEL    : %-13s JUMLAH : %d %s", maskedIdpel, customer.order.billCount, unitWord),
-		"----------------------------------------",
-		string.format("TOTAL    : %-12s  %s  : %s", FormatUtil.formatRupiah(customer.order.totalBill), payTag, paidText),
-		string.format("KEMBALI  : %-12s  STATUS : %s", changeText, statusLine),
-		"----------------------------------------",
-		centerReceiptLine("*** TERIMA KASIH BANYAK ***"),
-	}, "\n")
-end
-
-local function refreshActionVisuals(stateStr: string, printDuration: number?)
-	local jammed = (stateStr == "PRINTER_JAMMED") or ClientState.hasActiveDisruption("PRINTER_JAMMED", activeCounterIndex)
-	activeState = if jammed then "PRINTER_JAMMED" else stateStr
-
-	if not primaryBtn or not statusLabel or not printBarBg or not printBarFill then
+local function emitToast(level: string, text: string)
+	if onToast then
+		onToast(level, text)
 		return
 	end
-
-	if printTween then
-		printTween:Cancel()
-		printTween = nil
+	local hudMod = script.Parent:FindFirstChild("HUDController")
+	if hudMod and hudMod:IsA("ModuleScript") then
+		local ok, hud = pcall(require, hudMod)
+		if ok and type(hud) == "table" and type((hud :: any).showToast) == "function" then
+			(hud :: any).showToast(level, text)
+		end
 	end
+end
 
+local function isPowerOn(cIdx: number?): boolean
+	local idx = cIdx or counter
+	return printerPowerByCounter[idx] == true
+end
+
+local function syncDevicePower()
+	if device then
+		device.setPowerOn(isPowerOn(counter))
+	end
+end
+
+local function firePPOBAction(payload: { [string]: any })
+	local remoteName = (Remotes.ClientToServer :: any).RequestPPOBAction or "RequestPPOBAction"
+	ClientState.fireServer(remoteName, payload)
+end
+
+local function finishSpecialPrint(returnToCaller: boolean)
+	if not specialActive then
+		return
+	end
+	specialToken += 1
+	specialActive = false
+	local cb = specialOnDone
+	local retPhase = specialReturnPhase
+	specialMode = nil
+	specialStage = ""
+	specialData = {}
+	specialOnDone = nil
+	specialReturnPhase = nil
+	Audio.stop("sfx_dotmatrix_print")
+	if device and not activeCustomer then
+		device.hide()
+	end
+	if returnToCaller then
+		local view = viewBridge
+		if view and view.isSeated() then
+			if retPhase and retPhase ~= "" and retPhase ~= "struk" then
+				view.phase(retPhase)
+			elseif activeCustomer then
+				-- Tetap pada pelanggan aktif
+			else
+				view.phase("pc")
+			end
+		end
+	end
+	if cb then
+		task.defer(cb)
+	end
+end
+
+local function update(c: ClientState.ClientCustomer, seconds: number?)
+	if specialActive then
+		finishSpecialPrint(false)
+	end
+	local jammed = c.state == "PRINTER_JAMMED" or ClientState.hasActiveDisruption("PRINTER_JAMMED", counter)
+	local state = if jammed then "PRINTER_JAMMED" else c.state
+	if stage ~= state then
+		stage = state
+		nextPress = 0
+	end
+	local taps = ""
 	if jammed then
-		local tapTag = ""
-		for _, item in ipairs(ClientState.getActiveDisruptions()) do
-			if item.kind == "PRINTER_JAMMED" and item.counterIndex == activeCounterIndex then
-				if item.tapsRequired and item.tapsRequired > 1 then
-					tapTag = string.format(" (%d/%d)", item.tapsDone or 0, item.tapsRequired)
-				end
+		for _, item in ClientState.getActiveDisruptions() do
+			if item.kind == "PRINTER_JAMMED" and item.counterIndex == counter and (item.tapsRequired or 1) > 1 then
+				taps = string.format(" %d/%d", item.tapsDone or 0, item.tapsRequired or 1)
 				break
 			end
 		end
-		statusLabel.Text = "⚠ KERTAS MACET! Printer tersangkut atau ada kucing tidur di atas printer!"
-		statusLabel.TextColor3 = Theme.Colors.Danger
-		printBarBg.Visible = false
-		primaryBtn.Active = true
-		primaryBtn.Text = "🔧 TARIK KERTAS &\nBERESKAN PRINTER!" .. tapTag
-		primaryBtn.BackgroundColor3 = Theme.Colors.Danger
-		primaryBtn.TextColor3 = Theme.Colors.TextInverse
-	elseif stateStr == "READY_TO_PRINT" then
-		statusLabel.Text = "Printer Dot Matrix 9-Pin siap — tekan CETAK STRUK!"
-		statusLabel.TextColor3 = Theme.Colors.TextMuted
-		printBarBg.Visible = false
-		primaryBtn.Active = true
-		primaryBtn.Text = "CETAK STRUK\n(DOT MATRIX 9-PIN)"
-		primaryBtn.BackgroundColor3 = Theme.Colors.Primary
-		primaryBtn.TextColor3 = Theme.Colors.TextInverse
-	elseif stateStr == "PRINTING_RECEIPT" then
-		statusLabel.Text = "Mencetak struk... (bzz-dzzt!) Lihat kertas keluar dari printer!"
-		statusLabel.TextColor3 = Theme.Colors.GoldText
-		printBarBg.Visible = true
-		printBarFill.Size = UDim2.fromScale(0.05, 1)
-		primaryBtn.Active = false
-		primaryBtn.Text = "SEDANG MENCETAK STRUK..."
-		primaryBtn.BackgroundColor3 = Theme.Colors.BorderStrong
-		primaryBtn.TextColor3 = Theme.Colors.TextInverse
-
-		local tw = TweenService:Create(
-			printBarFill,
-			TweenInfo.new(math.max(0.3, printDuration or 2.0), Enum.EasingStyle.Linear),
-			{ Size = UDim2.fromScale(1, 1) }
-		)
-		printTween = tw
-		tw:Play()
-	elseif stateStr == "READY_HANDOVER" then
-		statusLabel.Text = "Struk selesai dicetak! Serahkan ke pelanggan untuk terima komisi."
-		statusLabel.TextColor3 = Theme.Colors.PrimaryDark
-		printBarBg.Visible = false
-		primaryBtn.Active = true
-		primaryBtn.Text = "SERAHKAN STRUK &\nTERIMA KOMISI"
-		primaryBtn.BackgroundColor3 = Theme.Colors.Gold
-		primaryBtn.TextColor3 = Theme.Colors.TextMain
+	end
+	syncDevicePower()
+	if device then
+		device.show(c, state, seconds, taps)
 	end
 end
 
-function ReceiptModal.open(counterIndex: number, customer: ClientState.ClientCustomer, printDuration: number?)
-	if not drawer then
+local function onPowerSwitchClicked()
+	if os.clock() < nextPowerToggle then
 		return
 	end
-	activeCounterIndex = counterIndex
-	if receiptBodyLabel then
-		receiptBodyLabel.Text = buildReceiptText(customer)
+	nextPowerToggle = os.clock() + 0.24
+	Audio.play("sfx_ui_click")
+	firePPOBAction({
+		action = "toggle_printer",
+		counterIndex = counter,
+	})
+end
+
+local function triggerPhonePhotoSend(orderId: string?)
+	local ctrl = getPhoneOrderController()
+	if ctrl and type(ctrl.sendReceiptPhoto) == "function" then
+		local ok = pcall(ctrl.sendReceiptPhoto, orderId)
+		if ok then
+			return
+		end
 	end
-	refreshActionVisuals(customer.state, printDuration)
-	drawer.Visible = true
+	local remoteName = (Remotes.ClientToServer :: any).RequestPhoneAction or "RequestPhoneAction"
+	ClientState.fireServer(remoteName, {
+		action = "send_receipt_photo",
+		orderId = orderId,
+	})
+end
+
+local function press()
+	local printer = device
+	local index = counter
+	if not printer or os.clock() < nextPress then
+		return
+	end
+
+	-- Cabang 1: Mode cetak khusus (REKAP HARIAN / KOLEKTIF / CETAK ULANG / WargaChat)
+	if specialActive and specialMode then
+		if specialStage == "PRINTING_RECEIPT" then
+			return
+		end
+		if specialStage == "READY_TO_PRINT" and not isPowerOn(index) then
+			nextPress = os.clock() + 0.35
+			Audio.play("sfx_printer_jam")
+			printer.warnPowerOff()
+			emitToast("warn", "Mesin cetak masih mati. Hidupkan saklar di kiri printer dulu.")
+			return
+		end
+		printer.press()
+		nextPress = os.clock() + 0.25
+		Audio.play("sfx_ui_click")
+
+		if specialMode == "phone_order" then
+			local orderId = tostring(specialData.orderId or Players.LocalPlayer:GetAttribute("PhoneActiveOrderId") or "")
+			if specialStage == "READY_TO_PRINT" then
+				if orderId == "" then
+					emitToast("warn", "Belum ada struk pesanan chat yang perlu dicetak.")
+					return
+				end
+				firePPOBAction({
+					action = "print_phone_receipt",
+					counterIndex = index,
+					phoneOrderId = orderId,
+				})
+			elseif specialStage == "READY_PHOTO" then
+				local tok = specialToken
+				nextPress = os.clock() + 1.15
+				printer.snapPhoto(function()
+					if not specialActive or specialToken ~= tok then
+						return
+					end
+					Audio.play("sfx_qris_beep")
+					triggerPhonePhotoSend(if orderId ~= "" then orderId else nil)
+					finishSpecialPrint(true)
+				end)
+			end
+		elseif specialStage == "READY_TO_PRINT" then
+			-- Rekap / Cetak Ulang yang sempat tertunda karena printer tadi masih OFF
+			if specialMode == "recap" then
+				firePPOBAction({
+					action = "print_recap",
+					counterIndex = index,
+					mode = if specialData.mode == "kolektif" then "kolektif" else "daily",
+				})
+			else
+				firePPOBAction({
+					action = "reprint_last",
+					counterIndex = index,
+					txId = specialData.txId,
+				})
+			end
+		else
+			-- RECAP_DONE atau REPRINT_DONE -> simpan lembar & kembali ke PC
+			finishSpecialPrint(true)
+		end
+		return
+	end
+
+	-- Cabang 2: Struk pelanggan walk-in di loket
+	local id = activeCustomer
+	if not id then
+		return
+	end
+	local c = ClientState.getMyCounterCustomer(index)
+	if not c or c.id ~= id then
+		return
+	end
+	if stage == "PRINTING_RECEIPT" then
+		return
+	end
+
+	if stage == "READY_TO_PRINT" and not isPowerOn(index) then
+		nextPress = os.clock() + 0.35
+		Audio.play("sfx_printer_jam")
+		printer.warnPowerOff()
+		emitToast("warn", "Nyalakan printer dulu! Tekan saklar Daya di kiri printer.")
+		return
+	end
+
+	printer.press()
+	nextPress = os.clock() + 0.22
+	Audio.play("sfx_ui_click")
+	if stage == "PRINTER_JAMMED" then
+		Audio.play("sfx_printer_jam")
+		ClientState.requestFixMachine("PRINTER_JAMMED", index)
+	elseif stage == "READY_TO_PRINT" then
+		ClientState.fireServer(Remotes.ClientToServer.RequestPrintReceipt, index)
+	elseif stage == "READY_HANDOVER" then
+		local token = revision
+		nextPress = os.clock() + 1.45
+		printer.handOver(function()
+			local current = ClientState.getMyCounterCustomer(index)
+			if revision ~= token or not current or current.id ~= id or current.state ~= "READY_HANDOVER" then
+				return
+			end
+			ClientState.fireServer(Remotes.ClientToServer.RequestHandoverReceipt, index)
+		end)
+	end
+end
+
+function ReceiptModal.onClosed(cb: () -> ())
+	onClose = cb
+end
+
+function ReceiptModal.onInfoToast(cb: (string, string) -> ())
+	onToast = cb
+end
+
+function ReceiptModal.setPrinterPower(counterIndex: number, isOn: boolean)
+	printerPowerByCounter[counterIndex] = isOn
+	if counterIndex == counter then
+		syncDevicePower()
+		if activeCustomer and not specialActive then
+			local c = ClientState.getMyCounterCustomer(counter)
+			if c and c.id == activeCustomer then
+				update(c, nil)
+			end
+		elseif specialActive and specialMode and device then
+			device.showSpecial(specialMode, specialStage, specialData, nil)
+		end
+	end
+end
+
+function ReceiptModal.isPrinterPowerOn(counterIndex: number?): boolean
+	return isPowerOn(counterIndex)
+end
+
+function ReceiptModal.isSpecialPrintActive(): boolean
+	return specialActive
+end
+
+local function enrichPhoneOrderData(raw: { [string]: any }): { [string]: any }
+	local out = table.clone(raw)
+	local ctrl = getPhoneOrderController()
+	if ctrl and type(ctrl.getActiveOrder) == "function" then
+		local ok, ord = pcall(ctrl.getActiveOrder)
+		if ok and typeof(ord) == "table" then
+			for k, v in pairs(ord :: { [string]: any }) do
+				if out[k] == nil then
+					out[k] = v
+				end
+			end
+		end
+	end
+	return out
+end
+
+function ReceiptModal.openSpecialPrint(
+	index: number,
+	mode: SpecialMode,
+	data: { [string]: any }?,
+	onDone: (() -> ())?
+)
+	if not device then
+		return
+	end
+	counter = index
+	local incomingData = if typeof(data) == "table" then table.clone(data) else {}
+	if mode == "phone_order" then
+		incomingData = enrichPhoneOrderData(incomingData)
+	elseif mode == "reprint" and incomingData.serverConfirmed ~= true and typeof(incomingData.receipt) ~= "table" then
+		-- Cari entri SUKSES terakhir bila dipanggil optimistik dari PPOBAppUI; bila belum ada transaksi,
+		-- tunggu jawaban server (jangan cetak kertas kosong).
+		local entries = if typeof(incomingData.entries) == "table"
+			then incomingData.entries
+			elseif typeof(incomingData.recap) == "table" and typeof(incomingData.recap.entries) == "table" then incomingData.recap.entries
+			else nil
+		local chosen: any = nil
+		if typeof(entries) == "table" then
+			local list = entries :: { any }
+			for i = #list, 1, -1 do
+				if typeof(list[i]) == "table" and list[i].status == "SUKSES" then
+					chosen = list[i]
+					break
+				end
+			end
+		end
+		if chosen then
+			incomingData.receipt = chosen
+		elseif isPowerOn(index) then
+			return
+		end
+	end
+
+	-- Dedup bila callback optimistik PC & FXTrigger server datang berurutan saat sudah mencetak mode yang sama
+	if specialActive and specialMode == mode and specialStage == "PRINTING_RECEIPT" then
+		for k, v in pairs(incomingData) do
+			specialData[k] = v
+		end
+		if onDone then
+			specialOnDone = onDone
+		end
+		device.showSpecial(mode, "PRINTING_RECEIPT", specialData, tonumber(incomingData.duration))
+		return
+	end
+
+	specialToken += 1
+	local tok = specialToken
+	specialActive = true
+	specialMode = mode
+	specialData = incomingData
+	specialOnDone = onDone
+
+	local view = viewBridge
+	if view then
+		local prev = view.getCurrentPhase()
+		specialReturnPhase = if prev ~= "" and prev ~= "struk" then prev else "pc"
+	else
+		specialReturnPhase = "pc"
+	end
+
+	syncDevicePower()
+
+	local duration = tonumber(specialData.duration) or (if mode == "recap" then 1.35 else 1.25)
+	if mode == "phone_order" then
+		local initialStatus = string.upper(tostring(specialData.status or Players.LocalPlayer:GetAttribute("PhoneActiveOrderStatus") or ""))
+		if initialStatus == "PRINTED" then
+			specialStage = "READY_PHOTO"
+			device.showSpecial("phone_order", "READY_PHOTO", specialData, nil)
+		elseif specialData.autoPrint == true and isPowerOn(index) then
+			specialStage = "PRINTING_RECEIPT"
+			Audio.play("sfx_dotmatrix_print")
+			device.showSpecial("phone_order", "PRINTING_RECEIPT", specialData, duration)
+		else
+			specialStage = "READY_TO_PRINT"
+			if not isPowerOn(index) then
+				device.warnPowerOff()
+				emitToast("warn", "Mesin cetak masih mati. Hidupkan saklar di kiri printer dulu.")
+			end
+			device.showSpecial("phone_order", "READY_TO_PRINT", specialData, nil)
+		end
+	else
+		-- recap / reprint: wajib printer ON! Jika masih OFF, arahkan kamera ke printer & ingatkan nyalakan daya.
+		if not isPowerOn(index) and specialData.serverConfirmed ~= true then
+			specialStage = "READY_TO_PRINT"
+			device.warnPowerOff()
+			emitToast("warn", "Mesin cetak masih mati. Hidupkan saklar di kiri printer dulu.")
+			device.showSpecial(mode, "READY_TO_PRINT", specialData, nil)
+		else
+			specialStage = "PRINTING_RECEIPT"
+			Audio.play("sfx_dotmatrix_print")
+			device.showSpecial(mode, "PRINTING_RECEIPT", specialData, duration)
+			task.delay(duration, function()
+				if not specialActive or specialToken ~= tok or not device then
+					return
+				end
+				Audio.stop("sfx_dotmatrix_print")
+				specialStage = if mode == "recap" then "RECAP_DONE" else "REPRINT_DONE"
+				device.showSpecial(mode, specialStage, specialData, nil)
+			end)
+		end
+	end
+
+	if view and view.isSeated() then
+		view.phase("struk")
+	end
+end
+
+function ReceiptModal.setPowerInteractive(enabled: boolean)
+	powerInteractive = enabled
+	if device and (device :: any).setPowerInteractive then
+		(device :: any).setPowerInteractive(enabled)
+	end
+end
+
+function ReceiptModal.setCounterIndex(index: number)
+	counter = index
+	syncDevicePower()
+end
+
+function ReceiptModal.syncPhoneOrderOnPrinterView()
+	if not device or activeCustomer ~= nil or specialActive then
+		return
+	end
+	local st = string.upper(tostring(Players.LocalPlayer:GetAttribute("PhoneActiveOrderStatus") or ""))
+	local oid = tostring(Players.LocalPlayer:GetAttribute("PhoneActiveOrderId") or "")
+	if oid ~= "" and (st == "PAID" or st == "PRINTED") then
+		ReceiptModal.openSpecialPrint(counter, "phone_order", {
+			orderId = oid,
+			status = st,
+		}, nil)
+	end
+end
+
+function ReceiptModal.openPhoneOrderPrint(index: number, orderData: { [string]: any }, onDone: (() -> ())?)
+	ReceiptModal.openSpecialPrint(index, "phone_order", orderData, onDone)
 end
 
 function ReceiptModal.close()
-	AudioController.stop("sfx_dotmatrix_print")
-	if printTween then
-		printTween:Cancel()
-		printTween = nil
+	revision += 1
+	if specialActive then
+		finishSpecialPrint(false)
 	end
-	if drawer then
-		local selected = GuiService.SelectedObject
-		if selected and selected:IsDescendantOf(drawer) then
-			GuiService.SelectedObject = nil
+	if activeCustomer then
+		Audio.stop("sfx_dotmatrix_print")
+	end
+	activeCustomer, stage, nextPress = nil, "", 0
+	if device then
+		device.hide()
+	end
+end
+
+function ReceiptModal.unmount()
+	ReceiptModal.close()
+	if device then
+		device.destroy()
+	end
+	device = nil
+end
+
+function ReceiptModal.mount(base: CFrame, folder: Folder)
+	if device then
+		ReceiptModal.unmount()
+	end
+	device = Printer.new(base, folder, press, onPowerSwitchClicked)
+	if device and (device :: any).setPowerInteractive then
+		(device :: any).setPowerInteractive(powerInteractive)
+	end
+	syncDevicePower()
+	if activeCustomer then
+		local c = ClientState.getMyCounterCustomer(counter)
+		if c and c.id == activeCustomer then
+			update(c, nil)
 		end
-		drawer.Visible = false
 	end
+end
+
+function ReceiptModal.open(index: number, c: ClientState.ClientCustomer, seconds: number?)
+	if activeCustomer ~= c.id then
+		revision += 1
+		activeCustomer, counter, stage = c.id, index, ""
+	end
+	Tangan.setCustomer(c.id, index)
+	update(c, seconds)
 end
 
 function ReceiptModal.isVisible(): boolean
-	return drawer ~= nil and drawer.Visible
+	return activeCustomer ~= nil or specialActive
 end
 
-function ReceiptModal.init(parentGui: ScreenGui)
-	local root = parentGui:FindFirstChild("HUDRoot") or parentGui
+function ReceiptModal.view(): (CFrame, number, Vector3)
+	if device then
+		return device.view()
+	end
+	local cam = workspace.CurrentCamera
+	if cam then
+		return cam.CFrame, cam.FieldOfView, cam.Focus.Position
+	end
+	return CFrame.identity, 50, Vector3.zero
+end
 
-	-- 940x256 = 35.6% di 720p, 37.5% di iPhone SE (tetap <= 38%!)
-	local card = Instance.new("Frame")
-	card.Name = "ReceiptDrawer"
-	card.Size = UDim2.fromOffset(940, 256)
-	card.Position = UDim2.new(0.5, 0, 1, -10)
-	card.AnchorPoint = Vector2.new(0.5, 1)
-	card.BackgroundColor3 = Theme.Colors.Surface
-	card.BorderSizePixel = 0
-	card.Active = true
-	card.SelectionGroup = true
-	card.Visible = false
-	card.ZIndex = 17
-	card.Parent = root
-	Theme.addCorner(card, 14)
-	Theme.addStroke(card, Theme.Colors.BorderStrong, 2)
-	Theme.attachModalScale(card, { baseWidth = 940, baseHeight = 256, isBottomDrawer = true })
-	drawer = card
-
-	local header = Instance.new("Frame")
-	header.Name = "DrawerHeader"
-	header.Size = UDim2.new(1, 0, 0, 38)
-	header.BackgroundColor3 = Theme.Colors.PCHeader
-	header.BorderSizePixel = 0
-	header.Parent = card
-	Theme.addCorner(header, 14)
-
-	local hFlat = Instance.new("Frame")
-	hFlat.Size = UDim2.new(1, 0, 0, 12)
-	hFlat.Position = UDim2.new(0, 0, 1, -12)
-	hFlat.BackgroundColor3 = Theme.Colors.PCHeader
-	hFlat.BorderSizePixel = 0
-	hFlat.Parent = header
-
-	local hTitle = Instance.new("TextLabel")
-	hTitle.Size = UDim2.new(1, -68, 1, 0)
-	hTitle.Position = UDim2.new(0, 14, 0, 0)
-	hTitle.BackgroundTransparency = 1
-	hTitle.Text = "TAHAP 3: PRINTER DOT MATRIX 9-PIN — CETAK & SERAHKAN STRUK"
-	hTitle.TextColor3 = Theme.Colors.TextInverse
-	hTitle.Font = Theme.Fonts.Heading
-	hTitle.TextSize = 14
-	hTitle.TextXAlignment = Enum.TextXAlignment.Left
-	hTitle.Parent = header
-
-	local closeBtn = Theme.createButton({
-		Name = "CloseReceiptBtn",
-		Text = "X",
-		Size = UDim2.fromOffset(44, 36),
-		Position = UDim2.new(1, -5, 0.5, 0),
-		AnchorPoint = Vector2.new(1, 0.5),
-		BgColor = Theme.Colors.PrimaryDark,
-		TextSize = 15,
-		Radius = 8,
-		Parent = header,
-	})
-	closeBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
-		ReceiptModal.close()
-		if onCloseCallback then
-			onCloseCallback()
-		end
-	end)
-
-	local content = Instance.new("Frame")
-	content.Size = UDim2.new(1, -20, 1, -48)
-	content.Position = UDim2.new(0, 10, 0, 43)
-	content.BackgroundTransparency = 1
-	content.Parent = card
-
-	-- Kiri (60%): Kertas continuous-form dot matrix 9-pin dengan lubang traktor samping
-	local paper = Instance.new("Frame")
-	paper.Name = "ContinuousPaper"
-	paper.Size = UDim2.new(0.6, -6, 1, 0)
-	paper.BackgroundColor3 = Theme.Colors.ReceiptPaper
-	paper.BorderSizePixel = 0
-	paper.Parent = content
-	Theme.addCorner(paper, 8)
-	Theme.addStroke(paper, Theme.Colors.BorderStrong, 1.5)
-
-	for row = 0, 4 do
-		if row % 2 == 1 then
-			local stripe = Instance.new("Frame")
-			stripe.Size = UDim2.new(1, -40, 0, 32)
-			stripe.Position = UDim2.new(0, 20, 0, 14 + row * 38)
-			stripe.BackgroundColor3 = Theme.Colors.ReceiptStripe
-			stripe.BackgroundTransparency = 0.45
-			stripe.BorderSizePixel = 0
-			stripe.Parent = paper
-		end
-		for _, xPos in { 7, -15 } do
-			local hole = Instance.new("Frame")
-			hole.Size = UDim2.fromOffset(8, 8)
-			hole.Position = if xPos > 0
-				then UDim2.new(0, xPos, 0, 18 + row * 40)
-				else UDim2.new(1, xPos, 0, 18 + row * 40)
-			hole.BackgroundColor3 = Theme.Colors.SurfaceSubtle
-			hole.BorderSizePixel = 0
-			hole.Parent = paper
-			Theme.addCorner(hole, 4)
-			Theme.addStroke(hole, Theme.Colors.BorderStrong, 1)
+local function handlePPOBStateSync(payload: any)
+	if typeof(payload) ~= "table" then
+		return
+	end
+	if typeof(payload.dailyRecap) == "table" then
+		lastDailyRecap = payload.dailyRecap
+	end
+	if typeof(payload.printerPowerOn) == "boolean" then
+		ReceiptModal.setPrinterPower(counter, payload.printerPowerOn)
+	end
+	if typeof(payload.pcPowerState) == "string" then
+		MejaPC.setPowerState(payload.pcPowerState)
+	end
+	local counters = payload.counters
+	if typeof(counters) == "table" then
+		for idx = 1, 3 do
+			local cData = counters[tostring(idx)] or counters[idx]
+			if typeof(cData) == "table" then
+				if typeof(cData.printerPowerOn) == "boolean" then
+					ReceiptModal.setPrinterPower(idx, cData.printerPowerOn)
+				end
+				if idx == counter and typeof(cData.pcState) == "string" then
+					MejaPC.setPowerState(cData.pcState)
+				end
+			end
 		end
 	end
+end
 
-	local rBody = Instance.new("TextLabel")
-	rBody.Name = "ReceiptText"
-	rBody.Size = UDim2.new(1, -50, 1, -16)
-	rBody.Position = UDim2.new(0, 25, 0, 8)
-	rBody.BackgroundTransparency = 1
-	rBody.AutoLocalize = false
-	rBody.RichText = false
-	rBody.Text = ""
-	rBody.TextColor3 = Theme.Colors.TextMain
-	rBody.Font = Theme.Fonts.Mono
-	rBody.TextSize = 13
-	rBody.TextXAlignment = Enum.TextXAlignment.Left
-	rBody.TextYAlignment = Enum.TextYAlignment.Center
-	rBody.ZIndex = 2
-	rBody.Parent = paper
-	receiptBodyLabel = rBody
+function ReceiptModal.init(_parentGui: ScreenGui)
+	if initialized then
+		return
+	end
+	initialized = true
 
-	-- Kanan (40%): Status cetak + progress bar + tombol utama besar
-	local rightCol = Instance.new("Frame")
-	rightCol.Size = UDim2.new(0.4, -4, 1, 0)
-	rightCol.Position = UDim2.new(0.6, 4, 0, 0)
-	rightCol.BackgroundColor3 = Theme.Colors.SurfaceWhite
-	rightCol.Parent = content
-	Theme.addCorner(rightCol, 10)
-	Theme.addStroke(rightCol, Theme.Colors.Border, 1.5)
-	Theme.addPadding(rightCol, 12, 12, 14, 14)
-
-	local statLbl = Instance.new("TextLabel")
-	statLbl.Size = UDim2.new(1, 0, 0, 48)
-	statLbl.BackgroundTransparency = 1
-	statLbl.AutoLocalize = false
-	statLbl.Text = "Siap cetak struk..."
-	statLbl.TextColor3 = Theme.Colors.TextMuted
-	statLbl.Font = Theme.Fonts.SemiBold
-	statLbl.TextSize = 13
-	statLbl.TextWrapped = true
-	statLbl.TextXAlignment = Enum.TextXAlignment.Left
-	statLbl.TextYAlignment = Enum.TextYAlignment.Top
-	statLbl.Parent = rightCol
-	statusLabel = statLbl
-
-	local barBg = Instance.new("Frame")
-	barBg.Size = UDim2.new(1, 0, 0, 14)
-	barBg.Position = UDim2.new(0, 0, 0, 56)
-	barBg.BackgroundColor3 = Theme.Colors.SurfaceSubtle
-	barBg.Visible = false
-	barBg.Parent = rightCol
-	Theme.addCorner(barBg, 7)
-	printBarBg = barBg
-
-	local barFill = Instance.new("Frame")
-	barFill.Size = UDim2.fromScale(0.1, 1)
-	barFill.BackgroundColor3 = Theme.Colors.Gold
-	barFill.BorderSizePixel = 0
-	barFill.Parent = barBg
-	Theme.addCorner(barFill, 7)
-	printBarFill = barFill
-
-	local btn = Theme.createButton({
-		Name = "ReceiptPrimaryBtn",
-		Text = "CETAK STRUK\n(DOT MATRIX 9-PIN)",
-		Size = UDim2.new(1, 0, 0, 92),
-		Position = UDim2.new(0, 0, 1, 0),
-		AnchorPoint = Vector2.new(0, 1),
-		BgColor = Theme.Colors.Primary,
-		TextColor = Theme.Colors.TextInverse,
-		TextSize = 17,
-		Radius = 11,
-		Parent = rightCol,
-	})
-	btn.MouseButton1Click:Connect(function()
-		if not btn.Active then
-			return
+	-- Sambung ke PPOBStateSync untuk sinkronisasi daya Printer & LED PC
+	task.spawn(function()
+		local remoteName = (Remotes.ServerToClient :: any).PPOBStateSync or "PPOBStateSync"
+		local rem = ClientState.getRemote(remoteName)
+		if not rem then
+			local folder = ReplicatedStorage:WaitForChild(Remotes.FolderName, 10)
+			local found = folder and folder:WaitForChild(remoteName, 10)
+			if found and found:IsA("RemoteEvent") then
+				rem = found
+			end
 		end
-		if activeState == "PRINTER_JAMMED" then
-			AudioController.play("sfx_printer_jam")
-			ClientState.requestFixMachine("PRINTER_JAMMED", activeCounterIndex)
-		elseif activeState == "READY_TO_PRINT" then
-			AudioController.play("sfx_ui_click")
-			ClientState.fireServer(RemotesContract.ClientToServer.RequestPrintReceipt, activeCounterIndex)
-		elseif activeState == "READY_HANDOVER" then
-			AudioController.play("sfx_ui_click")
-			ClientState.fireServer(RemotesContract.ClientToServer.RequestHandoverReceipt, activeCounterIndex)
+		if rem then
+			rem.OnClientEvent:Connect(handlePPOBStateSync)
 		end
 	end)
-	primaryBtn = btn
+
+	-- Pantau atribut order WargaChat agar cetak khusus otomatis ditutup bila order selesai
+	Players.LocalPlayer:GetAttributeChangedSignal("PhoneActiveOrderStatus"):Connect(function()
+		if not specialActive or specialMode ~= "phone_order" then
+			return
+		end
+		local st = string.upper(tostring(Players.LocalPlayer:GetAttribute("PhoneActiveOrderStatus") or ""))
+		if st == "PRINTED" and specialStage ~= "READY_PHOTO" and device then
+			specialStage = "READY_PHOTO"
+			Audio.stop("sfx_dotmatrix_print")
+			device.showSpecial("phone_order", "READY_PHOTO", specialData, nil)
+		elseif st == "" or st == "COMPLETED" then
+			finishSpecialPrint(true)
+		end
+	end)
 
 	ClientState.onStateChanged(function()
-		if ReceiptModal.isVisible() then
-			local cust = ClientState.getMyCounterCustomer(activeCounterIndex)
-			if cust then
-				if receiptBodyLabel then
-					receiptBodyLabel.Text = buildReceiptText(cust)
+		if not activeCustomer or specialActive then
+			return
+		end
+		local c = ClientState.getMyCounterCustomer(counter)
+		if c and c.id == activeCustomer then
+			update(c, nil)
+		end
+	end)
+
+	ClientState.onFX(function(event)
+		if event.plotIndex ~= ClientState.getMyPlotIndex() then
+			return
+		end
+		local cIdx = tonumber(event.counterIndex) or counter
+		local payload = if typeof(event.payload) == "table" then event.payload else {}
+
+		if event.kind == "print_recap_sheet" then
+			local data = table.clone(payload)
+			data.serverConfirmed = true
+			if data.recap == nil and lastDailyRecap ~= nil then
+				data.recap = lastDailyRecap
+			end
+			ReceiptModal.openSpecialPrint(cIdx, "recap", data, nil)
+			return
+		elseif event.kind == "reprint_receipt" then
+			local data = table.clone(payload)
+			data.serverConfirmed = true
+			ReceiptModal.openSpecialPrint(cIdx, "reprint", data, nil)
+			return
+		elseif event.kind == "phone_order_print" then
+			local data = table.clone(payload)
+			if typeof(data.phoneOrderId) == "string" and data.orderId == nil then
+				data.orderId = data.phoneOrderId
+			end
+			if data.autoPrint == nil then
+				data.autoPrint = true
+			end
+			ReceiptModal.openSpecialPrint(cIdx, "phone_order", data, nil)
+			return
+		elseif event.kind == "dotmatrix_start" then
+			if typeof(payload.phoneOrderId) == "string" and payload.phoneOrderId ~= "" then
+				local data = table.clone(payload)
+				data.orderId = payload.phoneOrderId
+				data.autoPrint = true
+				ReceiptModal.openSpecialPrint(cIdx, "phone_order", data, nil)
+				if device then
+					device.started(payload.phoneOrderId, tonumber(payload.duration) or 1.4)
 				end
-				refreshActionVisuals(cust.state, nil)
+				return
+			end
+			if cIdx ~= counter or not activeCustomer then
+				return
+			end
+			if payload.customerId and payload.customerId ~= activeCustomer then
+				return
+			end
+			local c = ClientState.getMyCounterCustomer(counter)
+			if c and c.id == activeCustomer and device then
+				device.started(c.id, tonumber(payload.duration) or 2)
+			end
+		elseif event.kind == "dotmatrix_done" then
+			if typeof(payload.phoneOrderId) == "string" and payload.phoneOrderId ~= "" and specialActive and specialMode == "phone_order" and device then
+				Audio.stop("sfx_dotmatrix_print")
+				specialStage = "READY_PHOTO"
+				device.showSpecial("phone_order", "READY_PHOTO", specialData, nil)
 			end
 		end
 	end)

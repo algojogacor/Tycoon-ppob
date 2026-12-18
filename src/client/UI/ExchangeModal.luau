@@ -6,13 +6,13 @@
 
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
 
 local DenominationsConfig = require(ReplicatedStorage.Shared.Config.DenominationsConfig)
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
 
 local AudioController = require(script.Parent.Parent.AudioController)
 local ClientState = require(script.Parent.Parent.ClientState)
+local DepositBankModal = require(script.Parent.DepositBankModal)
 local Theme = require(script.Parent.Theme)
 
 local ExchangeModal = {}
@@ -87,6 +87,7 @@ local previewSummaryLabel: TextLabel? = nil
 local lockBanner: Frame? = nil
 local lockBannerLabel: TextLabel? = nil
 local confirmBtn: TextButton? = nil
+local switchDepositBtn: TextButton? = nil
 
 local activePointId: string? = nil
 local selectedDenom: number = 5000
@@ -94,8 +95,6 @@ local selectedBatch: number = 1
 local isOpen = false
 local isDirty = true
 local lastExchangeSignature = ""
-local windowToken = 0
-local activeTween: Tween? = nil
 
 local function computeExchangeSignature(pointId: string, state: ClientState.SyncedState): string
 	local parts: { string } = {
@@ -153,7 +152,9 @@ local function resolvePointSpec(pointId: string): PointSpec
 	end
 
 	local feeVal = tonumber(raw.adminFee) or tonumber(raw.fee) or fb.fee
-	local displayTitle = if typeof(raw.displayName) == "string" and raw.displayName ~= "" then raw.displayName else fb.displayName
+	local displayTitle = if typeof(raw.displayName) == "string" and raw.displayName ~= ""
+		then raw.displayName
+		else fb.displayName
 	local attendant = if typeof(raw.attendantName) == "string" and raw.attendantName ~= "" then raw.attendantName else nil
 	if attendant and not string.find(displayTitle, attendant, 1, true) then
 		displayTitle = string.format("%s (%s)", displayTitle, attendant)
@@ -163,7 +164,9 @@ local function resolvePointSpec(pointId: string): PointSpec
 		id = pointId,
 		displayName = displayTitle,
 		attendantName = attendant,
-		description = if typeof(raw.description) == "string" and raw.description ~= "" then raw.description else fb.description,
+		description = if typeof(raw.description) == "string" and raw.description ~= ""
+			then raw.description
+			else fb.description,
 		allowedReceive = allowed,
 		batchNotes = if typeof(raw.batchNotes) == "table" then raw.batchNotes else nil,
 		maxBatches = tonumber(raw.maxBatches) or tonumber(raw.stockBatchesPerVisit),
@@ -203,6 +206,12 @@ local function computeBatchNotesAndValue(point: PointSpec, denom: number): (numb
 	return defaultNotes, defaultNotes * denom
 end
 
+local function cleanExchangeCopy(raw: string): string
+	local s = string.gsub(raw, "—", "-")
+	s = string.gsub(s, "–", "-")
+	return s
+end
+
 local function computeAvailableLargerValue(stock: { [string]: number }, targetDenom: number): number
 	local sum = 0
 	for _, val in ipairs(DenominationsConfig.Values) do
@@ -236,19 +245,24 @@ local function refreshUI()
 		selectedDenom = point.allowedReceive[1] or 5000
 	end
 
+	local isBankPoint = (activePointId == "pos_bank_lokal")
+	if switchDepositBtn then
+		switchDepositBtn.Visible = isBankPoint
+	end
 	if headerTitleLabel then
-		headerTitleLabel.Text = "TUKAR UANG — " .. string.upper(point.displayName)
+		headerTitleLabel.Size = UDim2.new(1, if isBankPoint then -222 else -72, 0, 23)
+		headerTitleLabel.Text = "TUKAR PECAHAN - " .. string.upper(cleanExchangeCopy(point.displayName))
 	end
 	if headerSubLabel then
-		headerSubLabel.Text = point.description
+		headerSubLabel.Size = UDim2.new(1, if isBankPoint then -222 else -72, 0, 19)
+		headerSubLabel.Text = cleanExchangeCopy(point.description)
 	end
 	if metaInfoLabel then
-		local feeStr = if point.fee > 0 then FormatUtil.formatRupiah(point.fee) else "GRATIS (Rp0)"
+		local feeStr = if point.fee > 0 then FormatUtil.formatRupiah(point.fee) else "Tanpa Potongan"
 		metaInfoLabel.Text = string.format(
-			"Biaya Admin: %s   •   Maks/Kunjungan: %s   •   Jeda: %d dtk",
+			"Potongan Jasa: %s   •   Batas Sekali Tukar: %s",
 			feeStr,
-			FormatUtil.formatRupiah(point.maxValuePerVisit),
-			math.floor(point.cooldownSec)
+			FormatUtil.formatRupiah(point.maxValuePerVisit)
 		)
 	end
 
@@ -279,7 +293,7 @@ local function refreshUI()
 			lbl.Text = string.format("%s: %d", DenominationsConfig.Labels[key] or key, qty)
 			lbl.TextColor3 = if qty <= 2 and val <= 10000 then Theme.Colors.Danger else Theme.Colors.TextMain
 			lbl.Font = Theme.Fonts.Heading
-			lbl.TextSize = 12
+			lbl.TextSize = 13
 			lbl.Parent = chip
 		end
 	end
@@ -317,13 +331,17 @@ local function refreshUI()
 			btn.Size = UDim2.fromOffset(120, 96)
 			btn.BackgroundColor3 = noteColor
 			btn.Text = ""
-			btn.AutoButtonColor = true
+			Theme.tactile(btn, true)
 			btn.BorderSizePixel = 0
 			btn.LayoutOrder = idx
 			btn.Parent = denomGridHolder
 			Theme.addCorner(btn, 10)
-			Theme.addStroke(btn, if isPicked then Theme.Colors.Gold else Color3.fromRGB(255, 255, 255), if isPicked then 3 else 1.4)
-			Theme.addPadding(btn, 7, 7, 9, 9)
+			Theme.addStroke(
+				btn,
+				if isPicked then Theme.Colors.Gold else Color3.fromRGB(255, 255, 255),
+				if isPicked then 3 else 1.4
+			)
+			Theme.addPadding(btn, 7, 7, 6, 6)
 
 			local shortLbl = Instance.new("TextLabel")
 			shortLbl.Size = UDim2.new(0.65, 0, 0, 24)
@@ -331,49 +349,49 @@ local function refreshUI()
 			shortLbl.Text = DenominationsConfig.Labels[key] or key
 			shortLbl.TextColor3 = Theme.Colors.TextInverse
 			shortLbl.Font = Theme.Fonts.Heading
-			shortLbl.TextSize = 20
+			shortLbl.TextSize = if countDenoms > 4 then 17 else 20
 			shortLbl.TextXAlignment = Enum.TextXAlignment.Left
 			shortLbl.Parent = btn
 
 			if isPicked then
 				local checkTag = Instance.new("TextLabel")
-				checkTag.Size = UDim2.fromOffset(24, 20)
+				checkTag.Size = UDim2.fromOffset(28, 20)
 				checkTag.Position = UDim2.new(1, 0, 0, 0)
 				checkTag.AnchorPoint = Vector2.new(1, 0)
 				checkTag.BackgroundColor3 = Theme.Colors.Gold
-				checkTag.Text = "✓"
+				checkTag.Text = "OK"
 				checkTag.TextColor3 = Theme.Colors.TextMain
 				checkTag.Font = Theme.Fonts.Heading
-				checkTag.TextSize = 13
+				checkTag.TextSize = 12
 				checkTag.Parent = btn
 				Theme.addCorner(checkTag, 5)
 			end
 
 			local batchLbl = Instance.new("TextLabel")
-			batchLbl.Size = UDim2.new(1, 0, 0, 18)
-			batchLbl.Position = UDim2.new(0, 0, 0, 30)
+			batchLbl.Size = UDim2.new(1, 0, 0, 40)
+			batchLbl.Position = UDim2.new(0, 0, 0, 26)
 			batchLbl.BackgroundTransparency = 1
-			batchLbl.Text = string.format("1 Paket: %d lbr (%s)", pNotes, FormatUtil.formatShortRupiah(pVal))
+			batchLbl.Text = string.format("%d lembar\n%s", pNotes, FormatUtil.formatShortRupiah(pVal))
 			batchLbl.TextColor3 = Theme.Colors.TextInverse
 			batchLbl.Font = Theme.Fonts.SemiBold
-			batchLbl.TextSize = 11
+			batchLbl.TextSize = 14
 			batchLbl.TextTruncate = Enum.TextTruncate.AtEnd
 			batchLbl.TextXAlignment = Enum.TextXAlignment.Left
 			batchLbl.Parent = btn
 
 			local ownLbl = Instance.new("TextLabel")
-			ownLbl.Size = UDim2.new(1, 0, 0, 18)
+			ownLbl.Size = UDim2.new(1, 0, 0, 20)
 			ownLbl.Position = UDim2.new(0, 0, 1, 0)
 			ownLbl.AnchorPoint = Vector2.new(0, 1)
 			ownLbl.BackgroundTransparency = 1
-			ownLbl.Text = "Di lacimu: " .. tostring(ownQty) .. " lbr"
+			ownLbl.Text = "Stok " .. tostring(ownQty)
 			ownLbl.TextColor3 = Color3.fromRGB(244, 248, 250)
 			ownLbl.Font = Theme.Fonts.Body
-			ownLbl.TextSize = 11
+			ownLbl.TextSize = 13
 			ownLbl.TextXAlignment = Enum.TextXAlignment.Left
 			ownLbl.Parent = btn
 
-			btn.MouseButton1Click:Connect(function()
+			btn.Activated:Connect(function()
 				AudioController.play("sfx_numpad_beep")
 				selectedDenom = denomVal
 				refreshUI()
@@ -393,9 +411,11 @@ local function refreshUI()
 	end
 
 	if previewSummaryLabel then
-		local feeInfo = if totalFee > 0 then ("Biaya Admin: " .. FormatUtil.formatRupiah(totalFee)) else "Biaya Admin: Rp0"
+		local feeInfo = if totalFee > 0
+			then ("Potongan Jasa: " .. FormatUtil.formatRupiah(totalFee))
+			else "Tanpa potongan jasa"
 		previewSummaryLabel.Text = string.format(
-			"Terima: %d × %s = %s  |  %s  |  Pecahan besar tersedia: %s",
+			"Terima: %d x %s = %s  |  %s  |  Uang besar di laci: %s",
 			totalNotes,
 			FormatUtil.formatRupiah(selectedDenom),
 			FormatUtil.formatRupiah(totalValue),
@@ -407,17 +427,14 @@ local function refreshUI()
 	if lockBanner and lockBannerLabel then
 		if isLocked then
 			lockBanner.Visible = true
-			lockBannerLabel.Text = string.format(
-				"🔒 Titik ini butuh Perluasan Bangunan Lv.%d di Toko & Upgrade (saat ini Lv.%d).",
-				point.minPlotExpand,
-				plotExpand
-			)
+			lockBannerLabel.Text = "Tempat ini baru melayani penukaran besar setelah ruko loketmu diperluas."
 		elseif not hasFundsForFee then
 			lockBanner.Visible = true
-			lockBannerLabel.Text = "Saldo komisi tidak cukup untuk biaya admin penukaran."
+			lockBannerLabel.Text = "Uang di kas belum cukup untuk membayar potongan jasa penukaran."
 		elseif largerAvail < valuePerBatch and state.cash < valuePerBatch then
 			lockBanner.Visible = true
-			lockBannerLabel.Text = "Info: Stok pecahan besar di lacimu tipis — server akan memecah otomatis jika memenuhi syarat."
+			lockBannerLabel.Text =
+				"Catatan: Lembaran besar di laci tipis, penukaran akan memakai uang tunai di tanganmu."
 		else
 			lockBanner.Visible = false
 		end
@@ -426,10 +443,16 @@ local function refreshUI()
 	if confirmBtn then
 		local enabled = (not isLocked) and hasFundsForFee
 		confirmBtn.Active = enabled
-		confirmBtn.BackgroundColor3 = if enabled then Theme.Colors.Primary else Theme.Colors.BorderStrong
+		confirmBtn.BackgroundColor3 = if enabled then Theme.Colors.Primary else Theme.Colors.SurfaceSubtle
+		confirmBtn.TextColor3 = if enabled then Theme.Colors.TextInverse else Theme.Colors.TextMuted
 		confirmBtn.Text = if isLocked
-			then "TERKUNCI (BUTUH EKSPANSI)"
-			else string.format("TUKAR %s → %d× %s", FormatUtil.formatRupiah(totalValue), totalNotes, DenominationsConfig.Labels[tostring(selectedDenom)] or tostring(selectedDenom))
+			then "PERLUAS RUKO DULU"
+			else string.format(
+				"TUKAR %s JADI %dx %s",
+				FormatUtil.formatRupiah(totalValue),
+				totalNotes,
+				DenominationsConfig.Labels[tostring(selectedDenom)] or tostring(selectedDenom)
+			)
 	end
 	lastExchangeSignature = computeExchangeSignature(activePointId, state)
 	isDirty = false
@@ -439,40 +462,22 @@ function ExchangeModal.open(pointId: string)
 	if not cardFrame then
 		return
 	end
+	if DepositBankModal.isVisible() then
+		DepositBankModal.close()
+	end
 	activePointId = pointId
 	local point = resolvePointSpec(pointId)
 	selectedDenom = point.allowedReceive[1] or 5000
 	selectedBatch = 1
 
-	windowToken += 1
-	local myToken = windowToken
 	isOpen = true
-
-	if activeTween then
-		activeTween:Cancel()
-		activeTween = nil
-	end
 
 	refreshUI()
 
-	cardFrame.Position = UDim2.fromScale(0.5, 0.57)
-	cardFrame.Visible = true
+	Theme.present(cardFrame)
 	if onOpenedCallback then
 		onOpenedCallback()
 	end
-
-	local tw = TweenService:Create(
-		cardFrame,
-		TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		{ Position = UDim2.fromScale(0.5, 0.54) }
-	)
-	activeTween = tw
-	tw.Completed:Connect(function()
-		if windowToken == myToken and activeTween == tw then
-			activeTween = nil
-		end
-	end)
-	tw:Play()
 end
 
 function ExchangeModal.close()
@@ -480,26 +485,29 @@ function ExchangeModal.close()
 		return
 	end
 	local wasOpen = isOpen
-	windowToken += 1
 	isOpen = false
-
-	if activeTween then
-		activeTween:Cancel()
-		activeTween = nil
-	end
 
 	local selected = GuiService.SelectedObject
 	if selected and selected:IsDescendantOf(cardFrame) then
 		GuiService.SelectedObject = nil
 	end
 
-	cardFrame.Visible = false
+	Theme.dismiss(cardFrame)
 	if wasOpen and onClosedCallback then
 		onClosedCallback()
 	end
 end
 
 function ExchangeModal.init(parentGui: ScreenGui)
+	DepositBankModal.init(parentGui)
+	DepositBankModal.onBeforeOpen(function()
+		if ExchangeModal.isVisible() then
+			ExchangeModal.close()
+		end
+	end)
+	DepositBankModal.onSwitchExchange(function()
+		ExchangeModal.open("pos_bank_lokal")
+	end)
 	local root = parentGui:FindFirstChild("HUDRoot") or parentGui
 
 	local card = Instance.new("Frame")
@@ -543,37 +551,58 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	goldStripe.Parent = header
 
 	local hTitle = Instance.new("TextLabel")
-	hTitle.Size = UDim2.new(1, -72, 0, 22)
-	hTitle.Position = UDim2.new(0, 16, 0, 7)
+	hTitle.Size = UDim2.new(1, -72, 0, 23)
+	hTitle.Position = UDim2.new(0, 16, 0, 6)
 	hTitle.BackgroundTransparency = 1
 	hTitle.AutoLocalize = false
 	hTitle.Text = "TUKAR UANG PECAHAN"
 	hTitle.TextColor3 = Theme.Colors.TextInverse
 	hTitle.Font = Theme.Fonts.Heading
-	hTitle.TextSize = 16
+	hTitle.TextSize = 17
 	hTitle.TextTruncate = Enum.TextTruncate.AtEnd
 	hTitle.TextXAlignment = Enum.TextXAlignment.Left
 	hTitle.Parent = header
 	headerTitleLabel = hTitle
 
 	local hSub = Instance.new("TextLabel")
-	hSub.Size = UDim2.new(1, -72, 0, 18)
+	hSub.Size = UDim2.new(1, -72, 0, 19)
 	hSub.Position = UDim2.new(0, 16, 0, 30)
 	hSub.BackgroundTransparency = 1
 	hSub.AutoLocalize = false
 	hSub.Text = "Pecahkan uang besarmu jadi kembalian receh agar transaksi lancar."
 	hSub.TextColor3 = Color3.fromRGB(224, 246, 236)
 	hSub.Font = Theme.Fonts.Body
-	hSub.TextSize = 12
+	hSub.TextSize = 13
 	hSub.TextTruncate = Enum.TextTruncate.AtEnd
 	hSub.TextXAlignment = Enum.TextXAlignment.Left
 	hSub.Parent = header
 	headerSubLabel = hSub
 
+	local depBtn = Theme.createButton({
+		Name = "OpenDepositFromBankBtn",
+		Text = "Setor Deposit",
+		Size = UDim2.fromOffset(146, 44),
+		Position = UDim2.new(1, -60, 0.5, 0),
+		AnchorPoint = Vector2.new(1, 0.5),
+		BgColor = Theme.Colors.Gold,
+		TextColor = Theme.Colors.TextMain,
+		Font = Theme.Fonts.Heading,
+		TextSize = 14,
+		Radius = 10,
+		Parent = header,
+	})
+	depBtn.Visible = false
+	depBtn.Activated:Connect(function()
+		AudioController.play("sfx_ui_click")
+		ExchangeModal.close()
+		DepositBankModal.open("teller")
+	end)
+	switchDepositBtn = depBtn
+
 	local closeBtn = Theme.createButton({
 		Name = "CloseExchangeBtn",
 		Text = "X",
-		Size = UDim2.fromOffset(44, 36),
+		Size = UDim2.fromOffset(44, 44),
 		Position = UDim2.new(1, -10, 0.5, -1),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.PrimaryDark,
@@ -581,8 +610,7 @@ function ExchangeModal.init(parentGui: ScreenGui)
 		Radius = 8,
 		Parent = header,
 	})
-	closeBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
+	closeBtn.Activated:Connect(function()
 		ExchangeModal.close()
 	end)
 
@@ -592,36 +620,37 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	body.Position = UDim2.new(0, 14, 0, 62)
 	body.BackgroundTransparency = 1
 	body.Parent = card
+	Theme.scrollBody(body, 384)
 
 	-- Meta info bar (admin fee, limit, cooldown)
 	local metaLbl = Instance.new("TextLabel")
-	metaLbl.Size = UDim2.new(1, 0, 0, 18)
+	metaLbl.Size = UDim2.new(1, 0, 0, 20)
 	metaLbl.BackgroundTransparency = 1
 	metaLbl.AutoLocalize = false
-	metaLbl.Text = "Biaya Admin: GRATIS (Rp0) • Maks/Kunjungan: Rp50.000"
+	metaLbl.Text = "Potongan Jasa: Tanpa Potongan   •   Batas Sekali Tukar: Rp50.000"
 	metaLbl.TextColor3 = Theme.Colors.GoldText
 	metaLbl.Font = Theme.Fonts.SemiBold
-	metaLbl.TextSize = 12
+	metaLbl.TextSize = 13
 	metaLbl.TextXAlignment = Enum.TextXAlignment.Left
 	metaLbl.Parent = body
 	metaInfoLabel = metaLbl
 
 	-- Ringkasan stok laci pemain saat ini
 	local stockCap = Instance.new("TextLabel")
-	stockCap.Size = UDim2.new(1, 0, 0, 15)
-	stockCap.Position = UDim2.new(0, 0, 0, 22)
+	stockCap.Size = UDim2.new(1, 0, 0, 17)
+	stockCap.Position = UDim2.new(0, 0, 0, 23)
 	stockCap.BackgroundTransparency = 1
 	stockCap.Text = "STOK LACI KAS KAMU SAAT INI:"
 	stockCap.TextColor3 = Theme.Colors.TextMuted
 	stockCap.Font = Theme.Fonts.Heading
-	stockCap.TextSize = 11
+	stockCap.TextSize = 12
 	stockCap.TextXAlignment = Enum.TextXAlignment.Left
 	stockCap.Parent = body
 
 	local summaryRow = Instance.new("Frame")
 	summaryRow.Name = "DrawerStockStrip"
-	summaryRow.Size = UDim2.new(1, 0, 0, 30)
-	summaryRow.Position = UDim2.new(0, 0, 0, 39)
+	summaryRow.Size = UDim2.new(1, 0, 0, 32)
+	summaryRow.Position = UDim2.new(0, 0, 0, 42)
 	summaryRow.BackgroundTransparency = 1
 	summaryRow.Parent = body
 	drawerSummaryRow = summaryRow
@@ -634,20 +663,20 @@ function ExchangeModal.init(parentGui: ScreenGui)
 
 	-- 1. Pilih pecahan yang ditawarkan
 	local offerCap = Instance.new("TextLabel")
-	offerCap.Size = UDim2.new(1, 0, 0, 16)
-	offerCap.Position = UDim2.new(0, 0, 0, 77)
+	offerCap.Size = UDim2.new(1, 0, 0, 18)
+	offerCap.Position = UDim2.new(0, 0, 0, 80)
 	offerCap.BackgroundTransparency = 1
 	offerCap.Text = "1. PILIH PECAHAN YANG INGIN DITERIMA:"
 	offerCap.TextColor3 = Theme.Colors.TextMain
 	offerCap.Font = Theme.Fonts.Heading
-	offerCap.TextSize = 11
+	offerCap.TextSize = 12
 	offerCap.TextXAlignment = Enum.TextXAlignment.Left
 	offerCap.Parent = body
 
 	local offerGrid = Instance.new("Frame")
 	offerGrid.Name = "OfferedDenomsGrid"
-	offerGrid.Size = UDim2.new(1, 0, 0, 98)
-	offerGrid.Position = UDim2.new(0, 0, 0, 96)
+	offerGrid.Size = UDim2.new(1, 0, 0, 108)
+	offerGrid.Position = UDim2.new(0, 0, 0, 100)
 	offerGrid.BackgroundTransparency = 1
 	offerGrid.Parent = body
 	denomGridHolder = offerGrid
@@ -661,30 +690,30 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	-- 2. Atur jumlah paket tukar
 	local batchRow = Instance.new("Frame")
 	batchRow.Name = "BatchStepperRow"
-	batchRow.Size = UDim2.new(1, 0, 0, 46)
-	batchRow.Position = UDim2.new(0, 0, 0, 204)
+	batchRow.Size = UDim2.new(1, 0, 0, 48)
+	batchRow.Position = UDim2.new(0, 0, 0, 216)
 	batchRow.BackgroundColor3 = Theme.Colors.SurfaceWhite
 	batchRow.BorderSizePixel = 0
 	batchRow.Parent = body
 	Theme.addCorner(batchRow, 10)
 	Theme.addStroke(batchRow, Theme.Colors.Border, 1.4)
-	Theme.addPadding(batchRow, 5, 5, 10, 10)
+	Theme.addPadding(batchRow, 0, 0, 8, 5)
 
 	local batchTitle = Instance.new("TextLabel")
-	batchTitle.Size = UDim2.new(0, 180, 1, 0)
+	batchTitle.Size = UDim2.new(0, 102, 1, 0)
 	batchTitle.BackgroundTransparency = 1
-	batchTitle.Text = "2. JUMLAH PAKET TUKAR:"
+	batchTitle.Text = "Jumlah paket"
 	batchTitle.TextColor3 = Theme.Colors.TextMain
 	batchTitle.Font = Theme.Fonts.Heading
-	batchTitle.TextSize = 12
+	batchTitle.TextSize = 14
 	batchTitle.TextXAlignment = Enum.TextXAlignment.Left
 	batchTitle.Parent = batchRow
 
 	local minusBtn = Theme.createButton({
 		Name = "BatchMinusBtn",
 		Text = "−",
-		Size = UDim2.fromOffset(44, 36),
-		Position = UDim2.new(0, 190, 0.5, 0),
+		Size = UDim2.fromOffset(44, 44),
+		Position = UDim2.new(0, 106, 0.5, 0),
 		AnchorPoint = Vector2.new(0, 0.5),
 		BgColor = Theme.Colors.SurfaceSubtle,
 		TextColor = Theme.Colors.TextMain,
@@ -692,15 +721,14 @@ function ExchangeModal.init(parentGui: ScreenGui)
 		Radius = 8,
 		Parent = batchRow,
 	})
-	minusBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
+	minusBtn.Activated:Connect(function()
 		selectedBatch = math.max(1, selectedBatch - 1)
 		refreshUI()
 	end)
 
 	local batchLbl = Instance.new("TextLabel")
-	batchLbl.Size = UDim2.fromOffset(104, 34)
-	batchLbl.Position = UDim2.new(0, 240, 0.5, 0)
+	batchLbl.Size = UDim2.fromOffset(82, 34)
+	batchLbl.Position = UDim2.new(0, 152, 0.5, 0)
 	batchLbl.AnchorPoint = Vector2.new(0, 0.5)
 	batchLbl.BackgroundTransparency = 1
 	batchLbl.Text = "1 Paket"
@@ -713,8 +741,8 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	local plusBtn = Theme.createButton({
 		Name = "BatchPlusBtn",
 		Text = "+",
-		Size = UDim2.fromOffset(44, 36),
-		Position = UDim2.new(0, 350, 0.5, 0),
+		Size = UDim2.fromOffset(44, 44),
+		Position = UDim2.new(0, 236, 0.5, 0),
 		AnchorPoint = Vector2.new(0, 0.5),
 		BgColor = Theme.Colors.SurfaceSubtle,
 		TextColor = Theme.Colors.TextMain,
@@ -722,8 +750,7 @@ function ExchangeModal.init(parentGui: ScreenGui)
 		Radius = 8,
 		Parent = batchRow,
 	})
-	plusBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
+	plusBtn.Activated:Connect(function()
 		selectedBatch = math.min(10, selectedBatch + 1)
 		refreshUI()
 	end)
@@ -733,18 +760,17 @@ function ExchangeModal.init(parentGui: ScreenGui)
 		local qBtn = Theme.createButton({
 			Name = "PresetBatch_" .. tostring(mult),
 			Text = tostring(mult) .. "×",
-			Size = UDim2.fromOffset(54, 36),
-			Position = UDim2.new(1, -(3 - pIdx) * 60, 0.5, 0),
+			Size = UDim2.fromOffset(50, 44),
+			Position = UDim2.new(1, -(3 - pIdx) * 55, 0.5, 0),
 			AnchorPoint = Vector2.new(1, 0.5),
 			BgColor = Theme.Colors.PrimarySoft,
 			TextColor = Theme.Colors.PrimaryDark,
 			Font = Theme.Fonts.Heading,
-			TextSize = 13,
+			TextSize = 14,
 			Radius = 8,
 			Parent = batchRow,
 		})
-		qBtn.MouseButton1Click:Connect(function()
-			AudioController.play("sfx_ui_click")
+		qBtn.Activated:Connect(function()
 			selectedBatch = mult
 			refreshUI()
 		end)
@@ -753,14 +779,14 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	-- Preview hasil tukar
 	local prevLbl = Instance.new("TextLabel")
 	prevLbl.Name = "ExchangePreview"
-	prevLbl.Size = UDim2.new(1, 0, 0, 22)
-	prevLbl.Position = UDim2.new(0, 0, 0, 256)
+	prevLbl.Size = UDim2.new(1, 0, 0, 24)
+	prevLbl.Position = UDim2.new(0, 0, 0, 270)
 	prevLbl.BackgroundTransparency = 1
 	prevLbl.AutoLocalize = false
-	prevLbl.Text = "Terima: 4 × Rp5.000 = Rp20.000 | Biaya Admin: Rp0"
+	prevLbl.Text = "Terima: 4 x Rp5.000 = Rp20.000 | Tanpa potongan jasa"
 	prevLbl.TextColor3 = Theme.Colors.PrimaryDark
 	prevLbl.Font = Theme.Fonts.SemiBold
-	prevLbl.TextSize = 13
+	prevLbl.TextSize = 14
 	prevLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	prevLbl.TextXAlignment = Enum.TextXAlignment.Left
 	prevLbl.Parent = body
@@ -769,15 +795,15 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	-- Lock/Warning banner opsional
 	local warnFrame = Instance.new("Frame")
 	warnFrame.Name = "ExchangeWarnBanner"
-	warnFrame.Size = UDim2.new(1, 0, 0, 26)
-	warnFrame.Position = UDim2.new(0, 0, 0, 280)
+	warnFrame.Size = UDim2.new(1, 0, 0, 32)
+	warnFrame.Position = UDim2.new(0, 0, 0, 297)
 	warnFrame.BackgroundColor3 = Theme.Colors.WarnSoft
 	warnFrame.BorderSizePixel = 0
 	warnFrame.Visible = false
 	warnFrame.Parent = body
 	Theme.addCorner(warnFrame, 7)
 	Theme.addStroke(warnFrame, Theme.Colors.Warn, 1)
-	Theme.addPadding(warnFrame, 0, 0, 8, 8)
+	Theme.addPadding(warnFrame, 2, 2, 8, 8)
 	lockBanner = warnFrame
 
 	local warnLbl = Instance.new("TextLabel")
@@ -787,7 +813,8 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	warnLbl.Text = ""
 	warnLbl.TextColor3 = Theme.Colors.GoldText
 	warnLbl.Font = Theme.Fonts.SemiBold
-	warnLbl.TextSize = 11
+	warnLbl.TextSize = 13
+	warnLbl.TextWrapped = true
 	warnLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	warnLbl.TextXAlignment = Enum.TextXAlignment.Left
 	warnLbl.Parent = warnFrame
@@ -808,13 +835,12 @@ function ExchangeModal.init(parentGui: ScreenGui)
 		BgColor = Theme.Colors.SurfaceSubtle,
 		TextColor = Theme.Colors.TextMain,
 		Font = Theme.Fonts.SemiBold,
-		TextSize = 14,
+		TextSize = 15,
 		Radius = 10,
 		Parent = bottomRow,
 	})
 	Theme.addStroke(cancelBtn, Theme.Colors.BorderStrong, 1.2)
-	cancelBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
+	cancelBtn.Activated:Connect(function()
 		ExchangeModal.close()
 	end)
 
@@ -832,11 +858,10 @@ function ExchangeModal.init(parentGui: ScreenGui)
 		Parent = bottomRow,
 	})
 	doBtn.AutoLocalize = false
-	doBtn.MouseButton1Click:Connect(function()
+	doBtn.Activated:Connect(function()
 		if not doBtn.Active or not activePointId then
 			return
 		end
-		AudioController.play("sfx_ui_click")
 		ClientState.requestExchangeCash(activePointId, selectedDenom, selectedBatch)
 	end)
 	confirmBtn = doBtn

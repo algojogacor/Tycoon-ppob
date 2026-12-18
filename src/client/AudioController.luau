@@ -88,7 +88,8 @@ local duckReleaseSeq = 0
 local bgmCheckSeq = 0
 local bgmRetryCount = 0
 local bgmDuckTween: Tween? = nil
-local isBgmDucked = false
+local bgmTarget = BGM_BASE_GROUP_VOLUME
+local prayerActive = false
 
 local function isPlayableId(assetId: string): boolean
 	return assetId ~= "" and assetId ~= "rbxassetid://0"
@@ -139,15 +140,15 @@ local function updateBgmDuckVolume()
 		return
 	end
 	local shouldDuck = (not musicMuted) and (countActiveDucks() > 0)
-	local targetVol = if musicMuted
+	local targetVol = if musicMuted or prayerActive
 		then 0
 		elseif shouldDuck then BGM_DUCKED_GROUP_VOLUME
 		else BGM_BASE_GROUP_VOLUME
 
-	if shouldDuck == isBgmDucked and not musicMuted then
+	if bgmTarget == targetVol then
 		return
 	end
-	isBgmDucked = shouldDuck
+	bgmTarget = targetVol
 
 	if bgmDuckTween then
 		bgmDuckTween:Cancel()
@@ -384,13 +385,19 @@ function AudioController.applySettings(settings: { sfxMuted: boolean, musicMuted
 			stopBgmLoop()
 			updateBgmDuckVolume()
 		else
-			isBgmDucked = false
-			if bgmGroup then
-				bgmGroup.Volume = BGM_BASE_GROUP_VOLUME
-			end
+			updateBgmDuckVolume()
 			startSoftBgmLoop()
 		end
 	end)
+end
+
+-- Beri ruang untuk adzan tanpa mengubah pilihan musik milik pemain.
+function AudioController.setPrayerActive(active: boolean)
+	if prayerActive == active then
+		return
+	end
+	prayerActive = active
+	updateBgmDuckVolume()
 end
 
 function AudioController.play(key: string)

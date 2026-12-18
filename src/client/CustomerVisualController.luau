@@ -6,6 +6,9 @@
 -- lengkap dengan bola memantul & shuttlecock melambung, serta pasangan warga mengobrol bergantian).
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CollectionService = game:GetService("CollectionService")
+local GuiService = game:GetService("GuiService")
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
@@ -13,6 +16,10 @@ local CustomersConfig = require(ReplicatedStorage.Shared.Config.CustomersConfig)
 local TransactionsConfig = require(ReplicatedStorage.Shared.Config.TransactionsConfig)
 
 local ClientState = require(script.Parent.ClientState)
+local Theme = require(script.Parent.UI.Theme)
+local Stride = require(script.Parent.NpcStride)
+local Wardrobe = require(script.Parent.WargaOutfit)
+local Route = require(ReplicatedStorage.Shared.CustomerRoute)
 
 local CustomerVisualController = {}
 
@@ -22,17 +29,16 @@ local R15_RUN_ANIM_ID = "rbxassetid://507767714"
 local R15_SIT_ANIM_ID = "rbxassetid://2506281703"
 local R15_SWING_ANIM_ID = "rbxassetid://522635514"
 
-local CAMERA_CULL_RADIUS = 280.0
-local CROWD_AMBIENT_CULL_RADIUS = 180.0
-local DISTANT_LOD_INTERVAL = 0.25
+local CAMERA_CULL_RADIUS = 100.0
+local CROWD_AMBIENT_CULL_RADIUS = 78.0
+local DISTANT_LOD_INTERVAL = 0.16
 local CHAT_TURN_INTERVAL = 4.5
 local CROWD_THROTTLE_MIN_RIGS = 12
 local FAR_CUSTOMER_THROTTLE_DIST = 115.0
 local FAR_CUSTOMER_STEP_INTERVAL = 0.10 -- ~10 Hz saat > 12 rig aktif & jarak > 115 stud
-local WALK_MICRO_BOB_AMP = 0.08
-local WALK_MICRO_BOB_FREQ = 9.5
 
 type RigAnimBundle = {
+	stride: Stride.Driver?,
 	idleTrack: AnimationTrack?,
 	walkTrack: AnimationTrack?,
 	runTrack: AnimationTrack?,
@@ -52,6 +58,7 @@ type AmbientWalker = {
 	pos: Vector3,
 	currentLook: Vector3,
 	speed: number,
+	velocity: number,
 	pauseUntil: number,
 	playingMove: boolean,
 	animPaused: boolean,
@@ -113,6 +120,19 @@ type AmbientChatGroup = {
 	animPaused: boolean,
 }
 
+type ActiveReactionState = {
+	billboard: BillboardGui,
+	card: Frame,
+	tail: Frame,
+	tagLabel: TextLabel,
+	msgLabel: TextLabel,
+	scaleObj: UIScale,
+	startedAt: number,
+	expireAt: number,
+	holdOpen: boolean,
+	reaction: string,
+}
+
 type ActiveVisual = {
 	id: string,
 	plotIndex: number,
@@ -132,11 +152,18 @@ type ActiveVisual = {
 	badgeLabel: TextLabel,
 	nameLabel: TextLabel,
 	patienceFill: Frame,
+	reactionUi: ActiveReactionState?,
 	lastState: string,
 	lastStepAt: number,
 	nextThrottledStepAt: number,
 	lastPatienceUiAt: number,
-	bobPhase: number,
+	velocity: number,
+	departing: boolean,
+	removed: boolean,
+	road: CFrame,
+	travelled: number,
+	edgeParts: {BasePart}?,
+	skipEntryFade: boolean?,
 }
 
 local RALLY_SHOT_PATTERN: { number } = { -0.88, 0.78, -0.56, 0.94, -0.96, 0.48, 0.85, -0.70 }
@@ -146,6 +173,12 @@ type EmployeeVisual = {
 	anim: RigAnimBundle,
 	plotIndex: number,
 	counterIndex: number,
+	spot: CFrame,
+	counter: Instance,
+	offset: number,
+	lastUpdate: number,
+	serving: boolean,
+	serviceAt: number,
 }
 
 local activeVisuals: { [string]: ActiveVisual } = {}
@@ -179,6 +212,13 @@ local sitAnimObj: Animation? = nil
 local swingAnimObj: Animation? = nil
 
 local registeredAmbientRigs: { [Model]: boolean } = {}
+local neighbors: { [Model]: { driver: Stride.Driver, at: CFrame, outside: boolean } } = {}
+local greetings: { [Model]: number } = {}
+local greetingConnsByRig: { [Model]: RBXScriptConnection } = {}
+local hidden: { [Model]: {
+	count: number, parts: {[BasePart]: number}, labels: {[BillboardGui]: boolean}, conn: RBXScriptConnection
+} } = {}
+local originalByGuest: { [Model]: Model } = {}
 local ambientWalkers: { AmbientWalker } = {}
 local ambientRallyCourts: { [string]: AmbientRallyCourt } = {}
 local ambientChatGroups: { [string]: AmbientChatGroup } = {}
@@ -230,7 +270,7 @@ local function measureHipOffset(rig: Model): number
 	end
 	local minY = math.huge
 	for _, d in ipairs(rig:GetDescendants()) do
-		if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then
+		if d:IsA("BasePart") and (d.Name == "LeftFoot" or d.Name == "RightFoot") then
 			local bottomY = d.Position.Y - d.Size.Y * 0.5
 			if bottomY < minY then
 				minY = bottomY
@@ -311,6 +351,7 @@ local function prepareRigAnimator(rig: Model, needExtendedTracks: boolean?): Rig
 	end
 
 	local bundle: RigAnimBundle = {
+		stride = Stride.bind(rig, hipOffset :: number),
 		idleTrack = nil,
 		walkTrack = nil,
 		runTrack = nil,
@@ -332,7 +373,9 @@ local function prepareRigAnimator(rig: Model, needExtendedTracks: boolean?): Rig
 		local animInstance = animator :: Animator
 		local idleAnim, walkAnim, runAnim, sitAnim, swingAnim = ensureAnimObjects()
 		bundle.idleTrack = loadTrackSafe(animInstance, idleAnim, Enum.AnimationPriority.Idle, true)
-		bundle.walkTrack = loadTrackSafe(animInstance, walkAnim, Enum.AnimationPriority.Movement, true)
+		if not bundle.stride or needExtendedTracks then
+			bundle.walkTrack = loadTrackSafe(animInstance, walkAnim, Enum.AnimationPriority.Movement, true)
+		end
 		bundle.sitTrack = loadTrackSafe(animInstance, sitAnim, Enum.AnimationPriority.Idle, true)
 		if needExtendedTracks then
 			bundle.runTrack = loadTrackSafe(animInstance, runAnim, Enum.AnimationPriority.Movement, true)
@@ -358,6 +401,22 @@ local function isCustomerSeated(data: ClientState.ClientCustomer): boolean
 end
 
 local function setRigMotionState(vis: ActiveVisual, moving: boolean)
+	local stride = vis.anim.stride
+	if stride then
+		local sit = not moving and isCustomerSeated(vis.data)
+		local track = vis.anim.sitTrack
+		if sit ~= vis.playingSit and track then
+			if sit then
+				Stride.reset(stride)
+				track:Play(0.22)
+			else
+				track:Stop(0.16)
+			end
+			vis.playingSit = sit
+		end
+		vis.playingWalk = moving
+		return
+	end
 	if moving then
 		if not vis.playingWalk then
 			vis.playingWalk = true
@@ -369,7 +428,7 @@ local function setRigMotionState(vis: ActiveVisual, moving: boolean)
 				vis.anim.sitTrack:Stop(0.16)
 			end
 			if vis.anim.walkTrack and not vis.anim.walkTrack.IsPlaying then
-				vis.anim.walkTrack:Play(0.18, 1, 1.05)
+				vis.anim.walkTrack:Play(0.18, 1, CustomersConfig.WalkSpeedStudsPerSec/6.6)
 			end
 		end
 	else
@@ -622,19 +681,144 @@ local function buildPathWaypoints(
 	return waypoints
 end
 
-local function resolveSpawnCFrame(plotIndex: number, hipOffset: number): CFrame
-	local plot = getPlot(plotIndex)
-	if plot then
-		local spawnPart = plot:FindFirstChild("SpawnPoint")
-		if spawnPart and spawnPart:IsA("BasePart") then
-			return getFloorAlignedCFrame(spawnPart, hipOffset)
-		end
+local function approachFrames(plot: Model, spot: CFrame, id: string, outbound: boolean, hip: number): { CFrame }
+	local path = Route.journey(plot, spot.Position, id, outbound, hip)
+	local result: { CFrame } = {}
+	for i, pos in path do
+		local nextPos = path[i + 1] or (pos + pos - path[i - 1])
+		local flat = Vector3.new(nextPos.X - pos.X, 0, nextPos.Z - pos.Z)
+		local facing = if flat.Magnitude > 0.01 then CFrame.lookAt(pos, pos + flat) else CFrame.new(pos)
+		result[i] = if i == #path and not outbound then spot else facing
 	end
-	return CFrame.new(0, hipOffset + 0.5, 0)
+	return result
 end
 
-local function acquireRig(archetypeId: string): Model?
-	local pool = rigPools[archetypeId]
+-- One turn per tick, including the 180-degree turn after receiving a receipt.
+local function turn(current: CFrame, at: Vector3, direction: Vector3, dt: number): CFrame
+	if direction.Magnitude < 0.001 then
+		return CFrame.new(at) * current.Rotation
+	end
+	local from = current.LookVector
+	local angle = math.atan2(from:Cross(direction).Y, from:Dot(direction))
+	local yaw = math.clamp(angle * (1 - math.exp(-dt*13)), -dt*9, dt*9)
+	return CFrame.new(at) * CFrame.Angles(0, yaw, 0) * current.Rotation
+end
+
+-- Keep the unspent distance across waypoint boundaries, particularly on
+-- low-FPS clients and when resuming an in-progress route after a late join.
+local function advance(vis: ActiveVisual, distance: number, dt: number)
+	local cf = vis.currentCFrame
+	local here = cf.Position
+	local heading = cf.LookVector
+	while vis.isMoving and distance > 0 do
+		local point = vis.waypoints[vis.waypointIdx]
+		local delta = point.Position - here
+		local step = Vector3.new(delta.X, 0, delta.Z)
+		local gap = step.Magnitude
+		if gap > 0.001 then
+			heading = step.Unit
+		end
+		vis.travelled += math.min(distance, gap)
+		if gap <= distance or gap < 0.001 then
+			here = point.Position
+			distance -= gap
+			vis.waypointIdx += 1
+			if vis.waypointIdx > #vis.waypoints then
+				vis.isMoving = false
+				heading = vis.targetCFrame.LookVector
+				setRigMotionState(vis, false)
+			end
+		else
+			here = here:Lerp(point.Position, distance / gap)
+			distance = 0
+		end
+	end
+	vis.currentCFrame = turn(cf, here, heading, dt)
+end
+
+local function fadeAtGate(vis: ActiveVisual, alpha: number)
+	if not vis.edgeParts then
+		local parts = {}
+		for _, p in vis.rig:GetDescendants() do
+			if p:IsA("BasePart") then table.insert(parts, p) end
+		end
+		vis.edgeParts = parts
+	end
+	for _, part in vis.edgeParts :: {BasePart} do
+		part.LocalTransparencyModifier = math.clamp(alpha, 0, 1)
+	end
+end
+
+local function isOutsidePlotCourtyard(roadCf: CFrame, worldPos: Vector3): boolean
+	local localPos = roadCf:PointToObjectSpace(worldPos)
+	return math.abs(localPos.X) > 28.0 or localPos.Z < -28.0 or localPos.Z > 28.0
+end
+
+local function framesFromWorldPoints(
+	points: { Vector3 },
+	targetSpot: CFrame,
+	hip: number,
+	initialPivot: CFrame?
+): { CFrame }
+	local result: { CFrame } = {}
+	local count = #points
+	if count == 0 then
+		return { targetSpot }
+	end
+	local lifted: { Vector3 } = {}
+	for i, p in ipairs(points) do
+		lifted[i] = Vector3.new(p.X, p.Y + hip, p.Z)
+	end
+	if initialPivot then
+		local gapXZ = Vector2.new(
+			initialPivot.Position.X - lifted[1].X,
+			initialPivot.Position.Z - lifted[1].Z
+		).Magnitude
+		if gapXZ < 6.0 then
+			lifted[1] = Vector3.new(initialPivot.Position.X, lifted[1].Y, initialPivot.Position.Z)
+		end
+	end
+	for i, pos in ipairs(lifted) do
+		if i == 1 and initialPivot then
+			result[i] = CFrame.new(pos) * initialPivot.Rotation
+		elseif i == count then
+			result[i] = targetSpot
+		else
+			local nextPos = lifted[i + 1] or targetSpot.Position
+			local flat = Vector3.new(nextPos.X - pos.X, 0, nextPos.Z - pos.Z)
+			result[i] = if flat.Magnitude > 0.01 then CFrame.lookAt(pos, pos + flat.Unit) else CFrame.new(pos)
+		end
+	end
+	return result
+end
+
+local function beginDeparture(vis: ActiveVisual, plot: Model)
+	if vis.departing then return end
+	local path = approachFrames(plot, vis.currentCFrame, vis.id, true, vis.anim.hipOffset)
+	if vis.isMoving and isOutsidePlotCourtyard(vis.road, vis.currentCFrame.Position) then
+		-- If the shop closes while someone is still on the sidewalk, they
+		-- turn back there instead of making a detour across the courtyard.
+		local reverse: {CFrame} = { vis.currentCFrame }
+		for i = vis.waypointIdx - 1, 1, -1 do
+			table.insert(reverse, vis.waypoints[i])
+		end
+		if #reverse > 1 then
+			path = reverse
+		end
+	end
+	vis.waypoints = path
+	vis.waypointIdx = 2
+	vis.targetCFrame = path[#path]
+	vis.isMoving = true
+	vis.departing = true
+	vis.lastStepAt = os.clock()
+	vis.velocity = 0
+	vis.travelled = 0
+	setRigMotionState(vis, true)
+end
+
+local function acquireRig(archetypeId: string, poolId: string): Model?
+	local pool = rigPools[poolId]
 	if pool and #pool > 0 then
 		return table.remove(pool)
 	end
@@ -656,6 +840,98 @@ local function acquireRig(archetypeId: string): Model?
 		return prefab:Clone()
 	end
 	return nil
+end
+
+-- Reference counting handles residents simultaneously invited by two plots.
+-- Preserve local visibility even for a newly opened umbrella or a new label.
+local function hideResident(source: Model, guest: Model)
+	originalByGuest[guest] = source
+	local state = hidden[source]
+	if state then state.count += 1 return end
+	local parts: {[BasePart]: number} = {}
+	local labels: {[BillboardGui]: boolean} = {}
+	local function conceal(item: Instance)
+		if item:IsA("BasePart") then
+			parts[item] = item.LocalTransparencyModifier
+			item.LocalTransparencyModifier = 1
+		elseif item:IsA("BillboardGui") then
+			labels[item] = item.Enabled
+			item.Enabled = false
+		end
+	end
+	source:SetAttribute("SedangMampir", true)
+	for _, item in source:GetDescendants() do conceal(item) end
+	hidden[source] = {count = 1, parts = parts, labels = labels, conn = source.DescendantAdded:Connect(conceal)}
+end
+
+local function restoreResident(guest: Model)
+	local source = originalByGuest[guest]
+	if not source then return end
+	originalByGuest[guest] = nil
+	local state = hidden[source]
+	if not state then return end
+	state.count -= 1
+	if state.count > 0 then return end
+	hidden[source] = nil
+	state.conn:Disconnect()
+	for part, alpha in state.parts do
+		if part.Parent then part.LocalTransparencyModifier = alpha end
+	end
+	for bb, enabled in state.labels do
+		if bb.Parent then bb.Enabled = enabled end
+	end
+	if source.Parent then source:SetAttribute("SedangMampir", nil) end
+end
+
+-- The server names the invited resident, never an asset id. Only clone a
+-- known local R15 under Map, the opener, or the cashier pool. Customers
+-- must not inherit proximity prompts, quest badges or the original role.
+local function invitedRig(id: string?): (Model?, CFrame?)
+	if not id or id == "" then return nil, nil end
+	local path = string.split(id, ".")
+	local original: Instance? = nil
+	if id == "Tetangga_warga_ronda" then
+		original = Workspace:FindFirstChild(id)
+	elseif path[1] == "Workspace" and (path[2] == "Map" or path[2] == "ClientCustomerPool" or path[2] == "Plots") then
+		original = Workspace
+		for i = 2, #path do
+			original = original and original:FindFirstChild(path[i])
+		end
+	end
+	if not (original and original:IsA("Model") and original.Archivable
+		and original:FindFirstChild("HumanoidRootPart") and original:FindFirstChildOfClass("Humanoid")) then
+		return nil, nil
+	end
+	local sourcePivot = original:GetPivot()
+	local rig = original:Clone()
+	local root = rig:FindFirstChild("HumanoidRootPart") :: BasePart
+	rig.PrimaryPart = root
+	for _, tag in rig:GetTags() do rig:RemoveTag(tag) end
+	for key in rig:GetAttributes() do rig:SetAttribute(key, nil) end
+	rig:SetAttribute("Undangan", true)
+	local hip = Wardrobe.prepareVisitor(rig)
+	if not hip then
+		rig:Destroy()
+		return nil, nil
+	end
+	local hum = rig:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.EvaluateStateMachine = false
+		rig:SetAttribute("MeasuredHipOffset", hip)
+	end
+	for _, node in rig:GetDescendants() do
+		if node:IsA("ProximityPrompt") or node:IsA("BillboardGui") or node:IsA("LuaSourceContainer")
+			or node:IsA("ClickDetector") or node:IsA("Sound") or node.Name == "PayungGang"
+			or node.Name == "PromptPart" or node:IsA("Highlight") then
+			node:Destroy()
+		elseif node:IsA("BasePart") then
+			node.LocalTransparencyModifier = 0
+			node.CanCollide, node.CanTouch, node.CanQuery = false, false, false
+			node.Anchored = node == root
+		end
+	end
+	hideResident(original, rig)
+	return rig, sourcePivot
 end
 
 local function clearVIPDecorations(rig: Model)
@@ -684,10 +960,10 @@ local function applyVIPDecorations(rig: Model, pillCard: Frame, isVIP: boolean)
 	local stroke = pillCard:FindFirstChildOfClass("UIStroke")
 	if not isVIP then
 		hideVIPDecorations(rig)
-		pillCard.BackgroundColor3 = Color3.fromRGB(252, 249, 242)
+		pillCard.BackgroundColor3 = Theme.Colors.ReceiptPaper
 		if stroke then
-			stroke.Color = Color3.fromRGB(210, 202, 188)
-			stroke.Thickness = 1.2
+			stroke.Color = Theme.Colors.PrimaryDark
+			stroke.Thickness = 1
 		end
 		return
 	end
@@ -746,8 +1022,13 @@ local function applyVIPDecorations(rig: Model, pillCard: Frame, isVIP: boolean)
 end
 
 local function releaseRig(archetypeId: string, rig: Model)
+	greetings[rig] = nil
+	rig:SetAttribute("SedangDisapa", nil)
+	rig:SetAttribute("SedangMenerima", nil)
+	rig:SetAttribute("PoseLeherManual", nil)
 	local anim = rigAnims[rig]
 	if anim then
+		Stride.reset(anim.stride)
 		if anim.walkTrack and anim.walkTrack.IsPlaying then
 			anim.walkTrack:Stop(0)
 		end
@@ -759,9 +1040,22 @@ local function releaseRig(archetypeId: string, rig: Model)
 		end
 	end
 	hideVIPDecorations(rig)
+	-- A one-off costume must never become a random customer in the pool.
+	if rig:GetAttribute("Undangan") then
+		restoreResident(rig)
+		local animator = rig:FindFirstChildWhichIsA("Animator", true)
+		if animator then animatorTrackCache[animator] = nil end
+		rigAnims[rig] = nil
+		rig:Destroy()
+		return
+	end
 	local existingBb = rig:FindFirstChild("CustomerOverhead", true)
 	if existingBb and existingBb:IsA("BillboardGui") then
 		existingBb.Enabled = false
+	end
+	local existingReact = rig:FindFirstChild("CustomerReactionBubble", true)
+	if existingReact and existingReact:IsA("BillboardGui") then
+		existingReact.Enabled = false
 	end
 	rig.Parent = nil
 	local pool = rigPools[archetypeId]
@@ -769,7 +1063,7 @@ local function releaseRig(archetypeId: string, rig: Model)
 		pool = {}
 		rigPools[archetypeId] = pool
 	end
-	if #pool < 18 then
+	if #pool < 5 then
 		table.insert(pool, rig)
 	else
 		rigAnims[rig] = nil
@@ -777,7 +1071,293 @@ local function releaseRig(archetypeId: string, rig: Model)
 	end
 end
 
--- Label NPC antrean 1 baris ringkas, MaxDistance ketat (28 studs), AlwaysOnTop = false, ukuran skala dunia kecil
+local REACTION_STYLE: { [string]: {
+	tag: string,
+	bg: Color3,
+	border: Color3,
+	tagBg: Color3,
+	text: Color3,
+	defaultMsg: string,
+	defaultHoldSec: number,
+} } = {
+	admin_complain = {
+		tag = "PROTES ADMIN",
+		bg = Color3.fromRGB(255, 246, 214),
+		border = Color3.fromRGB(196, 124, 18),
+		tagBg = Color3.fromRGB(196, 124, 18),
+		text = Color3.fromRGB(54, 34, 14),
+		defaultMsg = "Waduh, biaya adminnya lumayan mahal ya di sini...",
+		defaultHoldSec = 4.5,
+	},
+	admin_walkout = {
+		tag = "BATAL!",
+		bg = Color3.fromRGB(255, 235, 232),
+		border = Color3.fromRGB(194, 52, 44),
+		tagBg = Color3.fromRGB(194, 52, 44),
+		text = Color3.fromRGB(78, 18, 16),
+		defaultMsg = "Busyet adminnya kemahalan! Saya bayar di loket lain aja!",
+		defaultHoldSec = 4.6,
+	},
+	wrong_idpel_reject = {
+		tag = "SALAH NAMA!",
+		bg = Color3.fromRGB(255, 235, 232),
+		border = Color3.fromRGB(194, 52, 44),
+		tagBg = Color3.fromRGB(194, 52, 44),
+		text = Color3.fromRGB(78, 18, 16),
+		defaultMsg = "Lho Mas/Mbak, kok struknya nama orang lain?! Nomor saya kan beda!",
+		defaultHoldSec = 5.2,
+	},
+	overchange_honest = {
+		tag = "WARGA JUJUR",
+		bg = Color3.fromRGB(232, 250, 238),
+		border = Color3.fromRGB(24, 138, 86),
+		tagBg = Color3.fromRGB(24, 138, 86),
+		text = Color3.fromRGB(18, 62, 38),
+		defaultMsg = "Eh Mas/Mbak, kembaliannya kelebihan! Ini saya balikin selisihnya ya.",
+		defaultHoldSec = 4.4,
+	},
+	overchange_keep = {
+		tag = "KEMBALIAN",
+		bg = Color3.fromRGB(252, 249, 242),
+		border = Color3.fromRGB(124, 110, 90),
+		tagBg = Color3.fromRGB(112, 96, 76),
+		text = Color3.fromRGB(42, 36, 30),
+		defaultMsg = "Makasih banyak ya! Saya pamit dulu~",
+		defaultHoldSec = 3.6,
+	},
+	underchange_chill = {
+		tag = "SANTAI",
+		bg = Color3.fromRGB(252, 249, 242),
+		border = Color3.fromRGB(124, 110, 90),
+		tagBg = Color3.fromRGB(98, 118, 92),
+		text = Color3.fromRGB(42, 36, 30),
+		defaultMsg = "Kurang dikit nggak apa-apa deh, santai aja.",
+		defaultHoldSec = 3.8,
+	},
+	underchange_annoyed = {
+		tag = "KECEWA",
+		bg = Color3.fromRGB(255, 246, 214),
+		border = Color3.fromRGB(196, 124, 18),
+		tagBg = Color3.fromRGB(186, 98, 22),
+		text = Color3.fromRGB(54, 34, 14),
+		defaultMsg = "Hitung kembalian kok kurang sih! Lain kali yang teliti ya.",
+		defaultHoldSec = 4.5,
+	},
+	underchange_demand = {
+		tag = "TAGIH KURANG!",
+		bg = Color3.fromRGB(255, 235, 232),
+		border = Color3.fromRGB(194, 52, 44),
+		tagBg = Color3.fromRGB(194, 52, 44),
+		text = Color3.fromRGB(78, 18, 16),
+		defaultMsg = "Masih kurang nih kembaliannya, pas-in dulu dong!",
+		defaultHoldSec = 18.0,
+	},
+	cashier_tired = {
+		tag = "CELETUK WARGA",
+		bg = Color3.fromRGB(246, 244, 255),
+		border = Color3.fromRGB(98, 92, 148),
+		tagBg = Color3.fromRGB(88, 82, 138),
+		text = Color3.fromRGB(36, 32, 58),
+		defaultMsg = "Kasirnya ngantuk berat tuh, matanya udah lima watt...",
+		defaultHoldSec = 4.2,
+	},
+}
+
+local function ensureReactionUi(vis: ActiveVisual): ActiveReactionState
+	if vis.reactionUi and vis.reactionUi.billboard.Parent == vis.rig then
+		return vis.reactionUi
+	end
+	local old = vis.rig:FindFirstChild("CustomerReactionBubble")
+	if old then
+		old:Destroy()
+	end
+	local head = vis.rig:FindFirstChild("Head") or vis.rig.PrimaryPart
+	local bb = Instance.new("BillboardGui")
+	bb.Name = "CustomerReactionBubble"
+	bb.Size = UDim2.fromOffset(234, 56)
+	bb.StudsOffsetWorldSpace = Vector3.new(0, 2.22, 0)
+	bb.Enabled = false
+	bb.AlwaysOnTop = false
+	bb.MaxDistance = 28
+	bb.LightInfluence = 0
+	bb.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	bb.Adornee = head :: BasePart?
+	bb.Parent = vis.rig
+
+	local root = Instance.new("Frame")
+	root.Name = "BubbleRoot"
+	root.Size = UDim2.fromScale(1, 1)
+	root.BackgroundTransparency = 1
+	root.Parent = bb
+
+	local scaleObj = Instance.new("UIScale")
+	scaleObj.Scale = 1
+	scaleObj.Parent = root
+
+	local tail = Instance.new("Frame")
+	tail.Name = "Tail"
+	tail.Size = UDim2.fromOffset(10, 10)
+	tail.AnchorPoint = Vector2.new(0.5, 0.5)
+	tail.Position = UDim2.new(0.5, 0, 1, -4)
+	tail.Rotation = 45
+	tail.BackgroundColor3 = Color3.fromRGB(252, 249, 242)
+	tail.BorderSizePixel = 0
+	tail.ZIndex = 1
+	tail.Parent = root
+
+	local card = Instance.new("Frame")
+	card.Name = "Card"
+	card.Size = UDim2.new(1, 0, 1, -6)
+	card.BackgroundColor3 = Color3.fromRGB(252, 249, 242)
+	card.BorderSizePixel = 0
+	card.ZIndex = 2
+	card.Parent = root
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 9)
+	corner.Parent = card
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(124, 110, 90)
+	stroke.Thickness = 1.6
+	stroke.Parent = card
+
+	local tag = Instance.new("TextLabel")
+	tag.Name = "TagLabel"
+	tag.Size = UDim2.new(0, 96, 0, 15)
+	tag.Position = UDim2.fromOffset(7, 4)
+	tag.BackgroundColor3 = Color3.fromRGB(194, 52, 44)
+	tag.TextColor3 = Color3.fromRGB(255, 255, 255)
+	tag.Font = Theme.Fonts.Heading
+	tag.AutoLocalize = false
+	tag.TextScaled = true
+	tag.Text = "REAKSI"
+	tag.ZIndex = 3
+	tag.Parent = card
+	local tagCorner = Instance.new("UICorner")
+	tagCorner.CornerRadius = UDim.new(0, 4)
+	tagCorner.Parent = tag
+	local tagPad = Instance.new("UIPadding")
+	tagPad.PaddingLeft = UDim.new(0, 4)
+	tagPad.PaddingRight = UDim.new(0, 4)
+	tagPad.Parent = tag
+
+	local msg = Instance.new("TextLabel")
+	msg.Name = "MessageLabel"
+	msg.Size = UDim2.new(1, -14, 1, -23)
+	msg.Position = UDim2.fromOffset(7, 20)
+	msg.BackgroundTransparency = 1
+	msg.TextColor3 = Color3.fromRGB(42, 36, 30)
+	msg.Font = Theme.Fonts.SemiBold
+	msg.TextXAlignment = Enum.TextXAlignment.Left
+	msg.TextYAlignment = Enum.TextYAlignment.Center
+	msg.AutoLocalize = false
+	msg.TextWrapped = true
+	msg.TextScaled = true
+	msg.Text = ""
+	msg.ZIndex = 3
+	msg.Parent = card
+	local msgConstraint = Instance.new("UITextSizeConstraint")
+	msgConstraint.MinTextSize = 11
+	msgConstraint.MaxTextSize = 15
+	msgConstraint.Parent = msg
+
+	local state: ActiveReactionState = {
+		billboard = bb,
+		card = card,
+		tail = tail,
+		tagLabel = tag,
+		msgLabel = msg,
+		scaleObj = scaleObj,
+		startedAt = 0,
+		expireAt = 0,
+		holdOpen = false,
+		reaction = "",
+	}
+	vis.reactionUi = state
+	return state
+end
+
+local function hideCustomerReactionOnVis(vis: ActiveVisual)
+	local r = vis.reactionUi
+	if not r then
+		return
+	end
+	r.holdOpen = false
+	r.expireAt = 0
+	r.billboard.Enabled = false
+end
+
+local function applyCustomerReactionToVis(
+	vis: ActiveVisual,
+	reaction: string,
+	message: string?,
+	holdSec: number?,
+	holdOpen: boolean?
+)
+	local style = REACTION_STYLE[reaction] or REACTION_STYLE.underchange_chill
+	local ui = ensureReactionUi(vis)
+	local now = os.clock()
+	local text = if typeof(message) == "string" and message ~= "" then message else style.defaultMsg
+	local dur = if typeof(holdSec) == "number" and holdSec > 0 then holdSec else style.defaultHoldSec
+	local keepOpen = if typeof(holdOpen) == "boolean" then holdOpen else (reaction == "underchange_demand")
+
+	ui.card.BackgroundColor3 = style.bg
+	ui.tail.BackgroundColor3 = style.border
+	local stroke = ui.card:FindFirstChildOfClass("UIStroke")
+	if stroke then
+		stroke.Color = style.border
+	end
+	ui.tagLabel.BackgroundColor3 = style.tagBg
+	ui.tagLabel.Text = style.tag
+	ui.msgLabel.TextColor3 = style.text
+	ui.msgLabel.Text = text
+
+	local inFpCashier = Players.LocalPlayer:GetAttribute("KasirTahap") ~= nil
+		and vis.plotIndex == ClientState.getMyPlotIndex()
+	ui.billboard.StudsOffsetWorldSpace = if inFpCashier
+		then Vector3.new(0, 1.28, 0)
+		else Vector3.new(0, 2.22, 0)
+	ui.billboard.AlwaysOnTop = inFpCashier
+	ui.startedAt = now
+	ui.expireAt = now + dur
+	ui.holdOpen = keepOpen
+	ui.reaction = reaction
+	ui.scaleObj.Scale = if GuiService.ReducedMotionEnabled then 1 else 0.88
+	ui.billboard.Enabled = true
+	greetings[vis.rig] = now + 0.9
+end
+
+local function stepCustomerReaction(vis: ActiveVisual, now: number)
+	local r = vis.reactionUi
+	if not r or not r.billboard.Enabled then
+		return
+	end
+	if r.holdOpen then
+		local st = vis.data.state
+		if st == "READY_TO_PRINT" or st == "PRINTING_RECEIPT" or st == "READY_HANDOVER" or st == "COMPLETED" or st == "LEAVING_HAPPY" then
+			hideCustomerReactionOnVis(vis)
+			return
+		end
+	elseif now >= r.expireAt then
+		hideCustomerReactionOnVis(vis)
+		return
+	end
+
+	local inFpCashier = Players.LocalPlayer:GetAttribute("KasirTahap") ~= nil
+		and vis.plotIndex == ClientState.getMyPlotIndex()
+	r.billboard.StudsOffsetWorldSpace = if inFpCashier
+		then Vector3.new(0, 1.28, 0)
+		else Vector3.new(0, 2.22, 0)
+	r.billboard.AlwaysOnTop = inFpCashier
+
+	if r.scaleObj.Scale < 0.999 then
+		local t = math.clamp((now - r.startedAt) / 0.14, 0, 1)
+		r.scaleObj.Scale = 0.88 + 0.12 * t
+	end
+end
+
+-- Satu potongan struk. Ukuran dan prioritas diatur bersama lewat layoutLabels.
 local function attachOverheadBillboard(rig: Model): (BillboardGui, Frame, TextLabel, TextLabel, Frame)
 	local head = rig:FindFirstChild("Head") or rig.PrimaryPart
 	local existingBb = rig:FindFirstChild("CustomerOverhead")
@@ -794,7 +1374,7 @@ local function attachOverheadBillboard(rig: Model): (BillboardGui, Frame, TextLa
 			and existingFill and existingFill:IsA("Frame")
 		then
 			existingBb.Adornee = head :: BasePart?
-			existingBb.Enabled = true
+			existingBb.Enabled = false
 			return existingBb, existingCard, existingBadge, existingName, existingFill
 		end
 		existingBb:Destroy()
@@ -802,8 +1382,9 @@ local function attachOverheadBillboard(rig: Model): (BillboardGui, Frame, TextLa
 
 	local bb = Instance.new("BillboardGui")
 	bb.Name = "CustomerOverhead"
-	bb.Size = UDim2.fromScale(2.35, 0.44)
-	bb.StudsOffset = Vector3.new(0, 1.32, 0)
+	bb.Size = UDim2.fromOffset(152, 32)
+	bb.StudsOffsetWorldSpace = Vector3.new(0, 1.45, 0)
+	bb.Enabled = false
 	bb.AlwaysOnTop = false
 	bb.MaxDistance = 28
 	bb.LightInfluence = 0
@@ -820,7 +1401,7 @@ local function attachOverheadBillboard(rig: Model): (BillboardGui, Frame, TextLa
 	card.Parent = bb
 
 	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0.32, 0)
+	corner.CornerRadius = UDim.new(0.15, 0)
 	corner.Parent = card
 
 	local stroke = Instance.new("UIStroke")
@@ -830,25 +1411,30 @@ local function attachOverheadBillboard(rig: Model): (BillboardGui, Frame, TextLa
 
 	local badge = Instance.new("TextLabel")
 	badge.Name = "ServiceBadge"
-	badge.Size = UDim2.new(0.42, 0, 0.72, 0)
-	badge.Position = UDim2.new(0.03, 0, 0.08, 0)
+	badge.Size = UDim2.new(0.36, 0, 0.76, 0)
+	badge.Position = UDim2.new(0.02, 0, 0.055, 0)
 	badge.BackgroundColor3 = Color3.fromRGB(19, 138, 99)
 	badge.TextColor3 = Color3.fromRGB(255, 255, 255)
-	badge.Font = Enum.Font.GothamBold
+	badge.Font = Theme.Fonts.Heading
+	badge.AutoLocalize = false
 	badge.TextScaled = true
 	badge.Text = "TOKEN"
 	badge.Parent = card
 	local bCorner = Instance.new("UICorner")
-	bCorner.CornerRadius = UDim.new(0.28, 0)
+	bCorner.CornerRadius = UDim.new(0.12, 0)
 	bCorner.Parent = badge
+	local bPad = Instance.new("UIPadding")
+	bPad.PaddingLeft = UDim.new(0, 3)
+	bPad.PaddingRight = UDim.new(0, 3)
+	bPad.Parent = badge
 
 	local nameLbl = Instance.new("TextLabel")
 	nameLbl.Name = "NameLabel"
-	nameLbl.Size = UDim2.new(0.50, 0, 0.72, 0)
-	nameLbl.Position = UDim2.new(0.47, 0, 0.08, 0)
+	nameLbl.Size = UDim2.new(0.55, 0, 0.72, 0)
+	nameLbl.Position = UDim2.new(0.42, 0, 0.06, 0)
 	nameLbl.BackgroundTransparency = 1
-	nameLbl.TextColor3 = Color3.fromRGB(28, 34, 40)
-	nameLbl.Font = Enum.Font.GothamBold
+	nameLbl.TextColor3 = Theme.Colors.TextMain
+	nameLbl.Font = Theme.Fonts.SemiBold
 	nameLbl.TextScaled = true
 	nameLbl.AutoLocalize = false
 	nameLbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -884,6 +1470,7 @@ local function updateBillboardContent(vis: ActiveVisual)
 
 	local isVIP = data.order.isVIP == true or data.archetypeId == "vip_juragan"
 	applyVIPDecorations(vis.rig, vis.pillCard, isVIP)
+	vis.badgeLabel.TextColor3 = Theme.Colors.TextInverse
 
 	if data.state == "LEAVING_HAPPY" then
 		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(19, 138, 99)
@@ -898,15 +1485,16 @@ local function updateBillboardContent(vis: ActiveVisual)
 		vis.badgeLabel.Text = "KESAL"
 		vis.nameLabel.Text = "Kelamaan!"
 	elseif data.state == "POSTPONED" or data.isPostponed == true or data.postponed == true or data.postponedUntil ~= nil then
-		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(224, 123, 40)
+		vis.badgeLabel.BackgroundColor3 = Theme.Colors.Warn
 		vis.badgeLabel.Text = "TUNDA"
 		vis.nameLabel.Text = data.displayName
 	elseif isVIP then
-		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(229, 160, 0)
-		vis.badgeLabel.Text = "★ VIP"
+		vis.badgeLabel.BackgroundColor3 = Theme.Colors.Gold
+		vis.badgeLabel.TextColor3 = Theme.Colors.GoldText
+		vis.badgeLabel.Text = "VIP"
 		vis.nameLabel.Text = data.displayName
 	else
-		vis.badgeLabel.BackgroundColor3 = Color3.fromRGB(19, 138, 99)
+		vis.badgeLabel.BackgroundColor3 = Theme.Colors.PrimaryDark
 		vis.badgeLabel.Text = shortTag
 		vis.nameLabel.Text = data.displayName
 	end
@@ -915,97 +1503,143 @@ end
 
 local function upsertVisual(data: ClientState.ClientCustomer)
 	local vis = activeVisuals[data.id]
+	local plot = getPlot(data.plotIndex)
+	if not plot or not worldContainer then return end
+	local leaving = data.state == "LEAVING_HAPPY" or data.state == "LEAVING_ANGRY"
+	if leaving then
+		if vis then
+			vis.data = data
+			beginDeparture(vis, plot)
+			updateBillboardContent(vis)
+		end
+		return
+	end
 
+	if vis and vis.removed then
+		-- A new owner of the same plot can receive a reused sequence ID.
+		if vis.edgeParts then fadeAtGate(vis, 0) end
+		releaseRig(vis.archetypeId, vis.rig)
+		activeVisuals[data.id] = nil
+		activeVisualCount -= 1
+		vis = nil
+	end
 	if not vis then
-		local rig = acquireRig(data.archetypeId)
-		if not rig then
-			return
-		end
-		local hipOffset = rig:GetAttribute("MeasuredHipOffset")
-		local hOff = if typeof(hipOffset) == "number" then (hipOffset :: number) else measureHipOffset(rig)
-		local targetCf = resolveTargetCFrame(data, hOff)
+		local dataAny: any = data
+		local isBuSari = data.archetypeId == "ibu_token" and data.displayName == "Bu Sari"
+		local poolKey = if isBuSari then "BuSari" else data.archetypeId
+		local invModel, sourcePivot = invitedRig(data.invitedFrom)
+		local rig = invModel or acquireRig(data.archetypeId, poolKey)
+		if not rig then return end
+		local hip = tonumber(rig:GetAttribute("MeasuredHipOffset")) or measureHipOffset(rig)
+		local targetCf = resolveTargetCFrame(data, hip)
 		if not targetCf then
-			releaseRig(data.archetypeId, rig)
+			releaseRig(poolKey, rig)
 			return
 		end
-		local spawnCf = resolveSpawnCFrame(data.plotIndex, hOff)
-		local plot = getPlot(data.plotIndex)
-		local waypoints = if plot
-			then buildPathWaypoints(plot, spawnCf.Position, targetCf, data, hOff)
-			else { targetCf }
-		local finalTargetCf = waypoints[#waypoints]
+
+		local customPoints: { Vector3 }? = nil
+		if typeof(dataAny.approachPoints) == "table" and #dataAny.approachPoints >= 2 then
+			local validPts: { Vector3 } = {}
+			for _, pt in ipairs(dataAny.approachPoints) do
+				if typeof(pt) == "Vector3" then
+					table.insert(validPts, pt)
+				end
+			end
+			if #validPts >= 2 then
+				customPoints = validPts
+			end
+		end
+
+		local waypoints = if customPoints
+			then framesFromWorldPoints(customPoints, targetCf, hip, sourcePivot)
+			else approachFrames(plot, targetCf, data.id, false, hip)
+		local spawnCf = waypoints[1]
+		local openingPos = Players.LocalPlayer:GetAttribute("OpeningVisitor")
+		local handoff = isBuSari and data.plotIndex == ClientState.getMyPlotIndex()
+			and data.id:match("_c1$") ~= nil and typeof(openingPos) == "Vector3"
+			and (openingPos - spawnCf.Position).Magnitude < 2
+		local skipEntryFade = handoff or (customPoints ~= nil) or (invModel ~= nil)
+
 		rig.Name = "NPC_" .. data.id
+		local specialId = if typeof(dataAny.specialId) == "string" and dataAny.specialId ~= "" then dataAny.specialId else nil
+		local appearanceSeed = if typeof(dataAny.appearanceSeed) == "number" then dataAny.appearanceSeed else nil
+		local faceOnly = (specialId == nil)
+			and (isBuSari or data.archetypeId == "vip_juragan" or data.archetypeId == "penipu_kasbon")
+		Wardrobe.dress(rig, data.displayName, {
+			seed = appearanceSeed,
+			archetypeId = data.archetypeId,
+			specialId = specialId,
+			faceOnly = faceOnly,
+		})
 		rig:PivotTo(spawnCf)
 		rig.Parent = worldContainer
-
-		local animBundle = prepareRigAnimator(rig, false)
+		local bundle = prepareRigAnimator(rig, false)
 		local bb, card, badge, nameLbl, fill = attachOverheadBillboard(rig)
 		local now = os.clock()
+		local ground = plot:FindFirstChild("PlotGround")
 		visualSpawnSeq += 1
 		vis = {
-			id = data.id,
-			plotIndex = data.plotIndex,
-			archetypeId = data.archetypeId,
-			rig = rig,
-			anim = animBundle,
-			currentCFrame = spawnCf,
-			targetCFrame = finalTargetCf,
-			waypoints = waypoints,
-			waypointIdx = 1,
-			isMoving = true,
-			playingWalk = false,
-			playingSit = false,
-			data = data,
-			billboard = bb,
-			pillCard = card,
-			badgeLabel = badge,
-			nameLabel = nameLbl,
-			patienceFill = fill,
-			lastState = "",
-			lastStepAt = now,
+			id = data.id, plotIndex = data.plotIndex, archetypeId = poolKey,
+			rig = rig, anim = bundle, currentCFrame = spawnCf, targetCFrame = targetCf,
+			waypoints = waypoints, waypointIdx = math.min(2, #waypoints), isMoving = #waypoints >= 2,
+			playingWalk = false, playingSit = false, data = data,
+			billboard = bb, pillCard = card, badgeLabel = badge, nameLabel = nameLbl,
+			patienceFill = fill, reactionUi = nil, lastState = "", lastStepAt = now,
 			nextThrottledStepAt = now + ((visualSpawnSeq % 5) * 0.02),
-			lastPatienceUiAt = 0,
-			bobPhase = (visualSpawnSeq % 12) * 0.55,
+			lastPatienceUiAt = 0, departing = false, removed = false,
+			velocity = 0, travelled = 0, edgeParts = nil,
+			skipEntryFade = skipEntryFade,
+			road = if ground and ground:IsA("BasePart") then ground.CFrame else plot:GetPivot(),
 		}
 		activeVisuals[data.id] = vis
 		activeVisualCount += 1
-		setRigMotionState(vis, true)
-	else
-		local prevState = vis.lastState
-		vis.data = data
-		if data.state ~= prevState then
-			vis.lastPatienceUiAt = 0
+		setRigMotionState(vis, vis.isMoving)
+		local age = if data.spawnedAt then workspace:GetServerTimeNow() - data.spawnedAt
+			else (data.serverTime or 0) - (data.createdAt or 0)
+		if data.nodeType == "counter" and data.state ~= "APPROACHING_COUNTER" then
+			age = math.huge
 		end
-		local targetCf = resolveTargetCFrame(data, vis.anim.hipOffset)
-		if targetCf then
-			local plot = getPlot(data.plotIndex)
-			local nextWaypoints = if plot
-				then buildPathWaypoints(plot, vis.currentCFrame.Position, targetCf, data, vis.anim.hipOffset)
-				else { targetCf }
-			local finalTargetCf = nextWaypoints[#nextWaypoints]
-			if (vis.targetCFrame.Position - finalTargetCf.Position).Magnitude > 0.25 then
-				vis.waypoints = nextWaypoints
+		if age > 0.2 then
+			advance(vis, (age - 0.1) * CustomersConfig.WalkSpeedStudsPerSec, 1)
+			rig:PivotTo(vis.currentCFrame)
+			vis.velocity = CustomersConfig.WalkSpeedStudsPerSec
+		end
+		-- Warga yang diajak langsung dari lokasi percakapan dan Bu Sari di titik pembuka
+		-- tidak boleh berkedip/menghilang di awal perjalanan.
+		if vis.travelled < 4 and not skipEntryFade then
+			fadeAtGate(vis, 1 - vis.travelled / 4)
+		end
+	else
+		local changed = vis.data.nodeType ~= data.nodeType or vis.data.nodeIndex ~= data.nodeIndex
+			or vis.data.seatNodeName ~= data.seatNodeName
+		vis.data = data
+		if changed then
+			local target = resolveTargetCFrame(data, vis.anim.hipOffset)
+			if target then
+				local path = buildPathWaypoints(plot, vis.currentCFrame.Position, target, data, vis.anim.hipOffset)
+				if vis.isMoving and isOutsidePlotCourtyard(vis.road, vis.currentCFrame.Position) then
+					-- Jangan memotong pagar/bangunan bila slot antrean berubah selagi warga masih berjalan di jalan kampung.
+					local prefix = {}
+					for i = vis.waypointIdx, #vis.waypoints do
+						local frame = vis.waypoints[i]
+						table.insert(prefix, frame)
+						if not isOutsidePlotCourtyard(vis.road, frame.Position) then
+							break
+						end
+					end
+					for _, frame in path do table.insert(prefix, frame) end
+					path = prefix
+				end
+				vis.waypoints = path
 				vis.waypointIdx = 1
-				vis.targetCFrame = finalTargetCf
+				vis.targetCFrame = target
 				vis.isMoving = true
 				vis.lastStepAt = os.clock()
 				vis.nextThrottledStepAt = 0
 				setRigMotionState(vis, true)
-			else
-				if #vis.waypoints > 0 then
-					vis.waypoints[#vis.waypoints] = finalTargetCf
-				else
-					vis.waypoints = { finalTargetCf }
-					vis.waypointIdx = 1
-				end
-				vis.targetCFrame = finalTargetCf
-				if not vis.isMoving then
-					setRigMotionState(vis, false)
-				end
 			end
 		end
 	end
-
 	updateBillboardContent(vis)
 end
 
@@ -1016,6 +1650,7 @@ local function removeVisual(id: string)
 	end
 	activeVisuals[id] = nil
 	activeVisualCount = math.max(0, activeVisualCount - 1)
+	if vis.edgeParts then fadeAtGate(vis, 0) end
 	releaseRig(vis.archetypeId, vis.rig)
 end
 
@@ -1038,7 +1673,11 @@ local function updatePatienceVisual(vis: ActiveVisual, now: number)
 	end
 
 	local elapsed = math.max(0, now - data.receivedAt)
-	local estPatience = math.max(0, data.patience - (data.drainRatePerSec * drainFactor * elapsed))
+	local tiredMult = if vis.plotIndex == ClientState.getMyPlotIndex()
+			and (tonumber(Players.LocalPlayer:GetAttribute("TiredLevel")) or 0) > 0
+		then 1.20
+		else 1.0
+	local estPatience = math.max(0, data.patience - (data.drainRatePerSec * drainFactor * tiredMult * elapsed))
 	local ratio = if data.patienceMax > 0 then math.clamp(estPatience / data.patienceMax, 0, 1) else 1
 
 	vis.patienceFill.Size = UDim2.fromScale(ratio, 1)
@@ -1094,10 +1733,10 @@ local function createMicroChatBubble(rig: Model): (BillboardGui, TextLabel)
 	local head = rig:FindFirstChild("Head") or rig.PrimaryPart
 	local bb = Instance.new("BillboardGui")
 	bb.Name = "AmbientChatBubble"
-	bb.Size = UDim2.fromScale(2.8, 0.42)
+	bb.Size = UDim2.fromOffset(156, 30)
 	bb.StudsOffset = Vector3.new(0, 1.44, 0)
 	bb.AlwaysOnTop = false
-	bb.MaxDistance = 20
+	bb.MaxDistance = 18
 	bb.LightInfluence = 0
 	bb.Enabled = false
 	bb.Adornee = head :: BasePart?
@@ -1126,7 +1765,7 @@ local function createMicroChatBubble(rig: Model): (BillboardGui, TextLabel)
 	lbl.Position = UDim2.fromScale(0.05, 0.11)
 	lbl.BackgroundTransparency = 1
 	lbl.TextColor3 = Color3.fromRGB(32, 38, 44)
-	lbl.Font = Enum.Font.GothamMedium
+	lbl.Font = Theme.Fonts.SemiBold
 	lbl.TextScaled = true
 	lbl.AutoLocalize = false
 	lbl.Text = ""
@@ -1226,11 +1865,58 @@ local function bindAmbientPropPart(part: BasePart)
 	end
 end
 
+local function unwatchGreeting(rig: Model)
+	local existing = greetingConnsByRig[rig]
+	if existing then
+		existing:Disconnect()
+		greetingConnsByRig[rig] = nil
+	end
+	greetings[rig] = nil
+end
+
+local function watchGreeting(rig: Model)
+	unwatchGreeting(rig)
+	local function changed()
+		if rig:GetAttribute("SedangDisapa") == true then
+			greetings[rig] = os.clock()
+		else
+			greetings[rig] = nil
+		end
+	end
+	changed()
+	greetingConnsByRig[rig] = rig:GetAttributeChangedSignal("SedangDisapa"):Connect(changed)
+end
+
+-- A quick nod, then an occasional smaller acknowledgement while the
+-- conversation remains open. Applied after locomotion, also works sitting.
+local function stepGreetings(now: number)
+	local char = Players.LocalPlayer.Character
+	local here = char and char:FindFirstChild("HumanoidRootPart")
+	if not here or not here:IsA("BasePart") then return end
+	for rig, t0 in greetings do
+		if not rig.Parent then greetings[rig] = nil continue end
+		local anim = rigAnims[rig]
+		local neighbor = neighbors[rig]
+		local driver = if neighbor then neighbor.driver else (anim and anim.stride)
+		if not driver then continue end
+		local elapsed = now-t0
+		local t = math.min(1, (elapsed%1.75)/0.6)
+		local nod = math.sin(math.pi*t)^2 * (if elapsed < 1 then -0.28 else -0.14)
+		local goal = driver.root.CFrame:PointToObjectSpace(here.Position)
+		local angle = math.clamp(math.atan2(-goal.X, -goal.Z), -1, 1)
+		local w = 1-math.exp(-elapsed*8)
+		driver.joints.Neck.Transform = CFrame.Angles(nod+0.04*w, angle*0.73*w, -0.035*w)
+		driver.joints.Waist.Transform = CFrame.Angles(nod*0.35, angle*0.27*w, 0)
+	end
+end
+
 local function registerAmbientCitizen(npc: Model, seedIdx: number)
 	if registeredAmbientRigs[npc] then
 		return
 	end
 	registeredAmbientRigs[npc] = true
+	Wardrobe.dress(npc, npc.Name)
+	watchGreeting(npc)
 
 	local mode = tostring(npc:GetAttribute("AmbientMode") or "idle")
 	local needsExtended = (mode == "jog" or mode == "tennis_rally" or mode == "badminton_rally")
@@ -1255,7 +1941,9 @@ local function registerAmbientCitizen(npc: Model, seedIdx: number)
 			local bSpan = npc:GetAttribute("BridgeHalfSpan")
 			local bLift = npc:GetAttribute("BridgeLift")
 
-			if mode == "jog" then
+			if bundle.stride then
+				bundle.stride.last = pts[1]
+			elseif mode == "jog" then
 				local runRate = math.clamp(moveSpd / 12.0, 0.88, 1.15)
 				if bundle.runTrack then
 					bundle.runTrack:Play(0.2, 1, runRate)
@@ -1283,6 +1971,7 @@ local function registerAmbientCitizen(npc: Model, seedIdx: number)
 				pos = pts[1],
 				currentLook = initLook,
 				speed = moveSpd,
+				velocity = 0,
 				pauseUntil = 0,
 				playingMove = true,
 				animPaused = false,
@@ -1397,6 +2086,13 @@ local function registerAmbientCitizen(npc: Model, seedIdx: number)
 end
 
 local function clearAmbientState()
+	for rig, conn in pairs(greetingConnsByRig) do
+		conn:Disconnect()
+		greetingConnsByRig[rig] = nil
+	end
+	table.clear(greetings)
+	for _, neighbor in neighbors do Stride.reset(neighbor.driver) end
+	table.clear(neighbors)
 	for _, conn in ipairs(ambientConns) do
 		conn:Disconnect()
 	end
@@ -1419,6 +2115,7 @@ local function clearAmbientState()
 	for rig in pairs(registeredAmbientRigs) do
 		local anim = rigAnims[rig]
 		if anim then
+			Stride.reset(anim.stride)
 			if anim.idleTrack and anim.idleTrack.IsPlaying then
 				anim.idleTrack:Stop(0)
 			end
@@ -1466,11 +2163,60 @@ local function attachWargaAmbientFolder(wargaFolder: Instance)
 		end
 	end)
 	table.insert(ambientConns, addedConn)
+
+	local removedConn = wargaFolder.ChildRemoved:Connect(function(child: Instance)
+		if child:IsA("Model") then
+			unwatchGreeting(child)
+			registeredAmbientRigs[child] = nil
+			local anim = rigAnims[child]
+			if anim then
+				Stride.reset(anim.stride)
+				rigAnims[child] = nil
+			end
+		end
+	end)
+	table.insert(ambientConns, removedConn)
 end
 
 local function startAmbientKampungCitizens()
 	clearAmbientState()
+	local function bindNeighbor(npc: Instance)
+		if not npc:IsA("Model") or neighbors[npc] or not npc:IsDescendantOf(Workspace) then return end
+		Wardrobe.dress(npc, npc.Name)
+		local driver = Stride.bind(npc, measureHipOffset(npc))
+		if not driver then return end
+		-- Keep the authored floor, especially at raised kiosks. Only the two
+		-- opening residents stand outside on a road that needs floor sampling.
+		neighbors[npc] = { driver = driver, at = driver.root.CFrame, outside = npc:HasTag("WargaPembuka") }
+		watchGreeting(npc)
+	end
+	for _, npc in CollectionService:GetTagged("WargaPembuka") do bindNeighbor(npc) end
+	table.insert(ambientConns, CollectionService:GetInstanceAddedSignal("WargaPembuka"):Connect(bindNeighbor))
+	table.insert(ambientConns, CollectionService:GetInstanceRemovedSignal("WargaPembuka"):Connect(function(npc)
+		if npc:IsA("Model") then
+			unwatchGreeting(npc)
+			if neighbors[npc] then
+				Stride.reset(neighbors[npc].driver)
+				neighbors[npc] = nil
+			end
+		end
+	end))
 	local map = Workspace:FindFirstChild("Map")
+	if map then
+		for _, name in { "QuestNPCs", "ExchangePoints" } do
+			local roles = map:FindFirstChild(name)
+			if not roles then continue end
+			for _, child in roles:GetChildren() do
+				if name == "QuestNPCs" then
+					bindNeighbor(child)
+				else
+					for _, attendant in child:GetChildren() do
+						if attendant.Name:match("^Attendant_") then bindNeighbor(attendant) end
+					end
+				end
+			end
+		end
+	end
 	local env = map and map:FindFirstChild("Environment")
 	if not env then
 		return
@@ -1490,16 +2236,40 @@ local function startAmbientKampungCitizens()
 		attachWargaAmbientFolder(wargaFolder)
 	end
 
+	local function dressInteriorResidents(interiorRoot: Instance)
+		local interiorSeed = 700
+		local function checkInteriorObj(inst: Instance)
+			if inst:IsA("Model") and inst:FindFirstChildOfClass("Humanoid") and inst:FindFirstChild("Head") then
+				interiorSeed += 1
+				Wardrobe.dress(inst, inst.Name, {
+					seed = interiorSeed * 193 + #inst.Name * 17,
+					faceOnly = true,
+				})
+			end
+		end
+		for _, desc in ipairs(interiorRoot:GetDescendants()) do
+			checkInteriorObj(desc)
+		end
+		table.insert(ambientConns, interiorRoot.DescendantAdded:Connect(checkInteriorObj))
+	end
+
+	local hidupkan = env:FindFirstChild("HidupkanBangunan")
+	if hidupkan then
+		dressInteriorResidents(hidupkan)
+	end
+
 	local envConn = env.ChildAdded:Connect(function(child: Instance)
 		if child.Name == "WargaAmbient" then
 			attachWargaAmbientFolder(child)
+		elseif child.Name == "HidupkanBangunan" then
+			dressInteriorResidents(child)
 		end
 	end)
 	table.insert(ambientConns, envConn)
 end
 
 local function setAmbientWalkerAnimPaused(w: AmbientWalker, paused: boolean, now: number)
-	if w.animPaused == paused then
+	if w.anim.stride or w.animPaused == paused then
 		return
 	end
 	w.animPaused = paused
@@ -1539,7 +2309,7 @@ local function setAmbientWalkerAnimPaused(w: AmbientWalker, paused: boolean, now
 end
 
 local function setWalkerMoveAnim(w: AmbientWalker, moving: boolean)
-	if w.animPaused then
+	if w.anim.stride or w.animPaused then
 		return
 	end
 	if moving then
@@ -1578,9 +2348,30 @@ local function setWalkerMoveAnim(w: AmbientWalker, moving: boolean)
 	end
 end
 
-local function stepAmbientWalker(w: AmbientWalker, now: number, stepDt: number, smoothTurn: boolean)
+local function stepAmbientWalker(w: AmbientWalker, now: number, stepDt: number, near: boolean, rain: boolean)
+	local function pose()
+		local cf = CFrame.lookAt(w.pos, w.pos + w.currentLook)
+		if w.anim.stride then
+			Stride.step(w.anim.stride, cf, stepDt, now, w.mode == "jog", rain, near)
+		else
+			w.rig:PivotTo(cf)
+		end
+	end
+	if greetings[w.rig] then
+		setWalkerMoveAnim(w, false)
+		w.velocity = 0
+		pose()
+		return
+	end
 	if now < w.pauseUntil then
 		setWalkerMoveAnim(w, false)
+		w.velocity = 0
+		local nextPoint = w.waypoints[w.currentIdx]
+		local dir = Vector3.new(nextPoint.X - w.pos.X, 0, nextPoint.Z - w.pos.Z)
+		if now > w.pauseUntil - 0.54 then
+			w.currentLook = turn(CFrame.lookAt(w.pos,w.pos+w.currentLook), w.pos, dir, stepDt).LookVector
+		end
+		pose()
 		return
 	end
 	setWalkerMoveAnim(w, true)
@@ -1589,7 +2380,10 @@ local function stepAmbientWalker(w: AmbientWalker, now: number, stepDt: number, 
 	local target = w.waypoints[w.currentIdx]
 	local flatDelta = Vector3.new(target.X - w.pos.X, 0, target.Z - w.pos.Z)
 	local dist = flatDelta.Magnitude
-	local step = w.speed * stepDt
+	local ending = w.mode == "patrol" and (w.currentIdx == 1 or w.currentIdx == #w.waypoints)
+	local speed = if ending then math.min(w.speed, math.sqrt(44*dist)) else w.speed
+	w.velocity = math.min(speed, w.velocity + stepDt*32)
+	local step = w.velocity * stepDt
 
 	if dist <= step + 0.08 then
 		w.pos = Vector3.new(target.X, target.Y, target.Z)
@@ -1615,7 +2409,6 @@ local function stepAmbientWalker(w: AmbientWalker, now: number, stepDt: number, 
 				end
 			end
 		end
-		w.rig:PivotTo(CFrame.lookAt(w.pos, w.pos + w.currentLook))
 	else
 		local dir = flatDelta.Unit
 		local nextXZ = w.pos + dir * step
@@ -1634,16 +2427,11 @@ local function stepAmbientWalker(w: AmbientWalker, now: number, stepDt: number, 
 			end
 		end
 
-		if smoothTurn then
-			local blended = w.currentLook:Lerp(dir, math.min(1, stepDt * 9.5))
-			w.currentLook = if blended.Magnitude > 0.05 then blended.Unit else dir
-		else
-			w.currentLook = dir
-		end
+		w.currentLook = turn(CFrame.lookAt(w.pos, w.pos + w.currentLook), w.pos, dir, stepDt).LookVector
 
 		w.pos = Vector3.new(nextXZ.X, baseY, nextXZ.Z)
-		w.rig:PivotTo(CFrame.lookAt(w.pos, w.pos + w.currentLook))
 	end
+	pose()
 end
 
 local function updateRallyPlayerPose(
@@ -1655,7 +2443,7 @@ local function updateRallyPlayerPose(
 	swingAngleRad: number,
 	nearCamera: boolean
 )
-	if not rp.rig.Parent then
+	if not rp.rig.Parent or greetings[rp.rig] then
 		return
 	end
 	local maxMove = 13.5 * stepDt
@@ -1847,14 +2635,14 @@ local function stepChatGroups(now: number, camPos: Vector3)
 				activeSpeaker.textLabel.Text = activeSpeaker.lines[activeSpeaker.lineCursor]
 			end
 			for slotIdx, sp in ipairs(group.speakers) do
-				sp.billboard.Enabled = (slotIdx == group.activeSlot)
+				sp.billboard.Enabled = (slotIdx == group.activeSlot) and not hidden[sp.rig]
 			end
 		end
 
 		-- Gestur angguk/menoleh halus hanya untuk pasangan dalam radius kamera dekat (<= 85 studs, 12 Hz)
 		if doSway and camDist <= 85.0 then
 			for slotIdx, sp in ipairs(group.speakers) do
-				if not sp.rig.Parent then
+				if not sp.rig.Parent or greetings[sp.rig] then
 					continue
 				end
 				local isSpeaking = (slotIdx == group.activeSlot)
@@ -1932,10 +2720,10 @@ local function attachEmployeeTag(rig: Model, counterIndex: number, customName: s
 	end
 	local bb = Instance.new("BillboardGui")
 	bb.Name = "EmployeeTag"
-	bb.Size = UDim2.fromScale(2.5, 0.38)
+	bb.Size = UDim2.fromOffset(128, 26)
 	bb.StudsOffset = Vector3.new(0, 1.38, 0)
 	bb.AlwaysOnTop = false
-	bb.MaxDistance = 24
+	bb.MaxDistance = 22
 	bb.LightInfluence = 0
 	bb.Adornee = head
 	bb.Parent = rig
@@ -1974,6 +2762,8 @@ local function destroyEmployeeVisual(key: string)
 		return
 	end
 	employeeVisuals[key] = nil
+	greetings[ev.rig] = nil
+	Stride.reset(ev.anim.stride)
 	employeeVisualCount = math.max(0, employeeVisualCount - 1)
 	if ev.anim.idleTrack and ev.anim.idleTrack.IsPlaying then
 		ev.anim.idleTrack:Stop(0)
@@ -2059,6 +2849,7 @@ local function syncEmployeeVisuals()
 
 		local rig = prefab:Clone()
 		rig.Name = string.format("KasirNPC_P%d_C%d", spec.plotIndex, spec.counterIndex)
+		Wardrobe.dress(rig, rig.Name)
 		local hip = measureHipOffset(rig)
 		rig:SetAttribute("MeasuredHipOffset", hip)
 
@@ -2082,11 +2873,13 @@ local function syncEmployeeVisuals()
 			end
 		end
 
-		rig:PivotTo(CFrame.lookAt(rootPos, rootPos + lookDir))
+		local spot = CFrame.lookAt(rootPos, rootPos + lookDir)
+		rig:PivotTo(spot * CFrame.new(-2.3, 0, 0))
 		rig.Parent = worldContainer
 
 		local animBundle = prepareRigAnimator(rig, false)
-		if animBundle.idleTrack then
+		watchGreeting(rig)
+		if not animBundle.stride and animBundle.idleTrack then
 			animBundle.idleTrack:Play(0.2, 1, 0.96)
 		end
 		local empNameAttr = cFolder:GetAttribute("EmployeeName")
@@ -2097,6 +2890,12 @@ local function syncEmployeeVisuals()
 			anim = animBundle,
 			plotIndex = spec.plotIndex,
 			counterIndex = spec.counterIndex,
+			spot = spot,
+			counter = cFolder,
+			offset = -2.3,
+			lastUpdate = 0,
+			serving = false,
+			serviceAt = 0,
 		}
 		employeeVisualCount += 1
 	end
@@ -2108,8 +2907,16 @@ local function cleanupPlotVisualsOnRebirth(plotIndex: number?)
 
 	-- Bersihkan visual pelanggan usang di plot milik pemain agar jarak antre & slot bersih setelah Rebirth
 	for id, vis in pairs(activeVisuals) do
-		if liveCustomers[id] == nil or (plotIndex ~= nil and vis.plotIndex == plotIndex and liveCustomers[id] == nil) then
-			removeVisual(id)
+		if vis.departing then
+			if not liveCustomers[id] then vis.removed = true end
+		elseif liveCustomers[id] == nil then
+			local plot = getPlot(vis.plotIndex)
+			if plot then
+				vis.removed = true
+				beginDeparture(vis, plot)
+			else
+				removeVisual(id)
+			end
 		elseif plotIndex ~= nil and vis.plotIndex == plotIndex then
 			local targetCf = resolveTargetCFrame(vis.data, vis.anim.hipOffset)
 			if targetCf then
@@ -2180,52 +2987,137 @@ local function clearPlotSyncSignals()
 	employeeSyncQueued = false
 end
 
-local function stepCustomerMovement(vis: ActiveVisual, step: number, now: number, applyBob: boolean)
-	if not vis.isMoving then
+-- Kasir mendekati PC, lalu printer dan akhirnya kembali ke sisi pelanggan.
+local function stepEmployee(ev: EmployeeVisual, now: number, camera: Vector3)
+	local stride = ev.anim.stride
+	if not stride then
+		ev.rig:PivotTo(ev.spot)
 		return
 	end
-	local currPos = vis.currentCFrame.Position
-	local wpList = vis.waypoints
-	local wpIdx = math.clamp(vis.waypointIdx, 1, math.max(1, #wpList))
-	local activeTarget = wpList[wpIdx] or vis.targetCFrame
-	local destPos = activeTarget.Position
-	local delta = destPos - currPos
-	local dist = delta.Magnitude
+	local near = (camera - ev.spot.Position).Magnitude < 85
+	local dt = math.min(0.25, now - ev.lastUpdate)
+	if not near and dt < 0.18 then return end
+	ev.lastUpdate = now
+	if greetings[ev.rig] then
+		Stride.step(stride, stride.root.CFrame, dt, now, false, false, false)
+		return
+	end
+	local serving = ev.counter:GetAttribute("EmployeeState") == "SERVING"
+	if serving ~= ev.serving then
+		ev.serving = serving
+		ev.serviceAt = now
+	end
+	local duration = now - ev.serviceAt
+	local side = if ev.counterIndex == 1 then 0.46 else 1
+	local target = if not serving then 0 elseif duration < 2.4 then -1.6*side else 1.48*side
+	local diff = target - ev.offset
+	local motion = math.clamp(diff, -4*dt, 4*dt)
+	ev.offset += motion
+	local destination = ev.spot:PointToWorldSpace(Vector3.new(ev.offset,0,0))
+	local heading = if math.abs(diff) > 0.3 then ev.spot.RightVector * math.sign(diff) else ev.spot.LookVector
+	local cf = turn(stride.root.CFrame, destination, heading, dt)
+	Stride.step(stride, cf, dt, now, false, false, near)
+	if serving and math.abs(diff) < 0.1 then
+		local tapping = math.sin(now*13)
+		local joints = stride.joints
+		joints.LeftShoulder.Transform = CFrame.Angles(0.64+0.05*tapping, -0.32, 0)
+		joints.RightShoulder.Transform = CFrame.Angles(0.62-0.05*tapping, 0.32, 0)
+		joints.LeftElbow.Transform = CFrame.Angles(1.27,0,0)
+		joints.RightElbow.Transform = CFrame.Angles(1.3,0,0)
+	end
+end
 
-	if dist <= step + 0.05 then
-		if wpIdx < #wpList then
-			vis.waypointIdx = wpIdx + 1
-			local nextWp = wpList[vis.waypointIdx]
-			local nextDelta = nextWp.Position - destPos
-			local flatDir = Vector3.new(nextDelta.X, 0, nextDelta.Z)
-			local facingCf = if flatDir.Magnitude > 0.01
-				then CFrame.lookAt(destPos, destPos + flatDir.Unit)
-				else activeTarget
-			vis.currentCFrame = facingCf
-			if applyBob then
-				local bobY = math.abs(math.sin(now * WALK_MICRO_BOB_FREQ + vis.bobPhase)) * WALK_MICRO_BOB_AMP
-				vis.rig:PivotTo(facingCf * CFrame.new(0, bobY, 0))
-			else
-				vis.rig:PivotTo(facingCf)
-			end
+local function stepCustomerMovement(vis: ActiveVisual, dt: number, now: number, near: boolean, rain: boolean)
+	-- Acknowledge a greeting without delaying the server's queue timer.
+	if near and vis.rig:GetAttribute("SedangDisapa") then
+		greetings[vis.rig] = greetings[vis.rig] or now
+	else
+		greetings[vis.rig] = nil
+	end
+	local stride = vis.anim.stride
+	local cf = vis.currentCFrame
+	local gap = (vis.targetCFrame.Position - cf.Position).Magnitude
+	if vis.isMoving then
+		local targetSpeed = math.min(CustomersConfig.WalkSpeedStudsPerSec, math.sqrt(76*gap))
+		vis.velocity = math.min(targetSpeed, vis.velocity + dt*42)
+		-- Start turning before taking the first step back from the counter.
+		local point = vis.waypoints[vis.waypointIdx]
+		local delta = point.Position - cf.Position
+		if vis.travelled < 0.1 and delta:Dot(cf.LookVector) < -0.05 then
+			vis.currentCFrame = turn(cf, cf.Position, Vector3.new(delta.X,0,delta.Z), dt)
+			vis.velocity = 0
 		else
-			vis.currentCFrame = vis.targetCFrame
-			vis.isMoving = false
-			vis.rig:PivotTo(vis.currentCFrame)
-			setRigMotionState(vis, false)
+			advance(vis, vis.velocity * dt, dt)
 		end
 	else
-		local nextPos = currPos + delta.Unit * step
-		local flatDir = Vector3.new(delta.X, 0, delta.Z)
-		local facingCf = if flatDir.Magnitude > 0.01
-			then CFrame.lookAt(nextPos, nextPos + flatDir.Unit)
-			else CFrame.new(nextPos)
-		vis.currentCFrame = facingCf
-		if applyBob then
-			local bobY = math.abs(math.sin(now * WALK_MICRO_BOB_FREQ + vis.bobPhase)) * WALK_MICRO_BOB_AMP
-			vis.rig:PivotTo(facingCf * CFrame.new(0, bobY, 0))
-		else
-			vis.rig:PivotTo(facingCf)
+		vis.currentCFrame = turn(cf, cf.Position, vis.targetCFrame.LookVector, dt)
+	end
+	if vis.departing then
+		if gap <= 4 then fadeAtGate(vis, 1-gap/4) end
+		if not vis.isMoving and vis.removed then
+			removeVisual(vis.id)
+			return
+		end
+	elseif vis.edgeParts then
+		fadeAtGate(vis, 1-vis.travelled/4)
+		if vis.travelled >= 4 then vis.edgeParts = nil end
+	end
+	if stride and not vis.playingSit then
+		local outside = vis.road:PointToObjectSpace(vis.currentCFrame.Position).Z < -19.5
+		Stride.step(stride, vis.currentCFrame, dt, now, false, rain and outside, near)
+	elseif vis.playingSit and stride then
+		stride.root.CFrame = vis.currentCFrame
+	else
+		vis.rig:PivotTo(vis.currentCFrame)
+	end
+end
+
+-- Prioritaskan kasir aktif, lalu orang terdekat. Hindari label di atas
+-- wajah/layanan orang di depannya saat antrean dilihat dari belakang.
+local function layoutLabels(camera: Camera)
+	if Players.LocalPlayer:GetAttribute("KasirTahap") then
+		for _,visual in activeVisuals do visual.billboard.Enabled = false end
+		return
+	end
+	local candidates = {}
+	local height = camera.ViewportSize.Y
+	for _, vis in activeVisuals do
+		local bb = vis.billboard
+		local head = bb.Adornee
+		local visible = false
+		if head and head:IsA("BasePart") and (not vis.departing or vis.travelled < 6) then
+			local d = (head.Position-camera.CFrame.Position).Magnitude
+			if d < 28 and d > 2 and vis.road:PointToObjectSpace(vis.currentCFrame.Position).Z > -26 then
+				local screen, onScreen = camera:WorldToViewportPoint(head.Position + bb.StudsOffsetWorldSpace)
+				if onScreen and screen.Y > 16 and screen.Y < height - 16 then
+					table.insert(candidates, {
+						pos = screen, ui = bb, dist = d,
+						rank = d + (if vis.data.nodeType == "counter" then 0 else 30),
+					})
+					visible = true
+				end
+			end
+		end
+		if not visible then bb.Enabled = false end
+	end
+	table.sort(candidates, function(a,b) return a.rank < b.rank end)
+	local taken: {Vector3} = {}
+	local limit = if height < 500 then 2 else 3
+	for _, entry in candidates do
+		local width = math.clamp(math.round(176 - entry.dist * 1.2), 138, 168)
+		local boxH = math.clamp(math.round(width * 0.22), 30, 36)
+		local at = entry.pos
+		local visible = #taken < limit
+		for _, other in taken do
+			if math.abs(other.X - at.X) < 166 and math.abs(other.Y - at.Y) < 42 then
+				visible = false
+				break
+			end
+		end
+		entry.ui.Enabled = visible
+		if visible then
+			entry.ui.Size = UDim2.fromOffset(width, boxH)
+			table.insert(taken, at)
 		end
 	end
 end
@@ -2248,7 +3140,14 @@ function CustomerVisualController.init()
 			if evtKind == "removed" then
 				local removeId = if removedInfo then removedInfo.id elseif cust then cust.id else nil
 				if removeId then
-					removeVisual(removeId)
+					local vis = activeVisuals[removeId]
+					local plot = vis and getPlot(vis.plotIndex)
+					if vis and plot then
+						vis.removed = true
+						beginDeparture(vis, plot)
+					else
+						removeVisual(removeId)
+					end
 				end
 			elseif cust then
 				upsertVisual(cust)
@@ -2277,6 +3176,57 @@ function CustomerVisualController.init()
 				if pIdx == ClientState.getMyPlotIndex() then
 					cleanupPlotVisualsOnRebirth(pIdx)
 				end
+			elseif packet.kind == "customer_reaction" then
+				local pay: any = packet.payload or {}
+				local custId: string? = if typeof(pay.customerId) == "string" and pay.customerId ~= ""
+					then pay.customerId
+					else nil
+				if not custId then
+					local pIdx = tonumber(packet.plotIndex) or ClientState.getMyPlotIndex()
+					local cIdx = tonumber(packet.counterIndex)
+					if pIdx and cIdx then
+						for _, vis in pairs(activeVisuals) do
+							if vis.plotIndex == pIdx and vis.data.counterIndex == cIdx then
+								custId = vis.id
+								break
+							end
+						end
+					end
+				end
+				if custId then
+					local vis = activeVisuals[custId]
+					if vis then
+						local rx = tostring(pay.reaction or pay.kind or "underchange_chill")
+						local msg = if typeof(pay.message) == "string" and pay.message ~= ""
+							then pay.message
+							elseif typeof(pay.text) == "string" and pay.text ~= "" then pay.text
+							elseif typeof(pay.line) == "string" and pay.line ~= "" then pay.line
+							else nil
+						local holdSec = tonumber(pay.holdSec)
+						local holdOpen = if typeof(pay.holdOpen) == "boolean"
+							then pay.holdOpen
+							else (rx == "underchange_demand")
+						applyCustomerReactionToVis(vis, rx, msg, holdSec, holdOpen)
+					end
+				end
+			elseif packet.kind == "customer_reaction_clear" then
+				local pay: any = packet.payload or {}
+				local custId: string? = if typeof(pay.customerId) == "string" and pay.customerId ~= ""
+					then pay.customerId
+					else nil
+				if custId and activeVisuals[custId] then
+					hideCustomerReactionOnVis(activeVisuals[custId])
+				else
+					local pIdx = tonumber(packet.plotIndex) or ClientState.getMyPlotIndex()
+					local cIdx = tonumber(packet.counterIndex)
+					if pIdx and cIdx then
+						for _, vis in pairs(activeVisuals) do
+							if vis.plotIndex == pIdx and vis.data.counterIndex == cIdx then
+								hideCustomerReactionOnVis(vis)
+							end
+						end
+					end
+				end
 			end
 		end)
 	end
@@ -2303,28 +3253,44 @@ function CustomerVisualController.init()
 		end))
 	end
 
-	local speed = CustomersConfig.WalkSpeedStudsPerSec
+	local nextLabels = 0
 	if renderConn then
 		renderConn:Disconnect()
 		renderConn = nil
 	end
 
-	renderConn = RunService.RenderStepped:Connect(function(dt: number)
+	renderConn = RunService.PreSimulation:Connect(function(dt: number)
 		local now = os.clock()
 		local clampedDt = math.min(dt, 0.1)
 		local cam = Workspace.CurrentCamera
 		local camPos = if cam then cam.CFrame.Position else Vector3.zero
+		local raining = Workspace:GetAttribute("KampungHujan") == true
+		if cam and now >= nextLabels then
+			nextLabels = now + 0.08
+			layoutLabels(cam)
+		end
+		for _, ev in employeeVisuals do
+			stepEmployee(ev, now, camPos)
+		end
+		for npc, neighbor in neighbors do
+			if npc.Parent then
+				local cf, driver = neighbor.at, neighbor.driver
+				local near = (cf.Position-camPos).Magnitude < 100
+				if near or driver.payung then
+					Stride.step(driver, cf, clampedDt, now, false, raining and neighbor.outside, near and neighbor.outside)
+				end
+			end
+		end
 
 		local totalPoolRigs = activeVisualCount + employeeVisualCount
 		local crowdThrottleActive = totalPoolRigs > CROWD_THROTTLE_MIN_RIGS
 		local farThrottledCount = 0
 
-		-- 1. Update pelanggan antrean PPOB (60 FPS penuh di dekat kamera; saat > 12 rig di ClientCustomerPool,
-		--    NPC pada jarak > 115 stud di-throttle ke ~10 Hz tanpa micro-bob sambil tetap snap PivotTo akurat saat berhenti)
+		-- 1. Gerak pelanggan dan pose R15, 10 Hz di kejauhan.
 		for _, vis in pairs(activeVisuals) do
 			local currPos = vis.currentCFrame.Position
 			local distToCam = (currPos - camPos).Magnitude
-			local isFarThrottled = crowdThrottleActive and distToCam > FAR_CUSTOMER_THROTTLE_DIST
+			local isFarThrottled = distToCam > FAR_CUSTOMER_THROTTLE_DIST
 
 			if isFarThrottled then
 				farThrottledCount += 1
@@ -2335,20 +3301,17 @@ function CustomerVisualController.init()
 				vis.lastStepAt = now
 				vis.nextThrottledStepAt = now + FAR_CUSTOMER_STEP_INTERVAL
 
-				if distToCam <= 34.0 and (now - vis.lastPatienceUiAt) >= 0.10 then
-					vis.lastPatienceUiAt = now
-					updatePatienceVisual(vis, now)
-				end
-
-				stepCustomerMovement(vis, speed * stepDt, now, false)
+				stepCustomerMovement(vis, stepDt, now, false, raining)
 			else
+				local stepDt = math.clamp(now - vis.lastStepAt, 0.001, 0.35)
 				vis.lastStepAt = now
 				if distToCam <= 34.0 and (now - vis.lastPatienceUiAt) >= 0.10 then
 					vis.lastPatienceUiAt = now
 					updatePatienceVisual(vis, now)
 				end
+				stepCustomerReaction(vis, now)
 
-				stepCustomerMovement(vis, speed * clampedDt, now, true)
+				stepCustomerMovement(vis, stepDt, now, true, raining)
 			end
 		end
 
@@ -2365,7 +3328,7 @@ function CustomerVisualController.init()
 			worldContainer:SetAttribute("FarThrottledCount", farThrottledCount)
 		end
 
-		-- 2. Update 54 warga ambient dengan camera distance culling (diperketat 180 stud saat 6 plot penuh)
+		-- 2. Perbarui pose penuh di sekitar kamera, turunkan frekuensi di kejauhan.
 		local ambientCullDist = if crowdThrottleActive then CROWD_AMBIENT_CULL_RADIUS else CAMERA_CULL_RADIUS
 
 		for _, w in ipairs(ambientWalkers) do
@@ -2381,12 +3344,12 @@ function CustomerVisualController.init()
 
 			if distToCam <= ambientCullDist then
 				w.lastStepAt = now
-				stepAmbientWalker(w, now, clampedDt, true)
+				stepAmbientWalker(w, now, clampedDt, true, raining)
 			elseif now >= w.nextDistantStepAt then
 				local coarseDt = math.clamp(now - w.lastStepAt, 0.05, 0.45)
 				w.lastStepAt = now
 				w.nextDistantStepAt = now + DISTANT_LOD_INTERVAL
-				stepAmbientWalker(w, now, coarseDt, false)
+				stepAmbientWalker(w, now, coarseDt, false, raining)
 			end
 		end
 
@@ -2404,7 +3367,49 @@ function CustomerVisualController.init()
 
 		-- 4. Update percakapan warga bergantian & micro chat bubble (MaxDistance = 20)
 		stepChatGroups(now, camPos)
+		stepGreetings(now)
 	end)
+end
+
+function CustomerVisualController.showCustomerReaction(
+	customerId: string,
+	reaction: string,
+	message: string?,
+	holdSec: number?,
+	holdOpen: boolean?
+): boolean
+	if typeof(customerId) ~= "string" or customerId == "" then
+		return false
+	end
+	local vis = activeVisuals[customerId]
+	if not vis then
+		return false
+	end
+	applyCustomerReactionToVis(vis, reaction, message, holdSec, holdOpen)
+	return true
+end
+
+function CustomerVisualController.clearCustomerReaction(customerId: string): boolean
+	if typeof(customerId) ~= "string" or customerId == "" then
+		return false
+	end
+	local vis = activeVisuals[customerId]
+	if not vis then
+		return false
+	end
+	hideCustomerReactionOnVis(vis)
+	return true
+end
+
+function CustomerVisualController.getCustomerRig(customerId: string): Model?
+	if typeof(customerId) ~= "string" or customerId == "" then
+		return nil
+	end
+	local vis = activeVisuals[customerId]
+	if vis and vis.rig and vis.rig.Parent then
+		return vis.rig
+	end
+	return nil
 end
 
 function CustomerVisualController.getPerformanceStats(): {

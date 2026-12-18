@@ -7,13 +7,20 @@ export type ServiceId =
 	| "token_listrik"
 	| "tagihan_pln"
 	| "pln_token"
+	| "pln_prepaid"
 	| "pln_postpaid"
 	| "pdam"
+	| "pdam_kota"
+	| "pdam_kab"
 	| "bpjs"
+	| "wifi"
 	| "transfer_bank"
 	| "topup_ewallet"
 	| "ewallet"
 	| "paket_cod"
+	| "kolektif"
+	| "cicilan"
+	| "pbb"
 
 export type PaymentMethod = "cash" | "qris" | "CASH" | "QRIS"
 
@@ -203,6 +210,156 @@ export type PlayerSettings = {
 	lowGraphics: boolean,
 }
 
+export type StoryProgressData = {
+	introSeen: boolean,
+	prologueDone: boolean,
+	chapter: number,
+	activeMissionId: string,
+	activeStepIndex: number,
+	stepProgress: number,
+	completedMissions: { [string]: boolean },
+	unlockedTitles: { [string]: boolean },
+	unlockedCosmetics: { [string]: boolean },
+	trackedMissionId: string,
+}
+
+export type PCState = "OFF" | "BOOTING" | "DESKTOP" | "APP_LOGIN" | "APP_MAIN"
+
+export type DailyRecapEntry = {
+	txId: string,
+	timeLabel: string,
+	productId: string,
+	productName: string,
+	idpel: string,
+	customerName: string,
+	nominalPokok: number,
+	baseAdmin: number,
+	loketAdmin: number,
+	totalTagihan: number,
+	netProfit: number,
+	status: string, -- "SUKSES" | "SALAH_IDPEL"
+	source: string, -- "counter" | "phone" | "kolektif"
+}
+
+export type DailyRecapData = {
+	dayKey: string,
+	txCount: number,
+	totalNominal: number,
+	totalDepositCut: number,
+	totalAdminRevenue: number,
+	totalNetProfit: number,
+	wrongIdpelCount: number,
+	wrongIdpelLoss: number,
+	wrongChangeCount: number,
+	wrongChangeLoss: number,
+	entries: { DailyRecapEntry },
+}
+
+export type NightStateData = {
+	lastSleptDay: number,
+	tiredLevel: number,
+	rollingDoorClosed: boolean,
+	lastBurglaryLoss: number,
+	totalNightsSlept: number,
+}
+
+export type CustomerMediaType = "kertas_rapi" | "kertas_coretan" | "struk_lecek" | "kartu_resmi" | "lisan"
+
+export type LearningMasteredData = {
+	pc_power: boolean,
+	app_login: boolean,
+	read_media: boolean,
+	inquiry_check: boolean,
+	cash_change: boolean,
+	printer_power: boolean,
+	ambiguous_ask: boolean,
+	low_deposit: boolean,
+	night_door: boolean,
+	phone_order: boolean,
+}
+
+export type LearningForgivenData = {
+	wrongIdpel: boolean,
+	wrongChange: boolean,
+}
+
+export type LearningStateData = {
+	mastered: LearningMasteredData,
+	forgiven: LearningForgivenData,
+	adaptiveSkill: number?,
+}
+
+export type PPOBCaptchaChallenge = {
+	challengeId: string,
+	digitsCount: number,
+	isTired: boolean,
+	width: number,
+	height: number,
+	matrices: { { string } },
+	noiseDensity: number,
+	jitterDeg: number,
+}
+
+export type PPOBTransferDetails = {
+	bankId: string,
+	bankName: string,
+	city: string,
+	berita: string,
+	recipientName: string,
+}
+
+export type PPOBKolektifRow = {
+	no: number,
+	idpel: string,
+	customerName: string,
+	productId: string,
+	period: string,
+	nominalPokok: number,
+	baseAdmin: number,
+	loketAdmin: number,
+	total: number,
+}
+
+export type PPOBInquiryData = {
+	inquiryId: string,
+	source: string, -- "counter" | "phone" | "kolektif"
+	counterIndex: number,
+	customerId: string?,
+	phoneOrderId: string?,
+	productId: string,
+	productName: string,
+	idpel: string,
+	customerName: string,
+	description: string,
+	billCount: number,
+	nominalPokok: number,
+	baseAdmin: number,
+	loketAdmin: number,
+	totalTagihan: number,
+	depositCost: number,
+	status: string, -- "INQUIRY_READY" | "PROCESSING" | "SUKSES" | "WRONG_TARGET_PAID"
+	adminTier: string,
+	transferDetails: PPOBTransferDetails?,
+	kolektifItems: { PPOBKolektifRow }?,
+	kolektifGroupId: string?,
+	kolektifGroupName: string?,
+	createdAt: number,
+}
+
+export type DepositEventPayload = {
+	status: string, -- "QUEUING" | "PROCESSING" | "SUCCESS" | "ATM_ERROR" | "REJECTED"
+	channel: string, -- "atm" | "teller"
+	amount: number,
+	queueAhead: number?,
+	durationSec: number?,
+	atmCooldownRemainingSec: number?,
+	errorCode: string?,
+	message: string,
+	newDepositBalance: number?,
+	newKasSetor: number?,
+	newCash: number?,
+}
+
 export type PlayerData = {
 	schemaVersion: number,
 	loketName: string,
@@ -234,6 +391,16 @@ export type PlayerData = {
 	goldenReceiptCount: number?,
 	offlineEarningsLast: number?,
 	totalCustomersServed: number?,
+	-- Item 10: Progres Cerita Utama (opsional, migrasi aman untuk save lama)
+	storyProgress: StoryProgressData?,
+	-- Fase 3: Portal NusaBayar PPOB, Deposit, Biaya Admin, Rekap Harian, HP WargaChat & Malam
+	depositBalance: number?,
+	kasSetor: number?,
+	adminFeeSettings: { [string]: number }?,
+	dailyRecap: DailyRecapData?,
+	hasPhoneWA: boolean?,
+	nightState: NightStateData?,
+	learningState: LearningStateData?,
 }
 
 export type SyncedState = {
@@ -281,6 +448,15 @@ export type SyncedState = {
 	ownedPasses: { [string]: boolean }?,
 	boostRemainingSec: number?,
 	activeEvent: ActiveSeasonalEvent?,
+	-- Fase 3: NusaBayar PPOB, Deposit, HP WargaChat & Malam
+	depositBalance: number?,
+	kasSetor: number?,
+	maxDepositable: number?,
+	adminFeeSettings: { [string]: number }?,
+	dailyRecap: DailyRecapData?,
+	hasPhoneWA: boolean?,
+	nightState: NightStateData?,
+	learningState: LearningStateData?,
 }
 
 return nil

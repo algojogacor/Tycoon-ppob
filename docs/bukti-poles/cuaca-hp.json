@@ -1,0 +1,47 @@
+{
+  "kamera": "-66, 8, 145",
+  "jam": 20.97,
+  "objek": {
+    "OyenKalungHijau": 1,
+    "jendelaNyala": 96,
+    "estimasiTetes": 153,
+    "kilau": 21,
+    "PayungGang": 2,
+    "uap": 1,
+    "sorotAktif": 3,
+    "DaunGugur": 3,
+    "sorotDimuat": 40,
+    "petakAktif": 9,
+    "jalanBasah": 8
+  },
+  "audio": {
+    "Ayam": {
+      "volume": 0.12751056253910065,
+      "playing": false,
+      "ready": true
+    },
+    "Hujan": {
+      "volume": 0.23499999940395355,
+      "playing": true,
+      "ready": true
+    },
+    "Adzan": {
+      "volume": 0.0949999988079071,
+      "playing": false,
+      "ready": true
+    },
+    "Motor": {
+      "volume": 0.07623598724603653,
+      "playing": false,
+      "ready": true
+    },
+    "Jangkrik": {
+      "volume": 0.03674999997019768,
+      "playing": true,
+      "ready": true
+    }
+  },
+  "suaraMati": false,
+  "hujan": true,
+  "efekMati": false
+}

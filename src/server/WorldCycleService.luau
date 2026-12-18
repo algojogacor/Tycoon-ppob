@@ -8,6 +8,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local TransactionsConfig = require(ReplicatedStorage.Shared.Config.TransactionsConfig)
+local Calendar = require(ReplicatedStorage.Shared.Calendar)
 
 local WorldCycleService = {}
 
@@ -45,6 +46,8 @@ export type CycleSyncMetadata = {
 local CYCLE_DURATION_SEC = 720
 local HOURS_PER_REAL_SEC = 24 / CYCLE_DURATION_SEC
 local START_CLOCK_TIME = 9.4 -- Pagi hangat kampung (sinkron Stage 0)
+local DAWN_TIRED_HOUR = 5.5 -- 05:30 subuh: batas evaluasi begadang/ngantuk
+local MORNING_WAKE_HOUR = 6.5 -- 06:30 pagi: jam bangun setelah tidur
 local STEP_INTERVAL_SEC = 1.0
 local BROADCAST_INTERVAL_SEC = 15.0
 
@@ -88,8 +91,8 @@ local DAILY_SURGES: { DailySurgeTemplate } = {
 		primaryId = "token_listrik",
 		aliasId = "pln_token",
 		title = "Senin Meteran Bunyi",
-		headline = "Senin: Token Listrik rame! (+20% Komisi)",
-		description = "Banyak warga kehabisan token pagi-pagi. Peluang Token Listrik & bonus komisi +20%!",
+		headline = "Senin: Banyak rumah kehabisan token listrik pagi ini",
+		description = "Bunyi meteran bersahutan di gang sejak subuh. Warga ramai cari isi ulang token listrik.",
 		commissionMult = 1.20,
 		spawnMult = 1.18,
 		serviceWeightMult = 2.4,
@@ -99,8 +102,8 @@ local DAILY_SURGES: { DailySurgeTemplate } = {
 		primaryId = "pulsa",
 		aliasId = "pulsa",
 		title = "Selasa Kuota Tipis",
-		headline = "Selasa: Pulsa & Paket Data ngebut! (+15% Komisi)",
-		description = "Bocil & mahasiswa borong paket data. Permintaan Pulsa melonjak +15% komisi!",
+		headline = "Selasa: Anak sekolah dan warga ramai isi pulsa",
+		description = "Banyak kuota habis buat tugas dan kabaran keluarga. Pembeli pulsa dan paket data lagi ramai.",
 		commissionMult = 1.15,
 		spawnMult = 1.15,
 		serviceWeightMult = 2.3,
@@ -110,8 +113,8 @@ local DAILY_SURGES: { DailySurgeTemplate } = {
 		primaryId = "pdam",
 		aliasId = "pdam",
 		title = "Rabu Tagihan Air",
-		headline = "Rabu: Tagihan PDAM membludak! (+20% Komisi)",
-		description = "Warga serempak bayar rekening air kampung. Komisi PDAM naik +20%!",
+		headline = "Rabu: Jadwal warga kampung bayar tagihan air",
+		description = "Ibu-ibu sekitar gang serempak melunasi rekening air sebelum jatuh tempo.",
 		commissionMult = 1.20,
 		spawnMult = 1.15,
 		serviceWeightMult = 2.5,
@@ -120,9 +123,9 @@ local DAILY_SURGES: { DailySurgeTemplate } = {
 		dayName = "Kamis",
 		primaryId = "tagihan_pln",
 		aliasId = "pln_postpaid",
-		title = "Kamis Tanggal Tua PLN",
-		headline = "Kamis: Tagihan PLN multi-bulan! (+20% Komisi)",
-		description = "Bapak-bapak & juragan bayar tagihan listrik bulanan. Komisi PLN +20%!",
+		title = "Kamis Tagihan Listrik",
+		headline = "Kamis: Giliran pelunasan rekening listrik bulanan",
+		description = "Bapak-bapak dan pemilik warung mampir melunasi tagihan listrik bulanan.",
 		commissionMult = 1.20,
 		spawnMult = 1.18,
 		serviceWeightMult = 2.4,
@@ -131,9 +134,9 @@ local DAILY_SURGES: { DailySurgeTemplate } = {
 		dayName = "Jumat",
 		primaryId = "bpjs",
 		aliasId = "bpjs",
-		title = "Jumat Sehat Warga",
-		headline = "Jumat: Layanan BPJS ramai lancar! (+25% Komisi)",
-		description = "Warga antre bayar iuran kesehatan keluarga. Komisi BPJS naik +25%!",
+		title = "Jumat Iuran Kesehatan",
+		headline = "Jumat: Warga ramai setor iuran kesehatan keluarga",
+		description = "Habis dari pasar dan masjid, banyak warga sekalian bereskan iuran kesehatan bulanan.",
 		commissionMult = 1.25,
 		spawnMult = 1.15,
 		serviceWeightMult = 2.5,
@@ -142,9 +145,9 @@ local DAILY_SURGES: { DailySurgeTemplate } = {
 		dayName = "Sabtu",
 		primaryId = "topup_ewallet",
 		aliasId = "ewallet",
-		title = "Akhir Pekan e-Wallet",
-		headline = "Sabtu: Top-Up Dompet Digital rame! (+20% Komisi)",
-		description = "Warga siap malam mingguan & belanja online. Layanan e-Wallet banjir +20% komisi!",
+		title = "Akhir Pekan Dompet Digital",
+		headline = "Sabtu: Isi saldo dompet digital lagi laris",
+		description = "Warga siap belanja akhir pekan dan pesan makan malam bareng keluarga.",
 		commissionMult = 1.20,
 		spawnMult = 1.24,
 		serviceWeightMult = 2.5,
@@ -153,9 +156,9 @@ local DAILY_SURGES: { DailySurgeTemplate } = {
 		dayName = "Minggu",
 		primaryId = "transfer_bank",
 		aliasId = "paket_cod",
-		title = "Minggu Belanja & COD",
-		headline = "Minggu: Transfer & Paket COD ramai! (+25% Komisi)",
-		description = "Pedagang pasar & warga setor transaksi pekanan. Komisi Transfer/COD +25%!",
+		title = "Minggu Setoran & Kiriman",
+		headline = "Minggu: Pedagang pasar ramai kirim uang setoran",
+		description = "Pedagang dan perantau mampir kirim uang belanja serta setoran mingguan ke kampung.",
 		commissionMult = 1.25,
 		spawnMult = 1.22,
 		serviceWeightMult = 2.4,
@@ -235,7 +238,9 @@ local PRESET_NIGHT: LightingPreset = {
 
 local initialized = false
 local currentClockTime = START_CLOCK_TIME
-local currentDayIndex = 1
+local today = Calendar.at(DateTime.now().UnixTimestamp)
+local currentDayIndex = today.weekday
+local cycleDayCount = 1
 local lampsActive: boolean? = nil
 local lastBroadcastClock = 0
 local lastPhaseName = ""
@@ -243,6 +248,7 @@ local lastPhaseName = ""
 local cachedLampLights: { LampLightRecord } = {}
 local cachedLampBulbs: { LampBulbRecord } = {}
 local cycleListeners: { (CycleSyncMetadata) -> () } = {}
+local dawnListeners: { (number, number, number) -> () } = {}
 
 local function lerpNumber(a: number, b: number, t: number): number
 	return a + (b - a) * math.clamp(t, 0, 1)
@@ -433,6 +439,8 @@ local function applyLightingAndAttributes()
 	Workspace:SetAttribute("KampungClockTime", math.floor(currentClockTime * 100) / 100)
 	Workspace:SetAttribute("DayTimeLabel", label)
 	Workspace:SetAttribute("KampungDayIndex", currentDayIndex)
+	Workspace:SetAttribute("KampungCycleDay", cycleDayCount)
+	Workspace:SetAttribute("KampungDate", today.key)
 	Workspace:SetAttribute("KampungIsNight", night)
 end
 
@@ -443,12 +451,32 @@ local function notifyListeners()
 	end
 end
 
+local function notifyDawnCrossed()
+	for _, cb in ipairs(dawnListeners) do
+		task.spawn(cb, cycleDayCount, currentDayIndex, currentClockTime)
+	end
+end
+
+local function hasCrossedHour(prevHour: number, nextHour: number, thresholdHour: number): boolean
+	local a = prevHour % 24
+	local b = nextHour % 24
+	if b >= a then
+		return a < thresholdHour and b >= thresholdHour
+	end
+	-- Melewati tengah malam (mis. 23:55 -> 00:05 atau loncatan melewati 00:00)
+	return a < thresholdHour or b >= thresholdHour
+end
+
 function WorldCycleService.getClockTime(): number
 	return currentClockTime
 end
 
 function WorldCycleService.getDayIndex(): number
 	return currentDayIndex
+end
+
+function WorldCycleService.getCycleDayCount(): number
+	return cycleDayCount
 end
 
 function WorldCycleService.getPhaseName(): string
@@ -524,15 +552,59 @@ function WorldCycleService.onCycleChanged(callback: (CycleSyncMetadata) -> ())
 	table.insert(cycleListeners, callback)
 end
 
-function WorldCycleService.setClockTimeForTest(clockTime: number, dayIndex: number?)
+-- Dipicu setiap kali jam dunia melewati subuh (05:30) secara alami (untuk evaluasi begadang/ngantuk).
+function WorldCycleService.onDawnCrossed(callback: (number, number, number) -> ())
+	table.insert(dawnListeners, callback)
+end
+
+-- Memajukan jam dunia ke pagi hari baru (06:30) saat tidur solo tanpa memicu penalti begadang.
+function WorldCycleService.advanceToMorning(targetHour: number?): (number, number)
+	local wakeHour = if typeof(targetHour) == "number" and targetHour == targetHour
+		then (targetHour % 24)
+		else MORNING_WAKE_HOUR
+	currentClockTime = wakeHour
+	cycleDayCount += 1
+	currentDayIndex += 1
+	lastPhaseName = getPhaseNameForHour(currentClockTime)
+	lastBroadcastClock = os.clock()
+	applyLightingAndAttributes()
+	notifyListeners()
+	return cycleDayCount, currentDayIndex
+end
+
+function WorldCycleService.setClockTimeForTest(clockTime: number, dayIndex: number?, triggerDawnCheck: boolean?)
+	local prevClock = currentClockTime
 	if typeof(clockTime) == "number" and clockTime == clockTime then
 		currentClockTime = clockTime % 24
 	end
 	if typeof(dayIndex) == "number" and dayIndex >= 1 then
 		currentDayIndex = math.floor(dayIndex)
 	end
+	local dawnCrossed = triggerDawnCheck == true and hasCrossedHour(prevClock, currentClockTime, DAWN_TIRED_HOUR)
+	if dawnCrossed then
+		cycleDayCount += 1
+		if typeof(dayIndex) ~= "number" then
+			currentDayIndex += 1
+		end
+	end
+	lastPhaseName = getPhaseNameForHour(currentClockTime)
 	applyLightingAndAttributes()
 	notifyListeners()
+	if dawnCrossed then
+		notifyDawnCrossed()
+	end
+end
+
+-- Helper QA deterministik untuk menyimulasikan jam melewati 05:30 subuh (memicu evaluasi ngantuk).
+function WorldCycleService.simulateDawnCrossingForTest(): (number, number)
+	currentClockTime = DAWN_TIRED_HOUR + 0.05
+	cycleDayCount += 1
+	currentDayIndex += 1
+	lastPhaseName = getPhaseNameForHour(currentClockTime)
+	applyLightingAndAttributes()
+	notifyListeners()
+	notifyDawnCrossed()
+	return cycleDayCount, currentDayIndex
 end
 
 function WorldCycleService.init(_remotes: Folder?)
@@ -554,17 +626,19 @@ function WorldCycleService.init(_remotes: Folder?)
 			local dt = math.clamp(now - lastTick, 0, 5.0)
 			lastTick = now
 
-			local prevHour = currentClockTime
-			currentClockTime += dt * HOURS_PER_REAL_SEC
-
-			local dayRolled = false
-			if currentClockTime >= 24 then
-				currentClockTime = currentClockTime % 24
+			local prevClock = currentClockTime
+			currentClockTime = (currentClockTime + dt * HOURS_PER_REAL_SEC) % 24
+			local dawnCrossed = hasCrossedHour(prevClock, currentClockTime, DAWN_TIRED_HOUR)
+			local date = Calendar.at(DateTime.now().UnixTimestamp)
+			local dayRolled = date.key ~= today.key
+			if dayRolled then
+				today = date
+			end
+			if dawnCrossed then
+				cycleDayCount += 1
 				currentDayIndex += 1
-				dayRolled = true
-			elseif prevHour > currentClockTime then
-				currentDayIndex += 1
-				dayRolled = true
+			elseif dayRolled then
+				currentDayIndex = date.weekday
 			end
 
 			applyLightingAndAttributes()
@@ -575,9 +649,12 @@ function WorldCycleService.init(_remotes: Folder?)
 				lastPhaseName = phaseNow
 			end
 
-			if dayRolled or phaseChanged or (now - lastBroadcastClock >= BROADCAST_INTERVAL_SEC) then
+			if dawnCrossed or dayRolled or phaseChanged or (now - lastBroadcastClock >= BROADCAST_INTERVAL_SEC) then
 				lastBroadcastClock = now
 				notifyListeners()
+			end
+			if dawnCrossed then
+				notifyDawnCrossed()
 			end
 		end
 	end)

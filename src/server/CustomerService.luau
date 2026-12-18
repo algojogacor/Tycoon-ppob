@@ -9,6 +9,12 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Types = require(ReplicatedStorage.Shared.Types)
 local CustomersConfig = require(ReplicatedStorage.Shared.Config.CustomersConfig)
+local Neighbourhood = require(ReplicatedStorage.Shared.Config.Neighbourhood)
+local OpeningConfig = require(ReplicatedStorage.Shared.Config.OpeningConfig)
+local PPOBConfig = require(ReplicatedStorage.Shared.Config.PPOBConfig)
+local Route = require(ReplicatedStorage.Shared.CustomerRoute)
+local Opening = require(script.Parent.OpeningService)
+local Invitations = require(script.Parent.InvitationService)
 local TransactionsConfig = require(ReplicatedStorage.Shared.Config.TransactionsConfig)
 local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
@@ -22,7 +28,60 @@ local MonetizationService = require(script.Parent.MonetizationService)
 
 local CustomerService = {}
 
+export type OverchangeTrait = "jujur" | "aji_mumpung"
+export type UnderchangeTrait = "santai" | "kecewa" | "tegas"
+export type CustomerMediaType = Types.CustomerMediaType
+export type CustomerReactionCode =
+	"admin_complain"
+	| "admin_walkout"
+	| "wrong_idpel_reject"
+	| "overchange_honest"
+	| "overchange_keep"
+	| "underchange_chill"
+	| "underchange_annoyed"
+	| "underchange_demand"
+	| "cashier_tired"
+	| "clarify_idpel"
+
+export type PPOBCustomerMeta = {
+	mediaType: CustomerMediaType,
+	productId: string,
+	productNaturalLabel: string,
+	writtenName: string?,
+	ambiguousIndex: number?,
+	ambiguousPair: string?,
+	clarified: boolean,
+	spokenIntro: string?,
+	clarifyLine: string,
+	transferBankCode: string?,
+	transferCity: string?,
+	transferNote: string?,
+	transferAmount: number?,
+	paperSeed: number,
+	bankId: string?,
+	bankName: string?,
+	cityName: string?,
+	transferBerita: string?,
+	senderKtp: string?,
+	senderJob: string?,
+	senderPhone: string?,
+	senderAddress: string?,
+}
+
 export type PlotCustomerRuntime = {
+	spawnedAt: number?,
+	invitedFrom: string?,
+	invitedOrigin: Vector3?,
+	approachPoints: { Vector3 }?,
+	appearanceSeed: number?,
+	specialId: string?,
+	happyLine: string?,
+	angryLine: string?,
+	missionId: string?,
+	overchangeTrait: OverchangeTrait,
+	underchangeTrait: UnderchangeTrait,
+	adminFeeProtested: boolean,
+	ppobMeta: PPOBCustomerMeta?,
 	record: Types.CustomerRecord,
 	archetypeTipMult: number,
 	usedManualIdpel: boolean,
@@ -59,6 +118,10 @@ type PlotQueueState = {
 	nextSpawnAt: number,
 	seq: number,
 	spawnedCount: number,
+	isSpawning: boolean,
+	clearEpoch: number,
+	nextTiredQuipAt: number,
+	wasRollingDoorClosed: boolean,
 	hasOwnerEnteredLoket: boolean,
 	hasCompletedSessionTx: boolean,
 }
@@ -185,6 +248,13 @@ local MAX_COUNTERS = 3
 
 local initialized = false
 local plotQueues: { [number]: PlotQueueState } = {}
+type StoryCustomerRequest = {
+	archetypeId: string,
+	displayName: string?,
+	greeting: string?,
+	missionId: string?,
+}
+local pendingStoryCustomers: { [number]: StoryCustomerRequest } = {}
 local remotesFolder: Folder? = nil
 local counterAbortedListeners: { (number, number, string) -> () } = {}
 local rng = Random.new()
@@ -269,11 +339,405 @@ local function resolveServiceConfig(serviceId: string): TransactionsConfig.Servi
 	return nil
 end
 
+local FICTIONAL_BANKS: { { id: string, name: string } } = {
+	{ id = "bkh", name = "Bank Kampung Harapan (BKH)" },
+	{ id = "bnu", name = "Bank Nusantara (BNU)" },
+	{ id = "bws", name = "Bank Warga Sejahtera (BWS)" },
+	{ id = "bsm", name = "Bank Sawah Makmur (BSM)" },
+}
+
+local FICTIONAL_CITIES: { string } = {
+	"Kota Tasikmalaya",
+	"Kab. Bogor",
+	"Kota Bandung",
+	"Kab. Cirebon",
+	"Kab. Garut",
+	"Kota Surakarta",
+}
+
+local TRANSFER_NOTES: { string } = {
+	"BAYAR DAGANGAN",
+	"KIRIM KELUARGA",
+	"SETOR GROSIR",
+	"UANG KULIAH ANAK",
+	"BELANJA WARUNG",
+	"CICILAN MOTOR",
+}
+
+local SENDER_JOBS: { string } = {
+	"Wiraswasta",
+	"Pedagang Pasar",
+	"Karyawan Swasta",
+	"Ibu Rumah Tangga",
+	"Perangkat Desa",
+}
+
+local TIRED_CASHIER_QUIPS: { string } = {
+	"Kasirnya ngantuk berat tuh, matanya udah lima watt...",
+	"Mas/Mbak kasir ngantuk ya? Tidur dulu gih biar nggak salah ketik!",
+	"Aduh kasirnya nguap terus, semoga kembalian saya nggak salah hitung...",
+	"Begadang jaga loket ya? Hati-hati salah pencet nomor pelanggan lho!",
+}
+
+local function formatRupiahShort(amount: number): string
+	local absVal = math.max(0, math.floor(math.abs(amount) + 0.5))
+	local s = tostring(absVal)
+	local rev = string.reverse(s)
+	local grouped = string.gsub(rev, "(%d%d%d)", "%1.")
+	local clean = string.reverse(grouped)
+	if string.sub(clean, 1, 1) == "." then
+		clean = string.sub(clean, 2)
+	end
+	return "Rp" .. clean
+end
+
+local function isPlotRollingDoorClosed(plotIndex: number): boolean
+	local plot = PlotService.getPlotModel(plotIndex)
+	return plot ~= nil and plot:GetAttribute("RollingDoorClosed") == true
+end
+
+local function isPlotEntryBlocked(plotIndex: number): boolean
+	return PlotService.isRestMode(plotIndex) or isPlotRollingDoorClosed(plotIndex)
+end
+
+local function resolveOwnerTiredLevel(owner: any, playerData: Types.PlayerData?): number
+	if typeof(owner) == "Instance" and owner:IsA("Player") then
+		local attrLv = tonumber(owner:GetAttribute("TiredLevel"))
+		if attrLv and attrLv > 0 then
+			return math.floor(attrLv)
+		end
+	end
+	if playerData then
+		local pdAny: any = playerData
+		if typeof(pdAny.nightState) == "table" then
+			local nsLv = tonumber(pdAny.nightState.tiredLevel)
+			if nsLv and nsLv > 0 then
+				return math.floor(nsLv)
+			end
+		end
+		local directLv = tonumber(pdAny.tiredLevel)
+		if directLv and directLv > 0 then
+			return math.floor(directLv)
+		end
+	end
+	return 0
+end
+
+local function rollCustomerTraits(arch: any, isFirst: boolean): (OverchangeTrait, UnderchangeTrait)
+	if isFirst then
+		return "jujur", "santai"
+	end
+	local isFraud = arch and (arch.isFraud == true or arch.id == "penipu_kasbon")
+	local isVip = arch and (arch.isVIP == true or arch.id == "vip_juragan")
+
+	local overTrait: OverchangeTrait
+	if isFraud then
+		overTrait = "aji_mumpung"
+	else
+		-- Peluang adil sesuai spek Fase 3: ~60% jujur mengembalikan vs ~40% aji mumpung bawa pergi
+		overTrait = if rng:NextNumber() < 0.60 then "jujur" else "aji_mumpung"
+	end
+
+	local underTrait: UnderchangeTrait
+	if isVip then
+		underTrait = if rng:NextNumber() < 0.55 then "tegas" else "kecewa"
+	else
+		-- Peluang adil sesuai spek Fase 3: ~35% santai, ~35% kecewa (-2..-4 Rep), ~30% tegas menagih di tempat
+		local r = rng:NextNumber()
+		if r < 0.35 then
+			underTrait = "santai"
+		elseif r < 0.70 then
+			underTrait = "kecewa"
+		else
+			underTrait = "tegas"
+		end
+	end
+	return overTrait, underTrait
+end
+
+local function mapServiceToPPOBProductId(serviceId: string, seedNum: number): string
+	local low = string.lower(tostring(serviceId))
+	if low == "token_listrik" or low == "pln_token" or low == "pln_prepaid" then
+		return "pln_prepaid"
+	elseif low == "tagihan_pln" or low == "pln_postpaid" then
+		return "pln_postpaid"
+	elseif low == "pdam" or low == "pdam_kota" or low == "pdam_kab" then
+		return if (seedNum % 2) == 0 then "pdam_kota" else "pdam_kab"
+	elseif low == "bpjs" then
+		return "bpjs"
+	elseif low == "pulsa" then
+		return "pulsa"
+	elseif low == "topup_ewallet" or low == "ewallet" or low == "wifi" then
+		return if (seedNum % 3) == 0 then "wifi" else "pulsa"
+	elseif low == "transfer_bank" or low == "paket_cod" then
+		return "transfer_bank"
+	end
+	return low
+end
+
+local VALID_MEDIA_TYPES: { [string]: boolean } = {
+	kertas_rapi = true,
+	kertas_coretan = true,
+	struk_lecek = true,
+	kartu_resmi = true,
+	lisan = true,
+}
+
+local AMBIGUOUS_DIGIT_PAIRS: { [string]: string } = {
+	["1"] = "7",
+	["7"] = "1",
+	["0"] = "6",
+	["6"] = "0",
+	["3"] = "8",
+	["8"] = "3",
+}
+
+local function formatGroupedDigits(rawIdpel: string): string
+	local clean = string.gsub(tostring(rawIdpel or ""), "%D", "")
+	if #clean <= 4 then
+		return clean
+	end
+	local parts: { string } = {}
+	local idx = 1
+	while idx <= #clean do
+		table.insert(parts, string.sub(clean, idx, math.min(#clean, idx + 3)))
+		idx += 4
+	end
+	return table.concat(parts, " ")
+end
+
+local function pickAmbiguousDigitForCoretan(
+	order: Types.TransactionOrder,
+	seedNum: number,
+	allowMutateIdpel: boolean
+): (number?, string?)
+	local clean = string.gsub(tostring(order.idpel or ""), "%D", "")
+	if #clean < 5 then
+		return nil, nil
+	end
+	-- Utamakan pasangan klasik tulisan tangan '1' <-> '7' pada bagian ekor setelah 3 digit prefix
+	local startPos = math.min(4, #clean)
+	for pos = startPos, #clean do
+		local ch = string.sub(clean, pos, pos)
+		if ch == "1" or ch == "7" then
+			return pos, AMBIGUOUS_DIGIT_PAIRS[ch]
+		end
+	end
+	for pos = startPos, #clean do
+		local ch = string.sub(clean, pos, pos)
+		local pair = AMBIGUOUS_DIGIT_PAIRS[ch]
+		if pair then
+			return pos, pair
+		end
+	end
+	if allowMutateIdpel then
+		local injectPos = math.min(#clean, 5 + (seedNum % math.max(1, #clean - 4)))
+		local injectChar = if (seedNum % 2) == 0 then "1" else "7"
+		local updated = string.sub(clean, 1, injectPos - 1) .. injectChar .. string.sub(clean, injectPos + 1)
+		order.idpel = updated
+		return injectPos, AMBIGUOUS_DIGIT_PAIRS[injectChar]
+	end
+	return nil, nil
+end
+
+local function chooseCustomerMediaType(
+	prodId: string,
+	servedCount: number,
+	isFirst: boolean,
+	seedNum: number,
+	seqNum: number,
+	forcedMedia: any
+): CustomerMediaType
+	if typeof(forcedMedia) == "string" and VALID_MEDIA_TYPES[forcedMedia] then
+		return forcedMedia :: CustomerMediaType
+	end
+	if isFirst or servedCount < 1 then
+		return "kertas_rapi"
+	end
+	if servedCount < 2 then
+		local hasOfficialCard = prodId == "pln_prepaid"
+			or prodId == "pln_postpaid"
+			or prodId == "bpjs"
+			or prodId == "pdam_kota"
+			or prodId == "pdam_kab"
+		if hasOfficialCard and (seqNum % 2) == 0 then
+			return "kartu_resmi"
+		end
+		return "kertas_rapi"
+	end
+
+	local mix = seedNum + seqNum * 7
+	if prodId == "transfer_bank" then
+		return if (mix % 3) == 0 then "kertas_coretan" else "kertas_rapi"
+	elseif prodId == "pulsa" or prodId == "topup_ewallet" then
+		local pool: { CustomerMediaType } = { "lisan", "kertas_rapi", "kertas_coretan" }
+		return pool[(mix % #pool) + 1]
+	elseif prodId == "wifi" or prodId == "cicilan" or prodId == "pbb" then
+		local pool: { CustomerMediaType } = { "kertas_rapi", "kertas_coretan", "struk_lecek", "lisan" }
+		return pool[(mix % #pool) + 1]
+	else
+		local pool: { CustomerMediaType } = { "kertas_rapi", "kertas_coretan", "struk_lecek", "kartu_resmi", "lisan" }
+		return pool[(mix % #pool) + 1]
+	end
+end
+
+local function buildPPOBCustomerMeta(
+	order: Types.TransactionOrder,
+	displayName: string,
+	playerData: Types.PlayerData?,
+	seedNum: number,
+	seqNum: number,
+	isFirst: boolean,
+	opts: { [string]: any }?
+): PPOBCustomerMeta
+	local prodId = mapServiceToPPOBProductId(tostring(order.serviceId), seedNum)
+	local servedCount = if playerData
+		then math.max(tonumber(playerData.totalCustomersServed) or 0, tonumber(playerData.tutorialsCompleted) or 0)
+		else 0
+	local forcedMedia = if opts then opts.mediaType else nil
+	local forceAmbiguous = opts ~= nil and opts.forceAmbiguous == true
+	local allowMutateIdpel = not (opts ~= nil and typeof(opts.idpel) == "string" and opts.idpel ~= "")
+	local mediaType = chooseCustomerMediaType(prodId, servedCount, isFirst, seedNum, seqNum, forcedMedia)
+	local paperSeed = ((seedNum * 31 + seqNum * 997) % 100000) + 1
+
+	local bankCode: string? = nil
+	local bankIdLow: string? = nil
+	local bankNameFull: string? = nil
+	local city: string? = nil
+	local note: string? = nil
+	local job: string? = nil
+	local ktp: string? = nil
+	local phone: string? = nil
+	local addr: string? = nil
+	local transferAmount: number? = nil
+
+	if prodId == "transfer_bank" then
+		local bank = FICTIONAL_BANKS[((seedNum + seqNum) % #FICTIONAL_BANKS) + 1]
+		bankIdLow = bank.id
+		bankCode = string.upper(bank.id)
+		bankNameFull = bank.name
+		city = FICTIONAL_CITIES[((seedNum // 3 + seqNum) % #FICTIONAL_CITIES) + 1]
+		note = TRANSFER_NOTES[((seedNum // 7 + seqNum) % #TRANSFER_NOTES) + 1]
+		job = SENDER_JOBS[((seedNum // 11 + seqNum) % #SENDER_JOBS) + 1]
+		local ktpTail = string.format("%010d", (seedNum * 7919 + seqNum * 104729) % 10000000000)
+		local hpTail = string.format("%08d", (seedNum * 3571 + seqNum * 65537) % 100000000)
+		ktp = "320782" .. ktpTail
+		phone = "0852" .. hpTail
+		addr = string.format("Kp. Harapan RT %02d/RW 02", ((seqNum % 6) + 1))
+		transferAmount = math.max(1000, math.floor(order.unitAmount * math.max(1, order.billCount)))
+	end
+
+	local ambiguousIndex: number? = nil
+	local ambiguousPair: string? = nil
+	if mediaType == "kertas_coretan" and (servedCount >= 2 or forceAmbiguous) then
+		ambiguousIndex, ambiguousPair = pickAmbiguousDigitForCoretan(order, seedNum + seqNum, allowMutateIdpel)
+	end
+
+	local cleanDigits = string.gsub(tostring(order.idpel or ""), "%D", "")
+	local groupedDigits = formatGroupedDigits(cleanDigits)
+	local productNaturalLabel = PPOBConfig.getNaturalProductLabel(prodId, bankCode)
+
+	local writtenName: string? = nil
+	if mediaType == "struk_lecek" or mediaType == "kartu_resmi" or isFirst or servedCount < 2 then
+		writtenName = displayName
+	elseif mediaType == "kertas_rapi" then
+		if ((seedNum * 13 + seqNum * 29) % 100) < 65 then
+			writtenName = displayName
+		end
+	elseif mediaType == "kertas_coretan" then
+		if ((seedNum * 17 + seqNum * 37) % 100) < 30 then
+			writtenName = displayName
+		end
+	end
+
+	local spokenIntro: string? = nil
+	if mediaType == "lisan" then
+		local templates = {
+			string.format("Tolong %s ya, nomornya %s.", productNaturalLabel, groupedDigits),
+			string.format("Misi, mau bayar %s, catat nomornya ya: %s.", productNaturalLabel, groupedDigits),
+			string.format("Mas/Mbak, %s nomor %s ya, saya hafal di luar kepala.", productNaturalLabel, groupedDigits),
+		}
+		spokenIntro = templates[((seedNum + seqNum) % #templates) + 1]
+	end
+
+	local clarifyLine: string
+	if ambiguousIndex ~= nil then
+		local realChar = string.sub(cleanDigits, ambiguousIndex, ambiguousIndex)
+		clarifyLine = string.format(
+			"Maaf coretan saya buru-buru ya, urutan ke-%d itu angka %s. Lengkapnya %s atas nama %s.",
+			ambiguousIndex,
+			realChar,
+			groupedDigits,
+			displayName
+		)
+	elseif mediaType == "lisan" then
+		clarifyLine = string.format(
+			"Saya sebut ulang pelan-pelan ya: %s buat %s, atas nama %s.",
+			groupedDigits,
+			productNaturalLabel,
+			displayName
+		)
+	elseif prodId == "transfer_bank" and bankCode and transferAmount then
+		clarifyLine = string.format(
+			"Kirim ke %s rekening %s sebesar %s, atas nama %s ya.",
+			bankCode,
+			groupedDigits,
+			formatRupiahShort(transferAmount),
+			displayName
+		)
+	else
+		clarifyLine = string.format(
+			"Nomornya %s buat %s ya, atas nama %s.",
+			groupedDigits,
+			productNaturalLabel,
+			displayName
+		)
+	end
+
+	return {
+		mediaType = mediaType,
+		productId = prodId,
+		productNaturalLabel = productNaturalLabel,
+		writtenName = writtenName,
+		ambiguousIndex = ambiguousIndex,
+		ambiguousPair = ambiguousPair,
+		clarified = false,
+		spokenIntro = spokenIntro,
+		clarifyLine = clarifyLine,
+		transferBankCode = bankCode,
+		transferCity = city,
+		transferNote = note,
+		transferAmount = transferAmount,
+		paperSeed = paperSeed,
+		bankId = bankIdLow,
+		bankName = bankNameFull,
+		cityName = city,
+		transferBerita = note,
+		senderKtp = ktp,
+		senderJob = job,
+		senderPhone = phone,
+		senderAddress = addr,
+	}
+end
+
 local function serializeRecord(plotIndex: number, rt: PlotCustomerRuntime): { [string]: any }
 	local rec = rt.record
+	local isTransferOrder = (rt.ppobMeta ~= nil and rt.ppobMeta.productId == "transfer_bank")
+		or rec.order.serviceId == "transfer_bank"
+		or rec.order.serviceId == "paket_cod"
+	local hidePreInquiryAmounts = (
+		rec.state == "WAITING_INPUT"
+		or rec.state == "APPROACHING_COUNTER"
+		or rec.state == "QUEUING_SEATED"
+		or rec.state == "QUEUING_STANDING"
+		or rec.state == "SPAWNING"
+	) and (not rec.idpelVerified) and (not isTransferOrder)
+
 	local notesCopy: { [string]: number } = {}
-	for k, v in pairs(rt.tenderedNotes) do
-		notesCopy[k] = v
+	if not hidePreInquiryAmounts then
+		for k, v in pairs(rt.tenderedNotes) do
+			notesCopy[k] = v
+		end
 	end
 
 	local isPostponedNow = rt.postponedUntil ~= nil and os.clock() < (rt.postponedUntil :: number)
@@ -309,13 +773,13 @@ local function serializeRecord(plotIndex: number, rt: PlotCustomerRuntime): { [s
 			serviceId = rec.order.serviceId,
 			idpel = rec.order.idpel,
 			billCount = rec.order.billCount,
-			unitAmount = rec.order.unitAmount,
-			totalBill = rec.order.totalBill,
+			unitAmount = if hidePreInquiryAmounts then 0 else rec.order.unitAmount,
+			totalBill = if hidePreInquiryAmounts then 0 else rec.order.totalBill,
 			baseCommission = rec.order.baseCommission,
 			paymentMethod = rec.order.paymentMethod,
 			preferredMethod = if rt.prefersQris then "QRIS" else "CASH",
-			paidAmount = rec.order.paidAmount,
-			expectedChange = rec.order.expectedChange,
+			paidAmount = if hidePreInquiryAmounts then 0 else rec.order.paidAmount,
+			expectedChange = if hidePreInquiryAmounts then 0 else rec.order.expectedChange,
 			tenderedNotes = notesCopy,
 			isVIP = rec.order.isVIP,
 			isFraud = rt.isFraud,
@@ -326,20 +790,19 @@ local function serializeRecord(plotIndex: number, rt: PlotCustomerRuntime): { [s
 		billCountMatched = rec.billCountMatched,
 		timingBonusApplied = rec.timingBonusApplied,
 		createdAt = rec.createdAt,
+		spawnedAt = rt.spawnedAt,
+		invitedFrom = rt.invitedFrom,
+		invitedOrigin = rt.invitedOrigin,
+		approachPoints = rt.approachPoints,
+		appearanceSeed = rt.appearanceSeed,
+		specialId = rt.specialId,
+		happyLine = rt.happyLine,
+		angryLine = rt.angryLine,
+		missionId = rt.missionId,
+		adminFeeProtested = rt.adminFeeProtested,
+		ppobMeta = if rt.ppobMeta then table.clone(rt.ppobMeta) else nil,
 		serverTime = os.clock(),
 	}
-end
-
-local function computeWalkSeconds(plot: Model?, fromName: string, toPart: BasePart?): number
-	if not plot or not toPart then
-		return 2.0
-	end
-	local fromPart = plot:FindFirstChild(fromName)
-	if fromPart and fromPart:IsA("BasePart") then
-		local dist = (toPart.Position - fromPart.Position).Magnitude
-		return math.clamp(dist / (CustomersConfig.WalkSpeedStudsPerSec or 10.5), 0.8, 3.4)
-	end
-	return 2.0
 end
 
 local function getCustomerSpot(plotIndex: number, counterIndex: number): BasePart?
@@ -784,7 +1247,7 @@ local function updateCounterPrompt(qState: PlotQueueState, counterIndex: number)
 			qState.plotIndex,
 			counterIndex,
 			false,
-			string.format("Loket %d (Kasir NPC Aktif)", counterIndex),
+			string.format("Loket %d (Dilayani Kasir)", counterIndex),
 			false
 		)
 		return
@@ -797,6 +1260,14 @@ local function updateCounterPrompt(qState: PlotQueueState, counterIndex: number)
 				counterIndex,
 				false,
 				"Loket Sedang Tutup",
+				false
+			)
+		elseif isPlotRollingDoorClosed(qState.plotIndex) then
+			PlotService.setCounterPromptStatus(
+				qState.plotIndex,
+				counterIndex,
+				false,
+				"Rolling Door Tertutup",
 				false
 			)
 		else
@@ -831,24 +1302,52 @@ local function updateCounterPrompt(qState: PlotQueueState, counterIndex: number)
 			qState.plotIndex,
 			counterIndex,
 			true,
-			string.format("%s — %s", rt.record.displayName, svcLabel)
+			string.format("%s - %s", rt.record.displayName, svcLabel)
 		)
 	else
 		PlotService.setCounterPromptStatus(qState.plotIndex, counterIndex, false, rt.record.displayName .. " sedang berjalan...")
 	end
 end
 
+local function setPlotSeatNpcOccupant(plotIndex: number, seatIndex: number, customerId: string?)
+	local plot = PlotService.getPlotModel(plotIndex)
+	local seatPart = getSeatNodePart(plot, seatIndex)
+	if seatPart then
+		seatPart:SetAttribute("NpcOccupantId", customerId)
+	end
+end
+
+local function clearAllPlotSeatNpcOccupants(plotIndex: number)
+	local plot = PlotService.getPlotModel(plotIndex)
+	if not plot then
+		return
+	end
+	local seatFolder = plot:FindFirstChild("SeatNodes")
+	if not seatFolder then
+		return
+	end
+	for _, ch in ipairs(seatFolder:GetChildren()) do
+		if ch:IsA("BasePart") then
+			ch:SetAttribute("NpcOccupantId", nil)
+		end
+	end
+end
+
 local function releaseCustomerSeat(qState: PlotQueueState, rt: PlotCustomerRuntime)
-	if rt.seatIndex and qState.seatOccupant[rt.seatIndex] == rt.record.id then
-		qState.seatOccupant[rt.seatIndex] = nil
+	if rt.seatIndex then
+		if qState.seatOccupant[rt.seatIndex] == rt.record.id then
+			qState.seatOccupant[rt.seatIndex] = nil
+		end
+		setPlotSeatNpcOccupant(qState.plotIndex, rt.seatIndex, nil)
 	end
 	rt.seatIndex = nil
 	rt.seatNodeName = nil
 end
 
-local function findFreeSeatIndex(qState: PlotQueueState, seatCount: number): number?
-	for sIdx = 1, seatCount do
-		if qState.seatOccupant[sIdx] == nil then
+local function findFreeSeatIndex(qState: PlotQueueState, availableSeats: { BasePart }): number?
+	for sIdx = 1, #availableSeats do
+		local seatPart = availableSeats[sIdx]
+		if qState.seatOccupant[sIdx] == nil and (not seatPart or seatPart:GetAttribute("PlayerOccupantId") == nil) then
 			return sIdx
 		end
 	end
@@ -868,12 +1367,19 @@ local function reassignQueueLayout(qState: PlotQueueState)
 			continue
 		end
 
-		-- Jika sudah duduk pada kursi valid, pertahankan kursinya agar tidak berpindah-pindah
-		if qRt.seatIndex and qRt.seatIndex <= seatCount and qState.seatOccupant[qRt.seatIndex] == queuedId then
+		-- Jika sudah duduk pada kursi valid & tidak sedang diduduki pemain, pertahankan kursinya
+		local curSeatPart = if qRt.seatIndex then availableSeats[qRt.seatIndex] else nil
+		if
+			qRt.seatIndex
+			and qRt.seatIndex <= seatCount
+			and qState.seatOccupant[qRt.seatIndex] == queuedId
+			and (not curSeatPart or curSeatPart:GetAttribute("PlayerOccupantId") == nil)
+		then
 			qRt.record.nodeType = "seat"
 			qRt.record.nodeIndex = qRt.seatIndex
 			qRt.record.state = "QUEUING_SEATED"
 			qRt.seatNodeName = string.format("SeatNode_%02d", qRt.seatIndex)
+			setPlotSeatNpcOccupant(qState.plotIndex, qRt.seatIndex, queuedId)
 			continue
 		end
 
@@ -883,7 +1389,7 @@ local function reassignQueueLayout(qState: PlotQueueState)
 		end
 
 		-- Coba dudukkan di kursi kosong yang tersedia (barisan belakang / menunggu)
-		local freeSeat = if seatCount > 0 then findFreeSeatIndex(qState, seatCount) else nil
+		local freeSeat = if seatCount > 0 then findFreeSeatIndex(qState, availableSeats) else nil
 		if freeSeat then
 			qState.seatOccupant[freeSeat] = queuedId
 			qRt.seatIndex = freeSeat
@@ -891,6 +1397,7 @@ local function reassignQueueLayout(qState: PlotQueueState)
 			qRt.record.nodeType = "seat"
 			qRt.record.nodeIndex = freeSeat
 			qRt.record.state = "QUEUING_SEATED"
+			setPlotSeatNpcOccupant(qState.plotIndex, freeSeat, queuedId)
 			fireAll("CustomerUpdated", serializeRecord(qState.plotIndex, qRt))
 		else
 			standingIdx += 1
@@ -933,6 +1440,14 @@ local function promoteNextInQueue(qState: PlotQueueState)
 	if not playerData then
 		return
 	end
+	if isPlotRollingDoorClosed(qState.plotIndex) then
+		for cIdx = 1, MAX_COUNTERS do
+			if PlotService.isCounterUnlocked(playerData.upgrades, cIdx) then
+				updateCounterPrompt(qState, cIdx)
+			end
+		end
+		return
+	end
 
 	local promotedAny = false
 	while #qState.queueOrder > 0 do
@@ -970,7 +1485,8 @@ local function promoteNextInQueue(qState: PlotQueueState)
 		rt.record.nodeIndex = freeCounter
 		rt.record.counterIndex = freeCounter
 		rt.record.state = "APPROACHING_COUNTER"
-		rt.arriveAt = os.clock() + computeWalkDurationFromPos(fromPos, toSpot, extraStuds)
+		-- A queued customer may still be walking from the gate when the till opens.
+		rt.arriveAt = math.max(os.clock(), rt.arriveAt or 0) + computeWalkDurationFromPos(fromPos, toSpot, extraStuds)
 		fireAll("CustomerUpdated", serializeRecord(qState.plotIndex, rt))
 		updateCounterPrompt(qState, freeCounter)
 		promotedAny = true
@@ -994,9 +1510,99 @@ local function getMaxQueueCapacity(plotIndex: number, playerData: Types.PlayerDa
 	return math.min(MAX_TOTAL_QUEUE_CAP, baseStand + #seatNodes)
 end
 
+local function pickDistinctAppearanceSeed(qState: PlotQueueState): number
+	local usedSkins: { [number]: boolean } = {}
+	local usedFaces: { [number]: boolean } = {}
+	for _, other in pairs(qState.customers) do
+		local s = other.appearanceSeed
+		if typeof(s) == "number" then
+			usedSkins[s % 8] = true
+			usedFaces[(s // 5) % 216] = true
+		end
+	end
+	for attempt = 0, 19 do
+		local candidate = (qState.seq * 7919)
+			+ (qState.plotIndex * 104729)
+			+ (attempt * 1543)
+			+ rng:NextInteger(1, 787)
+		if (not usedFaces[(candidate // 5) % 216]) and (attempt >= 8 or not usedSkins[candidate % 8]) then
+			return candidate
+		end
+	end
+	return qState.seq * 7919 + rng:NextInteger(1, 99991)
+end
+
+local function pickSpecialCreatorEasterEgg(qState: PlotQueueState): Neighbourhood.SpecialCreatorSpec?
+	local activeSpecial: { [string]: boolean } = {}
+	for _, other in pairs(qState.customers) do
+		if other.specialId then
+			activeSpecial[other.specialId] = true
+		end
+	end
+	local available: { Neighbourhood.SpecialCreatorSpec } = {}
+	for _, id in ipairs(Neighbourhood.SpecialCustomerOrder) do
+		if not activeSpecial[id] then
+			local spec = Neighbourhood.SpecialCustomers[id]
+			if spec then
+				table.insert(available, spec)
+			end
+		end
+	end
+	if #available == 0 then
+		return nil
+	end
+	return available[rng:NextInteger(1, #available)]
+end
+
+local function retargetCourtyardTail(plot: Model, pts: { Vector3 }, destPos: Vector3, customerId: string): { Vector3 }
+	if #pts < 2 or (pts[#pts] - destPos).Magnitude <= 0.05 then
+		return pts
+	end
+	local gatePos = Route.gate(plot)
+	local bestIdx = #pts
+	local bestDist = math.huge
+	for i = 1, #pts do
+		local d = (pts[i] - gatePos).Magnitude
+		if d < bestDist then
+			bestDist = d
+			bestIdx = i
+		end
+	end
+	local out: { Vector3 } = {}
+	for i = 1, math.max(1, bestIdx - 1) do
+		table.insert(out, pts[i])
+	end
+	for _, p in ipairs(Route.journey(plot, destPos, customerId, false, 0)) do
+		if #out == 0 or (p - out[#out]).Magnitude > 0.05 then
+			table.insert(out, p)
+		end
+	end
+	return out
+end
+
+local function previewSpawnDestinationPart(qState: PlotQueueState, plot: Model, playerData: Types.PlayerData, freeCounter: number?): BasePart?
+	if freeCounter then
+		return getCustomerSpot(qState.plotIndex, freeCounter)
+	end
+	local seatingLevel = tonumber((playerData.upgrades :: any).seating_level) or 0
+	local availableSeats = PlotService.getAvailableSeatNodes(qState.plotIndex, seatingLevel)
+	local freeSeat = if #availableSeats > 0 then findFreeSeatIndex(qState, availableSeats) else nil
+	if freeSeat then
+		return availableSeats[freeSeat]
+	end
+	local standIdx = 1
+	for _, qId in ipairs(qState.queueOrder) do
+		local other = qState.customers[qId]
+		if other and other.record.nodeType ~= "seat" then
+			standIdx += 1
+		end
+	end
+	return getQueueNodePart(plot, standIdx)
+end
+
 local function spawnCustomerForPlot(qState: PlotQueueState)
-	-- Mode ISTIRAHAT: pelanggan baru tidak masuk antrean; yang sudah ada tetap dilayani tuntas!
-	if PlotService.isRestMode(qState.plotIndex) then
+	-- Mode ISTIRAHAT, Rolling Door tertutup, atau sedang menghitung pathfinding spawn sebelumnya: lewati!
+	if qState.isSpawning or isPlotEntryBlocked(qState.plotIndex) then
 		return
 	end
 
@@ -1005,6 +1611,8 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 		return
 	end
 
+	local opening = Opening.step(qState.plotIndex)
+	if opening > 0 and opening < 4 then return end
 	local freeCounter = findFirstFreeCounter(qState, playerData)
 	local maxQueue = getMaxQueueCapacity(qState.plotIndex, playerData)
 	if not freeCounter and #qState.queueOrder >= maxQueue then
@@ -1013,13 +1621,84 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 
 	qState.seq += 1
 	qState.spawnedCount += 1
-	local isFirst = qState.spawnedCount == 1
-	local arch = if isFirst then CustomersConfig.Archetypes.ibu_token else pickArchetype(playerData, qState.owner)
+	local isFirst = qState.spawnedCount == 1 or opening == 4
+
+	-- Cek apakah ada 1 pelanggan cerita (mis. Misi 1.3 Bang Modusan) yang menggantikan slot reguler ini
+	local storyReq: StoryCustomerRequest? = nil
+	if not isFirst and opening == 0 and pendingStoryCustomers[qState.plotIndex] ~= nil then
+		storyReq = pendingStoryCustomers[qState.plotIndex]
+		pendingStoryCustomers[qState.plotIndex] = nil
+	end
+
+	local arch: any
+	if isFirst then
+		arch = CustomersConfig.Archetypes.ibu_token
+	elseif storyReq then
+		local cfgArchs = (CustomersConfig :: any).Archetypes
+		arch = (cfgArchs and cfgArchs[storyReq.archetypeId])
+			or FALLBACK_M2_ARCHETYPES[storyReq.archetypeId]
+			or pickArchetype(playerData, qState.owner)
+	else
+		arch = pickArchetype(playerData, qState.owner)
+	end
 
 	local names = if typeof(arch.displayNames) == "table" and #arch.displayNames > 0 then arch.displayNames else { "Warga Kampung" }
 	local greetings = if typeof(arch.greetings) == "table" and #arch.greetings > 0 then arch.greetings else { "Halo Bang, mau transaksi PPOB!" }
 	local displayName = names[rng:NextInteger(1, #names)]
 	local greeting = greetings[rng:NextInteger(1, #greetings)]
+	local happyLine: string? = nil
+	local angryLine: string? = nil
+	local specialId: string? = nil
+	local missionId: string? = if storyReq then storyReq.missionId else nil
+
+	local guest = if opening == 0 and not storyReq and not arch.isFraud and arch.id ~= "penipu_kasbon"
+		then Invitations.take(qState.plotIndex) else nil
+	if opening == 4 then
+		displayName, greeting = OpeningConfig.visitor, OpeningConfig.greeting
+	elseif storyReq then
+		if typeof(storyReq.displayName) == "string" and storyReq.displayName ~= "" then
+			displayName = storyReq.displayName
+		end
+		if typeof(storyReq.greeting) == "string" and storyReq.greeting ~= "" then
+			greeting = storyReq.greeting
+		end
+	elseif guest then
+		displayName, greeting = guest.name, "Saya yang tadi diajak mampir. Boleh dibantu, ya?"
+	else
+		-- Easter egg pelanggan spesial langka (kosmetik + dialog saja; aturan order & ekonomi 100% arketipe dasar!)
+		local canRollEasterEgg = (not isFirst)
+			and opening == 0
+			and (playerData.tutorialsCompleted or 0) >= 2
+			and (not arch.isFraud)
+			and arch.id ~= "penipu_kasbon"
+			and (not arch.isVIP)
+			and arch.id ~= "vip_juragan"
+		if canRollEasterEgg and rng:NextNumber() < Neighbourhood.SpecialCustomerChance then
+			local specialSpec = pickSpecialCreatorEasterEgg(qState)
+			if specialSpec then
+				specialId = specialSpec.id
+				displayName = specialSpec.names[rng:NextInteger(1, #specialSpec.names)]
+				greeting = specialSpec.greetings[rng:NextInteger(1, #specialSpec.greetings)]
+				happyLine = specialSpec.happyLines[rng:NextInteger(1, #specialSpec.happyLines)]
+				angryLine = specialSpec.angryLines[rng:NextInteger(1, #specialSpec.angryLines)]
+			end
+		end
+
+		if not specialId then
+			local inUse = {}
+			for _, other in qState.customers do
+				inUse[other.record.displayName] = true
+			end
+			if inUse[displayName] then
+				for _, candidate in names do
+					if not inUse[candidate] then
+						displayName = candidate
+						break
+					end
+				end
+			end
+		end
+	end
 
 	local order, tenderedNotes, supportsQris, prefersQris = generateOrder(playerData, arch, isFirst)
 
@@ -1028,7 +1707,20 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 	local acTier = acCfg and acCfg.tiers and (acCfg.tiers[acLv] or acCfg.tiers[0])
 	local pMin = tonumber(arch.patienceMin) or 58
 	local pMax = tonumber(arch.patienceMax) or 78
-	local patienceMax = if isFirst then 110 else rng:NextInteger(pMin, math.max(pMin, pMax))
+	local rawBasePatience = rng:NextInteger(pMin, math.max(pMin, pMax))
+	local nightSt = EconomyService.getNightState(qState.owner)
+	local playerDay = math.max(1, (tonumber(nightSt.totalNightsSlept) or 0) + 1)
+	local servedTotal = math.max(tonumber(playerData.totalCustomersServed) or 0, tonumber(playerData.tutorialsCompleted) or 0)
+	local adaptiveSkill = EconomyService.getAdaptiveSkill(qState.owner)
+	local isComplexOrder = (order.billCount > 1) or (order.serviceId == "transfer_bank") or (order.serviceId == "paket_cod")
+	local patienceMax = CustomersConfig.computeAdaptivePatience({
+		basePatience = rawBasePatience,
+		dayIndex = playerDay,
+		totalServed = servedTotal,
+		adaptiveSkill = adaptiveSkill,
+		isFirst = isFirst or (servedTotal == 0),
+		isComplexOrder = isComplexOrder,
+	})
 	local drainRate = (acTier and acTier.patienceDrainMult) or 1.0
 
 	local isFraud = (not isFirst) and (arch.isFraud == true or arch.id == "penipu_kasbon")
@@ -1066,7 +1758,23 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 	local resolvedArchTipMult = if order.isVIP
 		then math.max(rawArchTipMult, CustomersConfig.VIPTipMult or 2.5)
 		else rawArchTipMult
+	local appearanceSeed = pickDistinctAppearanceSeed(qState)
+	local overTrait, underTrait = rollCustomerTraits(arch, isFirst)
+	local ppobMeta = buildPPOBCustomerMeta(order, displayName, playerData, appearanceSeed, qState.seq, isFirst, nil)
 	local rt: PlotCustomerRuntime = {
+		spawnedAt = workspace:GetServerTimeNow(),
+		invitedFrom = if guest then guest.source else nil,
+		invitedOrigin = if guest then guest.origin else nil,
+		approachPoints = nil,
+		appearanceSeed = appearanceSeed,
+		specialId = specialId,
+		happyLine = happyLine,
+		angryLine = angryLine,
+		missionId = missionId,
+		overchangeTrait = overTrait,
+		underchangeTrait = underTrait,
+		adminFeeProtested = false,
+		ppobMeta = ppobMeta,
 		record = record,
 		archetypeTipMult = resolvedArchTipMult,
 		usedManualIdpel = false,
@@ -1093,8 +1801,46 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 		speedBoostUsed = false,
 	}
 
+	-- Hitung jalur kontinu dari lokasi percakapan SEBELUM mengikat slot meja/kursi/antrean,
+	-- karena PathfindingService:ComputeAsync dapat yield.
+	local computedApproachPts: { Vector3 }? = nil
+	if guest and guest.origin and plot then
+		local previewDest = previewSpawnDestinationPart(qState, plot, playerData, freeCounter)
+		if previewDest then
+			local spawnEpoch = qState.clearEpoch
+			qState.isSpawning = true
+			local okPath, rawPts = pcall(Route.fromConversation, plot, guest.origin, previewDest.Position, customerId, 0)
+			qState.isSpawning = false
+
+			if plotQueues[qState.plotIndex] ~= qState or qState.clearEpoch ~= spawnEpoch or isPlotEntryBlocked(qState.plotIndex) then
+				Invitations.release(guest.source)
+				return
+			end
+			local refreshedData = EconomyService.getPlayerData(qState.owner)
+			if not refreshedData then
+				Invitations.release(guest.source)
+				return
+			end
+			playerData = refreshedData
+			freeCounter = findFirstFreeCounter(qState, playerData)
+			maxQueue = getMaxQueueCapacity(qState.plotIndex, playerData)
+			if not freeCounter and #qState.queueOrder >= maxQueue then
+				Invitations.release(guest.source)
+				return
+			end
+			now = os.clock()
+			record.createdAt = now
+			rt.spawnedAt = workspace:GetServerTimeNow()
+			rt.lastPatienceBroadcastAt = now
+			if okPath and typeof(rawPts) == "table" and #rawPts >= 2 then
+				computedApproachPts = rawPts
+			end
+		end
+	end
+
 	qState.customers[customerId] = rt
 
+	local destinationPart: BasePart? = nil
 	if freeCounter then
 		qState.counterCustomerId[freeCounter] = customerId
 		record.nodeType = "counter"
@@ -1102,13 +1848,14 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 		record.counterIndex = freeCounter
 		record.state = "APPROACHING_COUNTER"
 		local spot = getCustomerSpot(qState.plotIndex, freeCounter)
-		rt.arriveAt = now + computeWalkSeconds(plot, "SpawnPoint", spot)
+		destinationPart = spot
+		rt.arriveAt = now + Route.arrival(plot, spot, customerId)
 		updateCounterPrompt(qState, freeCounter)
 	else
 		table.insert(qState.queueOrder, customerId)
 		local seatingLevel = tonumber((playerData.upgrades :: any).seating_level) or 0
 		local availableSeats = PlotService.getAvailableSeatNodes(qState.plotIndex, seatingLevel)
-		local freeSeat = if #availableSeats > 0 then findFreeSeatIndex(qState, #availableSeats) else nil
+		local freeSeat = if #availableSeats > 0 then findFreeSeatIndex(qState, availableSeats) else nil
 
 		if freeSeat then
 			qState.seatOccupant[freeSeat] = customerId
@@ -1117,7 +1864,9 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 			record.nodeType = "seat"
 			record.nodeIndex = freeSeat
 			record.state = "QUEUING_SEATED"
-			rt.arriveAt = now + computeWalkSeconds(plot, "SpawnPoint", availableSeats[freeSeat])
+			destinationPart = availableSeats[freeSeat]
+			setPlotSeatNpcOccupant(qState.plotIndex, freeSeat, customerId)
+			rt.arriveAt = now + Route.arrival(plot, availableSeats[freeSeat], customerId)
 		else
 			local standIdx = 0
 			for _, qId in ipairs(qState.queueOrder) do
@@ -1130,8 +1879,15 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 			record.nodeIndex = math.max(1, standIdx)
 			record.state = "QUEUING_STANDING"
 			local qPart = getQueueNodePart(plot, record.nodeIndex)
-			rt.arriveAt = now + computeWalkSeconds(plot, "SpawnPoint", qPart)
+			destinationPart = qPart
+			rt.arriveAt = now + Route.arrival(plot, qPart, customerId)
 		end
+	end
+
+	if computedApproachPts and plot and destinationPart then
+		local finalPts = retargetCourtyardTail(plot, computedApproachPts, destinationPart.Position, customerId)
+		rt.approachPoints = finalPts
+		rt.arriveAt = now + Route.pathDuration(finalPts)
 	end
 
 	fireAll("CustomerSpawned", serializeRecord(qState.plotIndex, rt))
@@ -1144,7 +1900,7 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 		EconomyService.sendToast(
 			qState.owner,
 			"info",
-			string.format("Pelanggan VIP %s datang! Komisi ×3 & tip besar menanti!", displayName)
+			string.format("Tamu langganan besar %s mampir ke loket! Layani yang sigap ya.", displayName)
 		)
 	end
 end
@@ -1184,6 +1940,10 @@ function CustomerService.setCustomerState(plotIndex: number, customerId: string,
 	end
 	local rt = qState.customers[customerId]
 	if not rt then
+		return
+	end
+	if newState == "LEAVING_ANGRY" and rt.record.counterIndex ~= nil then
+		CustomerService.rejectCounterCustomer(plotIndex, rt.record.counterIndex, customerId, false)
 		return
 	end
 	rt.record.state = newState
@@ -1255,6 +2015,7 @@ function CustomerService.completeCounterCustomer(plotIndex: number, counterIndex
 	releaseCustomerSeat(qState, rt)
 
 	rt.record.state = "LEAVING_HAPPY"
+	Opening.complete(plotIndex)
 	rt.record.nodeType = "none"
 	rt.record.counterIndex = nil
 	rt.removeAt = os.clock() + leaveDur
@@ -1337,18 +2098,79 @@ function CustomerService.getActiveCustomerCount(plotIndex: number?): number
 	return total
 end
 
+function CustomerService.getPlotQueueBreakdown(plotIndex: number): {
+	queueCount: number,
+	activeCount: number,
+	countersSummary: string,
+	statesSummary: string,
+}
+	local qState = plotQueues[plotIndex]
+	if not qState then
+		return {
+			queueCount = 0,
+			activeCount = 0,
+			countersSummary = "K1:Kosong",
+			statesSummary = "Kosong",
+		}
+	end
+
+	local counterParts: { string } = {}
+	for cIdx = 1, 3 do
+		local cRec = CustomerService.getCounterCustomer(plotIndex, cIdx)
+		if cRec then
+			table.insert(
+				counterParts,
+				string.format("K%d:%s/%s", cIdx, tostring(cRec.state or "?"), tostring(cRec.serviceId or "?"))
+			)
+		elseif cIdx == 1 then
+			table.insert(counterParts, "K1:Kosong")
+		end
+	end
+
+	local activeCount = 0
+	local byState: { [string]: number } = {}
+	for _, rt in pairs(qState.customers) do
+		activeCount += 1
+		local st = tostring(rt.record.state or "UNKNOWN")
+		byState[st] = (byState[st] or 0) + 1
+	end
+
+	local stateKeys: { string } = {}
+	for st in pairs(byState) do
+		table.insert(stateKeys, st)
+	end
+	table.sort(stateKeys)
+
+	local stateParts: { string } = {}
+	for _, st in ipairs(stateKeys) do
+		table.insert(stateParts, string.format("%s:%d", st, byState[st]))
+	end
+
+	return {
+		queueCount = #qState.queueOrder,
+		activeCount = activeCount,
+		countersSummary = table.concat(counterParts, ", "),
+		statesSummary = if #stateParts > 0 then table.concat(stateParts, ", ") else "Kosong",
+	}
+end
+
 function CustomerService.clearPlotCustomers(plotIndex: number, pauseSpawnSec: number?)
+	pendingStoryCustomers[plotIndex] = nil
+	clearAllPlotSeatNpcOccupants(plotIndex)
 	local qState = plotQueues[plotIndex]
 	if not qState then
 		return
 	end
-	for cId in pairs(qState.customers) do
+	qState.clearEpoch += 1
+	for cId, rt in pairs(qState.customers) do
+		Invitations.release(rt.invitedFrom)
 		fireAll("CustomerRemoved", { plotIndex = plotIndex, id = cId })
 	end
 	table.clear(qState.customers)
 	table.clear(qState.queueOrder)
 	table.clear(qState.seatOccupant)
 	table.clear(qState.counterCustomerId)
+	clearAllPlotSeatNpcOccupants(plotIndex)
 	if typeof(pauseSpawnSec) == "number" and pauseSpawnSec > 0 then
 		qState.nextSpawnAt = os.clock() + pauseSpawnSec
 	end
@@ -1398,6 +2220,7 @@ function CustomerService.dismissCustomersOnLoketClosed(plotIndex: number): numbe
 	if not qState then
 		return 0
 	end
+	qState.clearEpoch += 1
 	local now = os.clock()
 	local dismissed = 0
 	for _, rt in pairs(qState.customers) do
@@ -1419,6 +2242,7 @@ function CustomerService.dismissCustomersOnLoketClosed(plotIndex: number): numbe
 	table.clear(qState.queueOrder)
 	table.clear(qState.seatOccupant)
 	table.clear(qState.counterCustomerId)
+	clearAllPlotSeatNpcOccupants(plotIndex)
 
 	local playerData = EconomyService.getPlayerData(qState.owner)
 	if playerData then
@@ -1444,7 +2268,559 @@ export type SpawnTestCustomerOptions = {
 	immediate: boolean?,
 	replaceCounter: boolean?,
 	pauseAutoSpawnSec: number?,
+	specialId: string?,
+	displayName: string?,
+	greeting: string?,
+	appearanceSeed: number?,
+	invitedFrom: string?,
+	invitedOrigin: Vector3?,
+	missionId: string?,
+	overchangeTrait: OverchangeTrait?,
+	underchangeTrait: UnderchangeTrait?,
+	mediaType: CustomerMediaType?,
+	forceAmbiguous: boolean?,
+	idpel: string?,
+	dayIndex: number?,
+	totalServed: number?,
+	adaptiveSkill: number?,
+	isFirst: boolean?,
 }
+
+function CustomerService.isPlotRollingDoorClosed(plotIndex: number): boolean
+	return isPlotRollingDoorClosed(plotIndex)
+end
+
+function CustomerService.isPlotEntryBlocked(plotIndex: number): boolean
+	return isPlotEntryBlocked(plotIndex)
+end
+
+function CustomerService.getOwnerTiredLevel(plotIndex: number): number
+	local qState = plotQueues[plotIndex]
+	if not qState then
+		return 0
+	end
+	local pd = EconomyService.getPlayerData(qState.owner)
+	return resolveOwnerTiredLevel(qState.owner, pd)
+end
+
+local function resolvePlotCustomerRuntime(
+	plotIndex: number,
+	customerIdOrCounter: string | number
+): (PlotQueueState?, PlotCustomerRuntime?, number?)
+	local qState = plotQueues[plotIndex]
+	if not qState then
+		return nil, nil, nil
+	end
+	if typeof(customerIdOrCounter) == "number" then
+		local cIdx = math.floor(customerIdOrCounter)
+		local cId = qState.counterCustomerId[cIdx]
+		local rt = if cId then qState.customers[cId] else nil
+		return qState, rt, cIdx
+	elseif typeof(customerIdOrCounter) == "string" then
+		local rt = qState.customers[customerIdOrCounter]
+		return qState, rt, if rt then rt.record.counterIndex else nil
+	end
+	return qState, nil, nil
+end
+
+function CustomerService.getCustomerTraits(
+	plotIndex: number,
+	customerIdOrCounter: string | number
+): {
+	customerId: string,
+	overchangeTrait: OverchangeTrait,
+	underchangeTrait: UnderchangeTrait,
+	adminFeeProtested: boolean,
+}?
+	local _, rt = resolvePlotCustomerRuntime(plotIndex, customerIdOrCounter)
+	if not rt then
+		return nil
+	end
+	return {
+		customerId = rt.record.id,
+		overchangeTrait = rt.overchangeTrait,
+		underchangeTrait = rt.underchangeTrait,
+		adminFeeProtested = rt.adminFeeProtested,
+	}
+end
+
+function CustomerService.emitCustomerReaction(
+	plotIndex: number,
+	customerIdOrCounter: string | number,
+	reaction: CustomerReactionCode | string,
+	message: string,
+	extra: { [string]: any }?
+): boolean
+	local qState, rt, cIdx = resolvePlotCustomerRuntime(plotIndex, customerIdOrCounter)
+	local custId: string? = if rt then rt.record.id elseif typeof(customerIdOrCounter) == "string" then customerIdOrCounter else nil
+	if not qState or not custId or custId == "" then
+		return false
+	end
+	local payload: { [string]: any } = {
+		customerId = custId,
+		reaction = reaction,
+		message = message,
+	}
+	if typeof(extra) == "table" then
+		for k, v in pairs(extra) do
+			if payload[k] == nil then
+				payload[k] = v
+			end
+		end
+	end
+	fireFX(nil, "customer_reaction", plotIndex, cIdx or 1, payload)
+	return true
+end
+
+function CustomerService.clearCustomerReaction(plotIndex: number, customerIdOrCounter: string | number): boolean
+	local qState, rt, cIdx = resolvePlotCustomerRuntime(plotIndex, customerIdOrCounter)
+	local custId: string? = if rt then rt.record.id elseif typeof(customerIdOrCounter) == "string" then customerIdOrCounter else nil
+	if not qState or not custId or custId == "" then
+		return false
+	end
+	fireFX(nil, "customer_reaction_clear", plotIndex, cIdx or 1, {
+		customerId = custId,
+	})
+	return true
+end
+
+function CustomerService.updateOrderTotalWithAdmin(
+	plotIndex: number,
+	counterIndex: number,
+	nominalPokok: number,
+	loketAdmin: number
+): boolean
+	local qState, rt = resolvePlotCustomerRuntime(plotIndex, counterIndex)
+	if not qState or not rt then
+		return false
+	end
+	local playerData = EconomyService.getPlayerData(qState.owner)
+	local newTotal = math.max(0, math.floor(nominalPokok + loketAdmin))
+	rt.record.order.totalBill = newTotal
+	if tostring(rt.record.order.paymentMethod):lower() == "qris" then
+		rt.record.order.paidAmount = newTotal
+		rt.record.order.expectedChange = 0
+		rt.tenderedNotes = {}
+	elseif playerData then
+		local arch = (CustomersConfig :: any).Archetypes[rt.record.archetypeId]
+			or FALLBACK_M2_ARCHETYPES[rt.record.archetypeId]
+			or (CustomersConfig :: any).Archetypes.ibu_token
+		local allowShort = (playerData.tutorialsCompleted or 0) >= 2
+		local paidAmt, expChange, notes = choosePaymentForOrder(newTotal, playerData, arch, allowShort)
+		rt.record.order.paidAmount = paidAmt
+		rt.record.order.expectedChange = expChange
+		rt.tenderedNotes = notes
+		rt.origCashPaid = paidAmt
+		rt.origCashChange = expChange
+		rt.origTenderedNotes = table.clone(notes)
+	end
+	fireAll("CustomerUpdated", serializeRecord(plotIndex, rt))
+	return true
+end
+
+function CustomerService.walkoutCounterCustomer(
+	plotIndex: number,
+	counterIndex: number,
+	customLine: string?,
+	penalizeRep: boolean?
+): (boolean, string?)
+	local qState, rt = resolvePlotCustomerRuntime(plotIndex, counterIndex)
+	if not qState or not rt then
+		return false, "Tidak ada pelanggan di meja tersebut."
+	end
+	local cId = rt.record.id
+	local line = if typeof(customLine) == "string" and customLine ~= ""
+		then customLine
+		else "Busyet biaya adminnya kemahalan! Saya bayar di tempat lain aja deh!"
+	rt.angryLine = line
+
+	CustomerService.emitCustomerReaction(plotIndex, cId, "admin_walkout", line, {
+		repLoss = if penalizeRep == true then 1 else 0,
+	})
+
+	if qState.counterCustomerId[counterIndex] == cId then
+		qState.counterCustomerId[counterIndex] = nil
+	end
+	local leaveDur = computeExitLeaveDuration(qState, rt)
+	releaseCustomerSeat(qState, rt)
+
+	rt.record.state = "LEAVING_ANGRY"
+	rt.record.nodeType = "none"
+	rt.record.counterIndex = nil
+	rt.removeAt = os.clock() + leaveDur
+
+	DisruptionService.clearCounterDisruptions(plotIndex, counterIndex)
+	for _, cb in ipairs(counterAbortedListeners) do
+		task.spawn(cb, plotIndex, counterIndex, cId)
+	end
+
+	if penalizeRep == true and not rt.isFraud then
+		EconomyService.penalizeAngryLeave(qState.owner)
+		EconomyService.syncState(qState.owner, plotIndex)
+	end
+
+	fireAll("CustomerUpdated", serializeRecord(plotIndex, rt))
+	if #qState.queueOrder == 0 and not isPlotEntryBlocked(plotIndex) then
+		qState.nextSpawnAt = math.min(qState.nextSpawnAt, os.clock() + 1.8)
+	end
+	promoteNextInQueue(qState)
+	return true, line
+end
+
+function CustomerService.evaluateAdminFeeReaction(
+	plotIndex: number,
+	counterIndex: number,
+	feeTier: string,
+	loketAdmin: number?,
+	_baseAdmin: number?,
+	autoApplyWalkout: boolean?
+): {
+	outcome: "ok" | "protest" | "walkout",
+	reaction: CustomerReactionCode?,
+	message: string?,
+	tipMult: number,
+	repDelta: number,
+	repAlreadyApplied: boolean,
+	walkedOut: boolean,
+}
+	local qState, rt = resolvePlotCustomerRuntime(plotIndex, counterIndex)
+	if not qState or not rt then
+		return {
+			outcome = "ok",
+			reaction = nil,
+			message = nil,
+			tipMult = 1.0,
+			repDelta = 0,
+			repAlreadyApplied = false,
+			walkedOut = false,
+		}
+	end
+	local playerData = EconomyService.getPlayerData(qState.owner)
+	local isTutorial = playerData ~= nil and (playerData.tutorialsCompleted or 0) == 0
+	local tier = string.lower(tostring(feeTier or "wajar"))
+	local feeStr = if typeof(loketAdmin) == "number" and loketAdmin > 0 then formatRupiahShort(loketAdmin) else "segini"
+
+	if not isTutorial and (tier == "kemahalan" or tier == "overpriced" or tier == "too_high") then
+		if rng:NextNumber() < 0.55 then
+			local msg = string.format("Busyet admin %s kemahalan Bang! Saya bayar di tempat lain aja!", feeStr)
+			local applied = false
+			if autoApplyWalkout ~= false then
+				CustomerService.walkoutCounterCustomer(plotIndex, counterIndex, msg, true)
+				applied = true
+			else
+				CustomerService.emitCustomerReaction(plotIndex, rt.record.id, "admin_walkout", msg, { repLoss = 1 })
+			end
+			return {
+				outcome = "walkout",
+				reaction = "admin_walkout",
+				message = msg,
+				tipMult = 0,
+				repDelta = -1,
+				repAlreadyApplied = applied,
+				walkedOut = true,
+			}
+		else
+			local msg = string.format("Admin %s mahal amat ya... terpaksa deh lagi butuh cepat.", feeStr)
+			rt.adminFeeProtested = true
+			rt.archetypeTipMult = 0
+			CustomerService.emitCustomerReaction(plotIndex, rt.record.id, "admin_complain", msg)
+			return {
+				outcome = "protest",
+				reaction = "admin_complain",
+				message = msg,
+				tipMult = 0,
+				repDelta = 0,
+				repAlreadyApplied = false,
+				walkedOut = false,
+			}
+		end
+	elseif not isTutorial and (tier == "agak_mahal" or tier == "mahal" or tier == "high") then
+		if rng:NextNumber() < 0.25 then
+			local msg = string.format("Waduh, biaya admin %s lumayan mahal ya di sini...", feeStr)
+			rt.adminFeeProtested = true
+			rt.archetypeTipMult = 0
+			CustomerService.emitCustomerReaction(plotIndex, rt.record.id, "admin_complain", msg)
+			return {
+				outcome = "protest",
+				reaction = "admin_complain",
+				message = msg,
+				tipMult = 0,
+				repDelta = 0,
+				repAlreadyApplied = false,
+				walkedOut = false,
+			}
+		end
+	end
+
+	return {
+		outcome = "ok",
+		reaction = nil,
+		message = nil,
+		tipMult = if rt.adminFeeProtested then 0 else rt.archetypeTipMult,
+		repDelta = 0,
+		repAlreadyApplied = false,
+		walkedOut = false,
+	}
+end
+
+function CustomerService.notifyWrongIdpelTarget(
+	plotIndex: number,
+	counterIndex: number,
+	wrongTargetName: string?
+): { customerId: string, message: string, patienceLeft: number }?
+	local qState, rt = resolvePlotCustomerRuntime(plotIndex, counterIndex)
+	if not qState or not rt then
+		return nil
+	end
+	local otherName = if typeof(wrongTargetName) == "string" and wrongTargetName ~= ""
+		then wrongTargetName
+		else "orang lain"
+	local msg = string.format(
+		"Lho Mas/Mbak, kok struknya atas nama %s?! Nomor saya kan %s!",
+		otherName,
+		tostring(rt.record.order.idpel)
+	)
+	rt.record.patience = math.max(8, rt.record.patience - 10)
+	CustomerService.emitCustomerReaction(plotIndex, rt.record.id, "wrong_idpel_reject", msg)
+	fireAll("CustomerUpdated", serializeRecord(plotIndex, rt))
+	return {
+		customerId = rt.record.id,
+		message = msg,
+		patienceLeft = rt.record.patience,
+	}
+end
+
+function CustomerService.evaluateChangeReaction(
+	plotIndex: number,
+	counterIndex: number,
+	expectedChange: number,
+	givenChange: number,
+	opts: { autoEmitBubble: boolean?, updateRemainingChangeOnDemand: boolean? }?
+): {
+	outcome: "exact" | "overchange_honest" | "overchange_keep" | "underchange_chill" | "underchange_annoyed" | "underchange_demand",
+	reaction: CustomerReactionCode?,
+	trait: string,
+	diff: number,
+	shortfall: number,
+	excess: number,
+	returnedExcess: number,
+	lostExcess: number,
+	repDelta: number,
+	holdDrawerOpen: boolean,
+	remainingChange: number,
+	message: string,
+}
+	local _, rt = resolvePlotCustomerRuntime(plotIndex, counterIndex)
+	local overTrait: OverchangeTrait = if rt then rt.overchangeTrait else "jujur"
+	local underTrait: UnderchangeTrait = if rt then rt.underchangeTrait else "santai"
+	local autoEmit = (opts == nil) or (opts.autoEmitBubble ~= false)
+	local expVal = math.max(0, math.floor(expectedChange + 0.5))
+	local givVal = math.max(0, math.floor(givenChange + 0.5))
+
+	if givVal == expVal then
+		if autoEmit and rt then
+			CustomerService.clearCustomerReaction(plotIndex, rt.record.id)
+		end
+		return {
+			outcome = "exact",
+			reaction = nil,
+			trait = overTrait,
+			diff = 0,
+			shortfall = 0,
+			excess = 0,
+			returnedExcess = 0,
+			lostExcess = 0,
+			repDelta = 0,
+			holdDrawerOpen = false,
+			remainingChange = 0,
+			message = "",
+		}
+	elseif givVal > expVal then
+		local excess = givVal - expVal
+		if overTrait == "jujur" then
+			local msg = string.format(
+				"Eh Mas/Mbak, kembaliannya kelebihan %s! Ini saya balikin selisihnya ya.",
+				formatRupiahShort(excess)
+			)
+			if autoEmit and rt then
+				CustomerService.emitCustomerReaction(plotIndex, rt.record.id, "overchange_honest", msg, {
+					diff = excess,
+				})
+			end
+			return {
+				outcome = "overchange_honest",
+				reaction = "overchange_honest",
+				trait = "jujur",
+				diff = excess,
+				shortfall = 0,
+				excess = excess,
+				returnedExcess = excess,
+				lostExcess = 0,
+				repDelta = 0,
+				holdDrawerOpen = false,
+				remainingChange = 0,
+				message = msg,
+			}
+		else
+			local msg = "Makasih banyak ya! Pas banget rezeki hari ini, permisi~"
+			if autoEmit and rt then
+				CustomerService.emitCustomerReaction(plotIndex, rt.record.id, "overchange_keep", msg, {
+					diff = excess,
+				})
+			end
+			return {
+				outcome = "overchange_keep",
+				reaction = "overchange_keep",
+				trait = "aji_mumpung",
+				diff = excess,
+				shortfall = 0,
+				excess = excess,
+				returnedExcess = 0,
+				lostExcess = excess,
+				repDelta = 0,
+				holdDrawerOpen = false,
+				remainingChange = 0,
+				message = msg,
+			}
+		end
+	else
+		local shortfall = expVal - givVal
+		if shortfall > 5000 or underTrait == "tegas" then
+			local msg = string.format(
+				"Masih kurang %s lagi nih, pas-in dulu dong kembaliannya!",
+				formatRupiahShort(shortfall)
+			)
+			if rt and ((opts == nil) or (opts.updateRemainingChangeOnDemand ~= false)) and givVal > 0 then
+				rt.record.order.expectedChange = shortfall
+				fireAll("CustomerUpdated", serializeRecord(plotIndex, rt))
+			end
+			if autoEmit and rt then
+				CustomerService.emitCustomerReaction(plotIndex, rt.record.id, "underchange_demand", msg, {
+					diff = -shortfall,
+					remainingChange = shortfall,
+				})
+			end
+			return {
+				outcome = "underchange_demand",
+				reaction = "underchange_demand",
+				trait = underTrait,
+				diff = -shortfall,
+				shortfall = shortfall,
+				excess = 0,
+				returnedExcess = 0,
+				lostExcess = 0,
+				repDelta = 0,
+				holdDrawerOpen = true,
+				remainingChange = shortfall,
+				message = msg,
+			}
+		elseif shortfall <= 2000 and underTrait == "santai" then
+			local msg = string.format("Kurang %s doang nggak apa-apa deh, santai aja.", formatRupiahShort(shortfall))
+			if autoEmit and rt then
+				CustomerService.emitCustomerReaction(plotIndex, rt.record.id, "underchange_chill", msg, {
+					diff = -shortfall,
+				})
+			end
+			return {
+				outcome = "underchange_chill",
+				reaction = "underchange_chill",
+				trait = "santai",
+				diff = -shortfall,
+				shortfall = shortfall,
+				excess = 0,
+				returnedExcess = 0,
+				lostExcess = 0,
+				repDelta = 0,
+				holdDrawerOpen = false,
+				remainingChange = 0,
+				message = msg,
+			}
+		else
+			local repLoss = if shortfall >= 4000 then 4 elseif shortfall >= 2500 then 3 else 2
+			local msg = string.format(
+				"Hitung kembalian kok kurang %s sih! Lain kali yang teliti ya.",
+				formatRupiahShort(shortfall)
+			)
+			if rt then
+				rt.archetypeTipMult = 0
+			end
+			if autoEmit and rt then
+				CustomerService.emitCustomerReaction(plotIndex, rt.record.id, "underchange_annoyed", msg, {
+					diff = -shortfall,
+					repLoss = repLoss,
+				})
+			end
+			return {
+				outcome = "underchange_annoyed",
+				reaction = "underchange_annoyed",
+				trait = underTrait,
+				diff = -shortfall,
+				shortfall = shortfall,
+				excess = 0,
+				returnedExcess = 0,
+				lostExcess = 0,
+				repDelta = -repLoss,
+				holdDrawerOpen = false,
+				remainingChange = 0,
+				message = msg,
+			}
+		end
+	end
+end
+
+function CustomerService.clarifyCounterCustomerIdpel(
+	plotIndex: number,
+	counterIndex: number
+): (boolean, { customerId: string, clarifyLine: string, cleanIdpel: string, mediaType: string }?)
+	local qState, rt = resolvePlotCustomerRuntime(plotIndex, counterIndex)
+	if not qState or not rt then
+		return false, nil
+	end
+	local rec = rt.record
+	local cleanDigits = string.gsub(tostring(rec.order.idpel or ""), "%D", "")
+	local meta = rt.ppobMeta
+	if not meta then
+		meta = buildPPOBCustomerMeta(rec.order, rec.displayName, EconomyService.getPlayerData(qState.owner), rt.appearanceSeed or 1, 1, false, nil)
+		rt.ppobMeta = meta
+	end
+	meta.clarified = true
+	local clarifyLine = meta.clarifyLine
+	CustomerService.emitCustomerReaction(plotIndex, rec.id, "clarify_idpel", clarifyLine, {
+		mediaType = meta.mediaType,
+	})
+	fireAll("CustomerUpdated", serializeRecord(plotIndex, rt))
+	return true, {
+		customerId = rec.id,
+		clarifyLine = clarifyLine,
+		cleanIdpel = cleanDigits,
+		mediaType = meta.mediaType,
+	}
+end
+
+function CustomerService.queueStoryCustomer(plotIndex: number, opts: StoryCustomerRequest): boolean
+	local qState = plotQueues[plotIndex]
+	if not qState or typeof(opts) ~= "table" or typeof(opts.archetypeId) ~= "string" or opts.archetypeId == "" then
+		return false
+	end
+	local cfgArchs = (CustomersConfig :: any).Archetypes
+	local arch = (cfgArchs and cfgArchs[opts.archetypeId]) or FALLBACK_M2_ARCHETYPES[opts.archetypeId]
+	if not arch then
+		return false
+	end
+	pendingStoryCustomers[plotIndex] = {
+		archetypeId = opts.archetypeId,
+		displayName = if typeof(opts.displayName) == "string" and opts.displayName ~= "" then opts.displayName else nil,
+		greeting = if typeof(opts.greeting) == "string" and opts.greeting ~= "" then opts.greeting else nil,
+		missionId = if typeof(opts.missionId) == "string" and opts.missionId ~= "" then opts.missionId else nil,
+	}
+	return true
+end
+
+function CustomerService.clearStoryCustomerQueue(plotIndex: number)
+	pendingStoryCustomers[plotIndex] = nil
+end
+
+CustomerService.spawnStoryCustomer = CustomerService.queueStoryCustomer
 
 function CustomerService.spawnTestCustomer(
 	plotIndex: number,
@@ -1547,7 +2923,9 @@ function CustomerService.spawnTestCustomer(
 
 	local order: Types.TransactionOrder = {
 		serviceId = chosenSvc.id :: Types.ServiceId,
-		idpel = generateIdpel(chosenSvc.idpelPrefix, chosenSvc.idpelLength),
+		idpel = if typeof(opts.idpel) == "string" and opts.idpel ~= ""
+			then opts.idpel
+			else generateIdpel(chosenSvc.idpelPrefix, chosenSvc.idpelLength),
 		billCount = billCount,
 		unitAmount = unitAmount,
 		totalBill = totalBill,
@@ -1565,11 +2943,47 @@ function CustomerService.spawnTestCustomer(
 	local greetings = if typeof(arch.greetings) == "table" and #arch.greetings > 0 then arch.greetings else { "Halo Bang, mau transaksi PPOB!" }
 	local displayName = names[((qState.seq - 1) % #names) + 1]
 	local greeting = greetings[((qState.seq - 1) % #greetings) + 1]
+	local happyLine: string? = nil
+	local angryLine: string? = nil
+	local specialSpec = Neighbourhood.getSpecialCustomer(opts.specialId)
+	if specialSpec then
+		displayName = specialSpec.names[((qState.seq - 1) % #specialSpec.names) + 1]
+		greeting = specialSpec.greetings[((qState.seq - 1) % #specialSpec.greetings) + 1]
+		happyLine = specialSpec.happyLines[((qState.seq - 1) % #specialSpec.happyLines) + 1]
+		angryLine = specialSpec.angryLines[((qState.seq - 1) % #specialSpec.angryLines) + 1]
+	end
+	if typeof(opts.displayName) == "string" and opts.displayName ~= "" then
+		displayName = opts.displayName
+	end
+	if typeof(opts.greeting) == "string" and opts.greeting ~= "" then
+		greeting = opts.greeting
+	end
 
 	local acLv = tonumber((playerData.upgrades :: any).ac_level) or 0
 	local acCfg = (UpgradesConfig :: any).ac_level
 	local acTier = acCfg and acCfg.tiers and (acCfg.tiers[acLv] or acCfg.tiers[0])
-	local patienceMax = math.max(90, tonumber(arch.patienceMax) or 90)
+	local pMinTest = tonumber(arch.patienceMin) or 58
+	local pMaxTest = tonumber(arch.patienceMax) or 78
+	local rawTestPatience = rng:NextInteger(pMinTest, math.max(pMinTest, pMaxTest))
+	local nightStTest = EconomyService.getNightState(qState.owner)
+	local testDay = if typeof(opts.dayIndex) == "number"
+		then math.max(1, math.floor(opts.dayIndex))
+		else math.max(1, (tonumber(nightStTest.totalNightsSlept) or 0) + 1)
+	local testServed = if typeof(opts.totalServed) == "number"
+		then math.max(0, math.floor(opts.totalServed))
+		else math.max(tonumber(playerData.totalCustomersServed) or 0, tonumber(playerData.tutorialsCompleted) or 0)
+	local testSkill = if typeof(opts.adaptiveSkill) == "number"
+		then opts.adaptiveSkill
+		else EconomyService.getAdaptiveSkill(qState.owner)
+	local testComplex = (order.billCount > 1) or (order.serviceId == "transfer_bank") or (order.serviceId == "paket_cod")
+	local patienceMax = CustomersConfig.computeAdaptivePatience({
+		basePatience = rawTestPatience,
+		dayIndex = testDay,
+		totalServed = testServed,
+		adaptiveSkill = testSkill,
+		isFirst = opts.isFirst == true,
+		isComplexOrder = testComplex,
+	})
 	local drainRate = (acTier and acTier.patienceDrainMult) or 1.0
 	local fraudHint = if isFraud then (arch.fraudHint or "Terindikasi kasbon / bukti transfer editan!") else nil
 
@@ -1604,7 +3018,33 @@ function CustomerService.spawnTestCustomer(
 		then math.max(rawTestTipMult, CustomersConfig.VIPTipMult or 2.5)
 		else rawTestTipMult
 
+	local testAppearanceSeed = if typeof(opts.appearanceSeed) == "number"
+		then math.abs(math.floor(opts.appearanceSeed))
+		else pickDistinctAppearanceSeed(qState)
+	local defOverTrait, defUnderTrait = rollCustomerTraits(arch, false)
+	local testOverTrait: OverchangeTrait = if opts.overchangeTrait == "jujur" or opts.overchangeTrait == "aji_mumpung"
+		then opts.overchangeTrait
+		else defOverTrait
+	local testUnderTrait: UnderchangeTrait = if opts.underchangeTrait == "santai"
+			or opts.underchangeTrait == "kecewa"
+			or opts.underchangeTrait == "tegas"
+		then opts.underchangeTrait
+		else defUnderTrait
+	local testPpobMeta = buildPPOBCustomerMeta(order, displayName, playerData, testAppearanceSeed, qState.seq, false, opts :: any)
 	local rt: PlotCustomerRuntime = {
+		spawnedAt = if opts.immediate == true then nil else workspace:GetServerTimeNow(),
+		invitedFrom = if typeof(opts.invitedFrom) == "string" and opts.invitedFrom ~= "" then opts.invitedFrom else nil,
+		invitedOrigin = if typeof(opts.invitedOrigin) == "Vector3" then opts.invitedOrigin else nil,
+		approachPoints = nil,
+		appearanceSeed = testAppearanceSeed,
+		specialId = if specialSpec then specialSpec.id else nil,
+		happyLine = happyLine,
+		angryLine = angryLine,
+		missionId = if typeof(opts.missionId) == "string" and opts.missionId ~= "" then opts.missionId else nil,
+		overchangeTrait = testOverTrait,
+		underchangeTrait = testUnderTrait,
+		adminFeeProtested = false,
+		ppobMeta = testPpobMeta,
 		record = record,
 		archetypeTipMult = resolvedTestTipMult,
 		usedManualIdpel = false,
@@ -1667,14 +3107,14 @@ function CustomerService.spawnTestCustomer(
 		else
 			record.state = "APPROACHING_COUNTER"
 			local spot = getCustomerSpot(qState.plotIndex, targetCounter)
-			rt.arriveAt = now + math.min(0.85, computeWalkSeconds(plot, "SpawnPoint", spot))
+			rt.arriveAt = now + Route.arrival(plot, spot, customerId)
 		end
 		updateCounterPrompt(qState, targetCounter)
 	else
 		table.insert(qState.queueOrder, customerId)
 		local seatingLevel = tonumber((playerData.upgrades :: any).seating_level) or 0
 		local availableSeats = PlotService.getAvailableSeatNodes(qState.plotIndex, seatingLevel)
-		local freeSeat = if #availableSeats > 0 then findFreeSeatIndex(qState, #availableSeats) else nil
+		local freeSeat = if #availableSeats > 0 then findFreeSeatIndex(qState, availableSeats) else nil
 		if freeSeat then
 			qState.seatOccupant[freeSeat] = customerId
 			rt.seatIndex = freeSeat
@@ -1682,7 +3122,8 @@ function CustomerService.spawnTestCustomer(
 			record.nodeType = "seat"
 			record.nodeIndex = freeSeat
 			record.state = "QUEUING_SEATED"
-			rt.arriveAt = if opts.immediate == true then nil else (now + 0.85)
+			setPlotSeatNpcOccupant(qState.plotIndex, freeSeat, customerId)
+			rt.arriveAt = if opts.immediate == true then nil else now + Route.arrival(plot, availableSeats[freeSeat], customerId)
 		else
 			local standIdx = 0
 			for _, qId in ipairs(qState.queueOrder) do
@@ -1694,7 +3135,36 @@ function CustomerService.spawnTestCustomer(
 			record.nodeType = "queue"
 			record.nodeIndex = math.max(1, standIdx)
 			record.state = "QUEUING_STANDING"
-			rt.arriveAt = if opts.immediate == true then nil else (now + 0.85)
+			rt.arriveAt = if opts.immediate == true then nil else now + Route.arrival(plot, getQueueNodePart(plot, record.nodeIndex), customerId)
+		end
+	end
+
+	if rt.invitedOrigin and plot and opts.immediate ~= true then
+		local tgtPart: BasePart? = nil
+		if record.nodeType == "counter" and record.counterIndex then
+			tgtPart = getCustomerSpot(qState.plotIndex, record.counterIndex)
+		elseif record.nodeType == "seat" and rt.seatIndex then
+			local seatingLevel = tonumber((playerData.upgrades :: any).seating_level) or 0
+			local availableSeats = PlotService.getAvailableSeatNodes(qState.plotIndex, seatingLevel)
+			tgtPart = availableSeats[rt.seatIndex]
+		elseif record.nodeType == "queue" and record.nodeIndex > 0 then
+			tgtPart = getQueueNodePart(plot, record.nodeIndex)
+		end
+		if tgtPart then
+			local spawnEpoch = qState.clearEpoch
+			qState.isSpawning = true
+			local okPath, pts = pcall(Route.fromConversation, plot, rt.invitedOrigin, tgtPart.Position, customerId, 0)
+			qState.isSpawning = false
+			if plotQueues[plotIndex] ~= qState or qState.clearEpoch ~= spawnEpoch or qState.customers[customerId] ~= rt then
+				return nil, "Plot berubah saat menghitung jalur undangan."
+			end
+			local freshNow = os.clock()
+			record.createdAt = freshNow
+			rt.lastPatienceBroadcastAt = freshNow
+			if okPath and typeof(pts) == "table" and #pts >= 2 then
+				rt.approachPoints = pts
+				rt.arriveAt = freshNow + Route.pathDuration(pts)
+			end
 		end
 	end
 
@@ -1742,13 +3212,14 @@ function CustomerService.spawnVIPCustomer(plotIndex: number): (boolean, string?)
 	EconomyService.sendToast(
 		qState.owner,
 		"info",
-		string.format("★ Pelanggan VIP %s datang ke loketmu! Komisi ×3 & tip ×2.5 menanti!", tostring(payload.displayName))
+		string.format("Tamu langganan besar %s datang ke loketmu! Layani dengan ramah ya.", tostring(payload.displayName))
 	)
 	return true, tostring(payload.id)
 end
 
 function CustomerService.registerPlot(plotIndex: number, owner: any)
 	local isSynth = isSyntheticOwner(owner)
+	if not isSynth and isRealPlayer(owner) then Opening.register(plotIndex, owner) end
 	plotQueues[plotIndex] = {
 		plotIndex = plotIndex,
 		owner = owner,
@@ -1759,6 +3230,10 @@ function CustomerService.registerPlot(plotIndex: number, owner: any)
 		nextSpawnAt = os.clock() + (CustomersConfig.FirstSpawnDelaySec or 1.0),
 		seq = 0,
 		spawnedCount = 0,
+		isSpawning = false,
+		clearEpoch = 0,
+		nextTiredQuipAt = 0,
+		wasRollingDoorClosed = isPlotRollingDoorClosed(plotIndex),
 		hasOwnerEnteredLoket = isSynth,
 		hasCompletedSessionTx = isSynth,
 	}
@@ -1767,10 +3242,16 @@ function CustomerService.registerPlot(plotIndex: number, owner: any)
 end
 
 function CustomerService.unregisterPlot(plotIndex: number)
+	pendingStoryCustomers[plotIndex] = nil
+	clearAllPlotSeatNpcOccupants(plotIndex)
+	Invitations.clear(plotIndex)
+	Opening.remove(plotIndex)
 	local qState = plotQueues[plotIndex]
 	if not qState then
 		return
 	end
+	qState.clearEpoch += 1
+	qState.isSpawning = false
 	for cId in pairs(qState.customers) do
 		fireAll("CustomerRemoved", { plotIndex = plotIndex, id = cId })
 	end
@@ -1784,6 +3265,71 @@ function CustomerService.sendSnapshotToPlayer(player: Player)
 			fireOne(player, "CustomerSpawned", serializeRecord(plotIndex, rt))
 		end
 	end
+end
+
+local function computePlotTrafficWindow(
+	qState: PlotQueueState,
+	playerData: Types.PlayerData,
+	opening: number,
+	graceActive: boolean
+): (number, number, number)
+	local signLv = tonumber((playerData.upgrades :: any).sign_level) or 0
+	local counters = #getUnlockedCounterList(playerData)
+	local score = playerData.reputation + signLv * 4 + (counters - 1) * 10
+	local tier = OpeningConfig.traffic[1]
+	for _, candidate in OpeningConfig.traffic do
+		if score >= candidate.score then
+			tier = candidate
+		end
+	end
+	local limit = if opening == 4 then 1 elseif graceActive then 2 else tier.capacity
+	local busy = #qState.queueOrder
+	for _, id in pairs(qState.counterCustomerId) do
+		if id then
+			busy += 1
+		end
+	end
+	local signCfg = (UpgradesConfig :: any).sign_level
+	local signTier = signCfg and signCfg.tiers and (signCfg.tiers[signLv] or signCfg.tiers[0])
+	local signMult = (signTier and signTier.spawnMult) or 1.0
+	local worldMult = WorldCycleService.getSpawnRateMultiplier()
+	local eventTrafficMult = EventService.getBillTrafficMult()
+	local counterBonus = 1 + (counters - 1) * 0.25
+	local totalSpawnMult = signMult * worldMult * counterBonus * eventTrafficMult
+	local baseInt = CustomersConfig.BaseSpawnIntervalSec or 5.2
+	local minInt = math.max(
+		1.35,
+		(CustomersConfig.MinSpawnIntervalSec or 3.5) / math.max(1, counterBonus * math.max(1, eventTrafficMult))
+	)
+	local interval = math.max(minInt, baseInt / math.max(0.2, totalSpawnMult))
+	local regularInterval = math.max(interval, tier.interval)
+	return limit, busy, regularInterval
+end
+
+local function tryFulfillInvitationNow(plotIndex: number)
+	local qState = plotQueues[plotIndex]
+	if not qState or qState.isSpawning or isPlotEntryBlocked(plotIndex) then
+		return
+	end
+	local opening = Opening.step(plotIndex)
+	if opening ~= 0 or Invitations.peek(plotIndex) == nil then
+		return
+	end
+	local playerData = EconomyService.getPlayerData(qState.owner)
+	if not playerData then
+		return
+	end
+	local now = os.clock()
+	local graceActive = isInitialGraceActive(qState)
+	local limit, busy, regularInterval = computePlotTrafficWindow(qState, playerData, opening, graceActive)
+	if busy >= limit then
+		return
+	end
+	-- Majukan jadwal spawn & slotBusyUntil SEBELUM spawnCustomerForPlot (ComputeAsync dapat yield)
+	local baseSlotTime = math.max(qState.nextSpawnAt, now)
+	qState.nextSpawnAt = baseSlotTime + regularInterval
+	Invitations.markSlotBusyUntil(plotIndex, qState.nextSpawnAt - 0.5)
+	spawnCustomerForPlot(qState)
 end
 
 local function stepPlot(qState: PlotQueueState, now: number, dt: number)
@@ -1800,30 +3346,70 @@ local function stepPlot(qState: PlotQueueState, now: number, dt: number)
 
 	local graceActive = isInitialGraceActive(qState)
 	local isClosed = PlotService.isRestMode(qState.plotIndex)
+	local rollingClosed = isPlotRollingDoorClosed(qState.plotIndex)
+	local isEntryBlocked = isClosed or rollingClosed
 
-	-- 1. Cek spawn pelanggan baru (berhenti otomatis saat mode TUTUP/ISTIRAHAT!)
-	if not isClosed and now >= qState.nextSpawnAt then
-		if not (graceActive and CustomerService.getActiveCustomerCount(qState.plotIndex) >= 2) then
-			spawnCustomerForPlot(qState)
+	if rollingClosed ~= qState.wasRollingDoorClosed then
+		qState.wasRollingDoorClosed = rollingClosed
+		if not rollingClosed and not isClosed then
+			promoteNextInQueue(qState)
+		else
+			for cIdx = 1, MAX_COUNTERS do
+				if PlotService.isCounterUnlocked(playerData.upgrades, cIdx) then
+					updateCounterPrompt(qState, cIdx)
+				end
+			end
 		end
-		local signLv = tonumber((playerData.upgrades :: any).sign_level) or 0
-		local signCfg = (UpgradesConfig :: any).sign_level
-		local signTier = signCfg and signCfg.tiers and (signCfg.tiers[signLv] or signCfg.tiers[0])
-		local signMult = (signTier and signTier.spawnMult) or 1.0
-		local worldMult = WorldCycleService.getSpawnRateMultiplier()
-		local eventTrafficMult = EventService.getBillTrafficMult()
-		local counterBonus = 1 + (#getUnlockedCounterList(playerData) - 1) * 0.25
-		local totalSpawnMult = signMult * worldMult * counterBonus * eventTrafficMult
-		local baseInt = CustomersConfig.BaseSpawnIntervalSec or 5.2
-		local minInt = math.max(1.35, (CustomersConfig.MinSpawnIntervalSec or 3.5) / math.max(1, counterBonus * math.max(1, eventTrafficMult)))
-		local interval = math.max(minInt, baseInt / math.max(0.2, totalSpawnMult))
-		qState.nextSpawnAt = now + interval
 	end
+
+	-- 1. Cek spawn pelanggan baru (berhenti otomatis saat mode TUTUP/ISTIRAHAT, Rolling Door tertutup, atau sedang pathfinding!)
+	local opening = Opening.step(qState.plotIndex)
+	if not isEntryBlocked and not qState.isSpawning and (opening == 0 or opening == 4) and now >= qState.nextSpawnAt then
+		local limit, busy, regularInterval = computePlotTrafficWindow(qState, playerData, opening, graceActive)
+		qState.nextSpawnAt = now + (if busy >= limit then 1 else regularInterval)
+		if busy < limit then
+			spawnCustomerForPlot(qState)
+			if plotQueues[qState.plotIndex] ~= qState then
+				return
+			end
+			now = os.clock()
+		end
+	end
+
+	local tiredLevel = resolveOwnerTiredLevel(qState.owner, playerData)
+	if tiredLevel > 0 and not isClosed and now >= qState.nextTiredQuipAt then
+		local quipTargetId: string? = nil
+		for cIdx = 1, MAX_COUNTERS do
+			local cId = qState.counterCustomerId[cIdx]
+			local rt = if cId then qState.customers[cId] else nil
+			if rt and rt.record.state ~= "APPROACHING_COUNTER" and rt.record.state ~= "LEAVING_HAPPY" and rt.record.state ~= "LEAVING_ANGRY" then
+				quipTargetId = cId
+				break
+			end
+		end
+		if not quipTargetId and #qState.queueOrder > 0 then
+			local firstQ = qState.queueOrder[1]
+			local qRt = qState.customers[firstQ]
+			if qRt and (not qRt.arriveAt or now >= qRt.arriveAt) then
+				quipTargetId = firstQ
+			end
+		end
+		if quipTargetId then
+			qState.nextTiredQuipAt = now + 16.5
+			local quip = TIRED_CASHIER_QUIPS[((qState.seq + math.floor(now)) % #TIRED_CASHIER_QUIPS) + 1]
+			CustomerService.emitCustomerReaction(qState.plotIndex, quipTargetId, "cashier_tired", quip)
+		end
+	end
+
+	local acLvLive = tonumber((playerData.upgrades :: any).ac_level) or 0
+	local acCfgLive = (UpgradesConfig :: any).ac_level
+	local acTierLive = acCfgLive and acCfgLive.tiers and (acCfgLive.tiers[acLvLive] or acCfgLive.tiers[0])
+	local acDrainMult = (acTierLive and acTierLive.patienceDrainMult) or 1.0
 
 	local seatingLv = tonumber((playerData.upgrades :: any).seating_level) or 0
 	local seatCfg = (UpgradesConfig :: any).seating_level
 	local seatTier = seatCfg and seatCfg.tiers and (seatCfg.tiers[seatingLv] or seatCfg.tiers[0])
-	local seatedDrainMult = (seatTier and seatTier.seatedDrainMult) or 0.75
+	local seatedDrainMult = (seatTier and seatTier.seatedDrainMult) or 0.62
 
 	-- 2. Update seluruh pelanggan di plot
 	local toRemove: { string } = {}
@@ -1850,23 +3436,26 @@ local function stepPlot(qState: PlotQueueState, now: number, dt: number)
 			fireAll("CustomerUpdated", serializeRecord(qState.plotIndex, rt))
 		end
 
-		local drainFactor = 0
+		local effectiveDrain = 0
 		if graceActive then
 			rec.patience = rec.patienceMax
-		elseif not isClosed and not isPostponed then
-			if rec.state == "QUEUING_STANDING" or rec.state == "WAITING_INPUT" then
-				drainFactor = 1.0
-			elseif rec.state == "QUEUING_SEATED" then
-				drainFactor = seatedDrainMult
-			elseif rec.state == "CASH_HANDLING" or rec.state == "AWAITING_PAYMENT" then
-				drainFactor = 0.35
-			elseif rec.state == "PC_STALLED" or rec.state == "PRINTER_JAMMED" then
-				drainFactor = 0.15
+		elseif not isClosed and not isPostponed and (not rt.arriveAt or now >= rt.arriveAt) then
+			local isBehindCounter = false
+			if rec.state == "WAITING_INPUT" and rec.counterIndex ~= nil and isRealPlayer(qState.owner) then
+				isBehindCounter = PlotService.isPlayerBehindOwnCounter(qState.owner, rec.counterIndex)
 			end
+			effectiveDrain = CustomersConfig.computeEffectiveDrainRate({
+				state = rec.state,
+				acDrainMult = acDrainMult,
+				seatedDrainMult = seatedDrainMult,
+				isPlayerBehindCounter = isBehindCounter,
+				tiredLevel = tiredLevel,
+			})
 		end
+		rec.drainRatePerSec = if effectiveDrain > 0 then effectiveDrain else acDrainMult
 
-		if drainFactor > 0 then
-			rec.patience = math.max(0, rec.patience - (rec.drainRatePerSec * drainFactor * dt))
+		if effectiveDrain > 0 then
+			rec.patience = math.max(0, rec.patience - (effectiveDrain * dt))
 			if rec.patience <= 0 then
 				local oldCounterIdx = rec.counterIndex
 				local leaveDur = computeExitLeaveDuration(qState, rt)
@@ -1895,6 +3484,7 @@ local function stepPlot(qState: PlotQueueState, now: number, dt: number)
 				-- Penipu yang pergi karena kesal tidak mengurangi reputasi pemilik loket!
 				if not rt.isFraud then
 					EconomyService.penalizeAngryLeave(qState.owner)
+					EconomyService.recordAdaptiveOutcome(qState.owner, "failure")
 					fireFX(qState.owner, "customer_angry", qState.plotIndex, oldCounterIdx or 1, {
 						customerId = cId,
 						displayName = rec.displayName,
@@ -1902,7 +3492,7 @@ local function stepPlot(qState: PlotQueueState, now: number, dt: number)
 					EconomyService.sendToast(
 						qState.owner,
 						"warn",
-						string.format("%s kesal kelamaan menunggu dan pergi! (-1 Reputasi)", rec.displayName)
+						string.format("%s kesal kelamaan mengantre dan memilih pulang!", rec.displayName)
 					)
 				else
 					EconomyService.sendToast(
@@ -1924,6 +3514,7 @@ local function stepPlot(qState: PlotQueueState, now: number, dt: number)
 	end
 
 	for _, cId in ipairs(toRemove) do
+		Invitations.release(qState.customers[cId].invitedFrom)
 		qState.customers[cId] = nil
 		fireAll("CustomerRemoved", { plotIndex = qState.plotIndex, id = cId })
 	end
@@ -1935,6 +3526,13 @@ function CustomerService.init(remotes: Folder)
 	end
 	initialized = true
 	remotesFolder = remotes
+
+	Invitations.onAccepted(tryFulfillInvitationNow)
+	Invitations.init(remotes.RequestInvite :: RemoteEvent, remotes.InvitationAnswer :: RemoteEvent)
+	Opening.init(remotes:WaitForChild(RemotesContract.ClientToServer.RequestOpeningStep) :: RemoteEvent, function(index)
+		local state = plotQueues[index]
+		if state then state.nextSpawnAt = os.clock() end
+	end)
 
 	PlotService.onRestModeChanged(function(_player: Player, plotIndex: number, isRest: boolean)
 		local qState = plotQueues[plotIndex]
@@ -1964,8 +3562,11 @@ function CustomerService.init(remotes: Folder)
 			local dt = math.min(now - lastTime, 1.0)
 			lastTime = now
 
-			for _, qState in pairs(plotQueues) do
-				stepPlot(qState, now, dt)
+			for plotIndex = 1, 6 do
+				local qState = plotQueues[plotIndex]
+				if qState then
+					stepPlot(qState, os.clock(), dt)
+				end
 			end
 		end
 	end)

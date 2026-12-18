@@ -3,55 +3,56 @@
 -- Palet warna, tipografi, dan utilitas UI responsif mobile-first sesuai docs/06_UI_UX_AND_AUDIO.md.
 
 local Workspace = game:GetService("Workspace")
+local GuiService = game:GetService("GuiService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Ink = require(script.Parent.LoketIcons)
+local Audio = require(script.Parent.Parent.AudioController)
 
 local Theme = {}
 
+local hex = Color3.fromHex
 Theme.Colors = {
-	Surface = Color3.fromRGB(247, 244, 236), -- Krem bersih hangat
-	SurfaceWhite = Color3.fromRGB(255, 255, 255), -- Putih gading
-	SurfaceSubtle = Color3.fromRGB(238, 233, 222), -- Krem lembut sekunder
-	Border = Color3.fromRGB(217, 210, 197), -- Garis pembatas hangat
-	BorderStrong = Color3.fromRGB(186, 178, 164),
-
-	Primary = Color3.fromRGB(19, 138, 99), -- Hijau emerald loket Indonesia
-	PrimaryDark = Color3.fromRGB(15, 110, 79),
-	PrimarySoft = Color3.fromRGB(228, 245, 238),
-
-	Gold = Color3.fromRGB(229, 160, 0), -- Aksen komisi & tip
-	GoldSoft = Color3.fromRGB(255, 246, 220),
-	GoldText = Color3.fromRGB(132, 86, 0),
-
-	Danger = Color3.fromRGB(214, 69, 69),
-	DangerSoft = Color3.fromRGB(253, 234, 234),
-	Warn = Color3.fromRGB(224, 123, 40),
-	WarnSoft = Color3.fromRGB(254, 242, 228),
-
-	TextMain = Color3.fromRGB(30, 36, 43), -- Charcoal kontras tinggi
-	TextMuted = Color3.fromRGB(92, 102, 114),
-	TextInverse = Color3.fromRGB(255, 255, 255),
-
-	PCBackdrop = Color3.fromRGB(236, 239, 241), -- Monitor kasir PPOB klasik
-	PCHeader = Color3.fromRGB(22, 98, 86),
-	ReceiptPaper = Color3.fromRGB(252, 252, 247),
-	ReceiptStripe = Color3.fromRGB(232, 244, 236),
-	OverlayBackdrop = Color3.fromRGB(18, 22, 26),
+	Surface = hex("FFF4D9"),
+	SurfaceWhite = hex("FFFDF3"),
+	SurfaceSubtle = hex("EBE2CC"),
+	Border = hex("D8C8AB"),
+	BorderStrong = hex("AE9C7F"),
+	Primary = hex("087954"),
+	PrimaryDark = hex("064D3D"),
+	PrimarySoft = hex("DDF5DF"),
+	Gold = hex("FFCF38"),
+	GoldSoft = hex("FFECAD"),
+	GoldText = hex("744305"),
+	Danger = hex("BA3828"),
+	DangerSoft = hex("FFE5D8"),
+	Warn = hex("AB4D1A"),
+	WarnSoft = hex("FFE9C5"),
+	TextMain = hex("133C33"),
+	TextMuted = hex("555D50"),
+	TextInverse = hex("FFFDF1"),
+	PCBackdrop = hex("E5E7D9"),
+	PCHeader = hex("08674C"),
+	ReceiptPaper = hex("FFFDF1"),
+	ReceiptStripe = hex("DBEFDA"),
+	OverlayBackdrop = hex("102F2A"),
 }
 
 Theme.DenomColors = {
-	["1000"] = Color3.fromRGB(186, 166, 110),
-	["2000"] = Color3.fromRGB(130, 138, 148),
-	["5000"] = Color3.fromRGB(184, 128, 68),
-	["10000"] = Color3.fromRGB(142, 98, 152),
-	["20000"] = Color3.fromRGB(72, 146, 106),
-	["50000"] = Color3.fromRGB(58, 124, 178),
-	["100000"] = Color3.fromRGB(196, 78, 84),
+	["1000"] = hex("816532"),
+	["2000"] = hex("596571"),
+	["5000"] = hex("945428"),
+	["10000"] = hex("795089"),
+	["20000"] = hex("287553"),
+	["50000"] = hex("265F9C"),
+	["100000"] = hex("AD383A"),
 }
 
 Theme.Fonts = {
-	Heading = Enum.Font.GothamBold,
-	SemiBold = Enum.Font.GothamSemibold,
-	Body = Enum.Font.GothamMedium,
-	Regular = Enum.Font.Gotham,
+	Heading = Enum.Font.BuilderSansExtraBold,
+	SemiBold = Enum.Font.BuilderSansBold,
+	Body = Enum.Font.BuilderSansMedium,
+	Regular = Enum.Font.BuilderSans,
 	Mono = Enum.Font.RobotoMono,
 }
 
@@ -81,6 +82,47 @@ function Theme.addPadding(parent: Instance, top: number, bottom: number, left: n
 	return p
 end
 
+function Theme.shadow(parent: GuiObject, depth: number, blur: number, opacity: number): UIShadow
+	local shadow = Instance.new("UIShadow")
+	shadow.Offset = UDim2.fromOffset(0, depth)
+	shadow.BlurRadius = UDim.new(0, blur)
+	shadow.Color = Theme.Colors.OverlayBackdrop
+	shadow.Transparency = 1 - opacity
+	shadow.Parent = parent
+	return shadow
+end
+
+-- Tuts kalkulator. Bayangan turun saat tombol aktif, lalu memantul lagi.
+function Theme.tactile(btn: TextButton, silent: boolean?)
+	btn.AutoButtonColor = false
+	local shadow = Theme.shadow(btn, 3, 0, 0.58)
+	local motion = Instance.new("UIScale")
+	motion.Name = "Press"
+	motion.Parent = btn
+	local function refresh()
+		local pressed = btn.GuiState == Enum.GuiState.Press and btn.Active
+		local lit = btn.GuiState == Enum.GuiState.Hover or GuiService.SelectedObject == btn
+		local curve = if pressed then Enum.EasingStyle.Quad else Enum.EasingStyle.Back
+		local anim = TweenInfo.new(if pressed then 0.055 else 0.14, curve, Enum.EasingDirection.Out)
+		local factor = if pressed then 0.956 elseif lit then 1.013 else 1
+		TweenService:Create(shadow, anim, { Offset = UDim2.fromOffset(0, if pressed then 0 elseif lit then 4 else 3) })
+			:Play()
+		if not GuiService.ReducedMotionEnabled then
+			TweenService:Create(motion, anim, { Scale = factor }):Play()
+		else
+			motion.Scale = 1
+		end
+	end
+	btn:GetPropertyChangedSignal("GuiState"):Connect(refresh)
+	btn.SelectionGained:Connect(refresh)
+	btn.SelectionLost:Connect(refresh)
+	if not silent then
+		btn.Activated:Connect(function()
+			Audio.play("sfx_ui_click")
+		end)
+	end
+end
+
 function Theme.createButton(opts: {
 	Name: string,
 	Text: string,
@@ -108,206 +150,338 @@ function Theme.createButton(opts: {
 	btn.BackgroundColor3 = opts.BgColor or Theme.Colors.Primary
 	btn.TextColor3 = opts.TextColor or Theme.Colors.TextInverse
 	btn.Font = opts.Font or Theme.Fonts.Heading
-	btn.TextSize = opts.TextSize or 16
-	btn.AutoButtonColor = true
+	btn.TextSize = math.max(14, opts.TextSize or 16)
+	btn.AutoLocalize = false
 	btn.BorderSizePixel = 0
 	if opts.LayoutOrder then
 		btn.LayoutOrder = opts.LayoutOrder
 	end
-	Theme.addCorner(btn, opts.Radius or 10)
+	Theme.addCorner(btn, opts.Radius or 8)
+	if opts.Text == "X" then
+		btn.Text = ""
+		Ink.draw(btn, "tutup", 22, UDim2.fromScale(0.5, 0.5))
+	end
+	local keypad = string.sub(opts.Name, 1, 4) == "Key_"
+		or opts.Name == "SpeedBoostBtn"
+		or opts.Name == "FixStalledPCBtn"
+		or opts.Name == "ConfirmQrisBtn"
+	Theme.tactile(btn, keypad)
 	if opts.Parent then
 		btn.Parent = opts.Parent
 	end
 	return btn
 end
 
--- Skala dinamis berbasis ukuran ScreenGui & Camera.ViewportSize (basis 1280x720, clamp aman HP 568x320 s.d. 1080p)
--- Ukuran rootContainer dikompensasi (1/scale) agar posisi Scale (tengah/kanan) & batas layar selalu 100% pas.
-function Theme.attachResponsiveScale(rootContainer: GuiObject): RBXScriptConnection?
-	local existing = rootContainer:FindFirstChild("ResponsiveScale")
-	local uiScale: UIScale
-	if existing and existing:IsA("UIScale") then
-		uiScale = existing
-	else
-		local created = Instance.new("UIScale")
-		created.Name = "ResponsiveScale"
-		created.Scale = 1
-		created.Parent = rootContainer
-		uiScale = created
+-- Setiap panel memegang satu tween. Pergantian fase membatalkan animasi lama.
+local moving: { [GuiObject]: Tween } = {}
+local hiding: GuiObject? = nil
+local layouts: { [GuiObject]: () -> () } = {}
+
+function Theme.showing(card: GuiObject): boolean
+	return card.Visible and card ~= hiding
+end
+
+local function stop(card: GuiObject)
+	local old = moving[card]
+	if old then
+		moving[card] = nil
+		old:Cancel()
 	end
+end
 
-	local parentGui = rootContainer.Parent
-	local function recalc()
-		local cam = Workspace.CurrentCamera
-		local camW = if cam and cam.ViewportSize.X > 10 then cam.ViewportSize.X else 1280
-		local camH = if cam and cam.ViewportSize.Y > 10 then cam.ViewportSize.Y else 720
-		local w = camW
-		local h = camH
-		if parentGui and parentGui:IsA("GuiBase2d") and parentGui.AbsoluteSize.X > 10 and parentGui.AbsoluteSize.Y > 10 then
-			w = math.min(parentGui.AbsoluteSize.X, camW)
-			h = math.min(parentGui.AbsoluteSize.Y, camH)
+local function isVisibleUnderCard(desc: GuiObject, card: GuiObject): boolean
+	local cur: Instance? = desc
+	while cur and cur ~= card do
+		if cur:IsA("GuiObject") and not cur.Visible then
+			return false
 		end
-		local scale = math.clamp(math.min(h / 720, w / 1280), 0.38, 1.15)
-		uiScale.Scale = scale
-		rootContainer.Size = UDim2.fromScale(1 / scale, 1 / scale)
+		cur = cur.Parent
 	end
+	return true
+end
 
-	recalc()
-
-	local conns: { RBXScriptConnection } = {}
-	local camViewportConn: RBXScriptConnection? = nil
-
-	local function bindCamera(cam: Camera?)
-		if camViewportConn then
-			camViewportConn:Disconnect()
-			camViewportConn = nil
-		end
-		if cam then
-			camViewportConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(recalc)
+local function setCardModal(card: GuiObject, enabled: boolean)
+	local hasVisibleButton = false
+	for _, desc in ipairs(card:GetDescendants()) do
+		if desc:IsA("GuiButton") and desc.Name ~= "ModalUnlocker" then
+			desc.Modal = enabled
+			if enabled and isVisibleUnderCard(desc, card) then
+				hasVisibleButton = true
+			end
 		end
 	end
 
-	bindCamera(Workspace.CurrentCamera)
-	table.insert(conns, Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-		bindCamera(Workspace.CurrentCamera)
-		recalc()
-	end))
-
-	local primaryConn: RBXScriptConnection? = nil
-	if parentGui and parentGui:IsA("GuiBase2d") then
-		primaryConn = parentGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(recalc)
-		table.insert(conns, primaryConn)
+	local unlocker = card:FindFirstChild("ModalUnlocker")
+	if enabled and not hasVisibleButton then
+		if unlocker and not unlocker:IsA("ImageButton") then
+			unlocker:Destroy()
+			unlocker = nil
+		end
+		if not unlocker then
+			local btn = Instance.new("ImageButton")
+			btn.Name = "ModalUnlocker"
+			btn.Size = UDim2.fromOffset(0, 0)
+			btn.Position = UDim2.fromOffset(0, 0)
+			btn.BackgroundTransparency = 1
+			btn.ImageTransparency = 1
+			btn.Image = ""
+			btn.BorderSizePixel = 0
+			btn.AutoButtonColor = false
+			btn.Active = false
+			btn.Selectable = false
+			btn.ZIndex = 0
+			btn.Modal = true
+			btn.Visible = true
+			btn.Parent = card
+		elseif unlocker:IsA("ImageButton") then
+			unlocker.Visible = true
+			unlocker.Modal = true
+		end
+	elseif unlocker and unlocker:IsA("GuiButton") then
+		unlocker.Modal = false
+		unlocker.Visible = false
 	end
+end
 
-	rootContainer.Destroying:Connect(function()
-		if camViewportConn then
-			camViewportConn:Disconnect()
-			camViewportConn = nil
+local function slide(card: GuiObject, target: UDim2, closing: boolean)
+	stop(card)
+	local tween = TweenService:Create(
+		card,
+		TweenInfo.new(if closing then 0.12 else 0.22, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+		{ Position = target }
+	)
+	moving[card] = tween
+	tween.Completed:Once(function(result)
+		if result == Enum.PlaybackState.Completed and moving[card] == tween then
+			moving[card] = nil
+			if closing and hiding == card then
+				setCardModal(card, false)
+				card.Visible = false
+				hiding = nil
+			end
 		end
-		for _, c in ipairs(conns) do
-			c:Disconnect()
-		end
-		table.clear(conns)
 	end)
+	tween:Play()
+end
 
-	return primaryConn
+local function finishHiding()
+	if hiding then
+		stop(hiding)
+		setCardModal(hiding, false)
+		hiding.Visible = false
+		hiding = nil
+	end
+end
+
+function Theme.present(card: GuiObject)
+	local resize = layouts[card]
+	if resize then
+		resize()
+	end
+	if Theme.showing(card) then
+		setCardModal(card, true)
+		return
+	end
+	finishHiding()
+	local drawer = card.AnchorPoint.Y == 1
+	local target = if drawer then UDim2.new(0.5, 0, 1, -7) else UDim2.fromScale(0.5, 0.5)
+	card.Interactable = true
+	card.Visible = true
+	setCardModal(card, true)
+	local scroll = card:FindFirstChild("Isi")
+	if scroll and scroll:IsA("ScrollingFrame") then
+		scroll.CanvasPosition = Vector2.zero
+	end
+	if GuiService.ReducedMotionEnabled then
+		card.Position = target
+	else
+		card.Position = target + UDim2.fromOffset(0, if drawer then 52 else 28)
+		slide(card, target, false)
+	end
+	if UserInputService.PreferredInput == Enum.PreferredInput.Gamepad then
+		task.defer(function()
+			if Theme.showing(card) then
+				GuiService:Select(card)
+			end
+		end)
+	end
+end
+
+function Theme.dismiss(card: GuiObject)
+	setCardModal(card, false)
+	if not Theme.showing(card) then
+		return
+	end
+	finishHiding()
+	card.Interactable = false
+	if GuiService.ReducedMotionEnabled then
+		stop(card)
+		card.Visible = false
+	else
+		hiding = card
+		slide(card, UDim2.new(0.5, 0, 1, card.AbsoluteSize.Y + 15), true)
+	end
 end
 
 export type ModalScaleOpts = {
-	baseWidth: number?,
-	baseHeight: number?,
+	baseWidth: number,
+	baseHeight: number,
 	isBottomDrawer: boolean?,
 	posScaleY: number?,
-	padX: number?,
-	padY: number?,
 }
 
--- Adaptasi UIScale otomatis pada setiap modal/drawer mengikuti Camera.ViewportSize & ScreenGui safe canvas.
--- Menjamin 100% modal muat di dalam viewport (568x320 iPhone SE, Galaxy A06, 750x381 s.d. 1080p) tanpa klip.
-function Theme.attachModalScale(modalFrame: GuiObject, opts: ModalScaleOpts?): UIScale
-	local existing = modalFrame:FindFirstChild("ModalResponsiveScale")
-	local uiScale: UIScale
-	if existing and existing:IsA("UIScale") then
-		uiScale = existing
-	else
-		local created = Instance.new("UIScale")
-		created.Name = "ModalResponsiveScale"
-		created.Scale = 1
-		created.Parent = modalFrame
-		uiScale = created
-	end
+-- Gunakan ukuran kanvas aman. Drawer pendek ditata ulang pada ukuran piksel
+-- asli agar dua baris tombol 44 px tetap muat pada ponsel lanskap.
+function Theme.attachModalScale(card: GuiObject, opts: ModalScaleOpts): UIScale
+	local scale = Instance.new("UIScale")
+	scale.Name = "ModalResponsiveScale"
+	scale.Parent = card
+	local screen = card:FindFirstAncestorOfClass("ScreenGui") :: ScreenGui
+	Theme.shadow(card, 5, 12, 0.5)
+	card.SelectionGroup = true
+	card.SelectionBehaviorUp = Enum.SelectionBehavior.Stop
+	card.SelectionBehaviorDown = Enum.SelectionBehavior.Stop
+	card.SelectionBehaviorLeft = Enum.SelectionBehavior.Stop
+	card.SelectionBehaviorRight = Enum.SelectionBehavior.Stop
 
-	local baseW = if opts and opts.baseWidth then opts.baseWidth else modalFrame.Size.X.Offset
-	local baseH = if opts and opts.baseHeight then opts.baseHeight else modalFrame.Size.Y.Offset
-	local isBottomDrawer = opts ~= nil and opts.isBottomDrawer == true
-	local posScaleY = if opts and opts.posScaleY then opts.posScaleY else modalFrame.Position.Y.Scale
-	local padX = if opts and opts.padX then opts.padX else 8
-	local padY = if opts and opts.padY then opts.padY else 8
-
-	local parentRoot = modalFrame.Parent
-	local screenGui = modalFrame:FindFirstAncestorOfClass("ScreenGui")
-	local rootScaleObj: UIScale? = if parentRoot then parentRoot:FindFirstChildOfClass("UIScale") else nil
-
-	local function recalc()
-		local cam = Workspace.CurrentCamera
-		local vpW = if cam and cam.ViewportSize.X > 10 then cam.ViewportSize.X else 1280
-		local vpH = if cam and cam.ViewportSize.Y > 10 then cam.ViewportSize.Y else 720
-
-		local availW = vpW
-		local availH = vpH
-		if screenGui and screenGui.AbsoluteSize.X > 10 and screenGui.AbsoluteSize.Y > 10 then
-			availW = math.min(screenGui.AbsoluteSize.X, vpW)
-			availH = math.min(screenGui.AbsoluteSize.Y, vpH)
+	local function adapt()
+		local safe = screen.AbsoluteSize
+		if safe.X < 240 or safe.Y < 136 then
+			return
 		end
-
-		if not rootScaleObj and parentRoot then
-			rootScaleObj = parentRoot:FindFirstChildOfClass("UIScale")
+		local camera = Workspace.CurrentCamera
+		local w, h = safe.X - 18, safe.Y - 18
+		if opts.isBottomDrawer then
+			-- Saat baru masuk, ViewportSize kamera bisa 1×1 walaupun GUI sudah
+			-- mendapat area aman. Tunggu ukuran akhir tanpa mengecilkan tombol.
+			local fullHeight = math.max(safe.Y, if camera then camera.ViewportSize.Y else 0)
+			h = math.min(h, math.max(115, math.floor(fullHeight * 0.375)))
 		end
-		local rootScale = if rootScaleObj and rootScaleObj.Scale > 0.05 then rootScaleObj.Scale else 1.0
-
-		local rawW = math.max(1, baseW * rootScale)
-		local rawH = math.max(1, baseH * rootScale)
-
-		local maxScaleW = math.max(0.25, (availW - padX * 2) / rawW)
-		local maxScaleH = 1.0
-		local targetMax = if isBottomDrawer
-			then math.clamp(1.0 / math.max(0.38, rootScale), 1.0, 1.22)
-			else math.clamp(1.0 / math.max(0.38, rootScale), 1.0, 1.38)
-
-		if isBottomDrawer then
-			local bottomMarginPx = 10 * rootScale + padY
-			local maxDrawerH = math.min(availH - bottomMarginPx, vpH * 0.375)
-			maxScaleH = math.max(0.25, maxDrawerH / rawH)
+		local compact = w < opts.baseWidth or h < opts.baseHeight
+		if compact then
+			card.Size = UDim2.fromOffset(math.min(w, opts.baseWidth), math.min(h, opts.baseHeight))
+			scale.Scale = 1
 		else
-			local topRoom = math.max(20, posScaleY * availH - padY)
-			local bottomRoom = math.max(20, (1 - posScaleY) * availH - padY)
-			local maxCenterH = math.min(topRoom, bottomRoom) * 2
-			maxScaleH = math.max(0.25, maxCenterH / rawH)
+			card.Size = UDim2.fromOffset(opts.baseWidth, opts.baseHeight)
+			scale.Scale = math.min(w / opts.baseWidth, h / opts.baseHeight, 1.12)
 		end
-
-		uiScale.Scale = math.clamp(math.min(targetMax, maxScaleW, maxScaleH), 0.35, targetMax)
+		card:SetAttribute("Compact", compact)
 	end
 
-	recalc()
-
-	local conns: { RBXScriptConnection } = {}
-	local camViewportConn: RBXScriptConnection? = nil
-
-	local function bindCamera(cam: Camera?)
-		if camViewportConn then
-			camViewportConn:Disconnect()
-			camViewportConn = nil
+	local viewportConn: RBXScriptConnection? = nil
+	local function bindCamera()
+		if viewportConn then
+			viewportConn:Disconnect()
+			viewportConn = nil
 		end
-		if cam then
-			camViewportConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(recalc)
+		local camera = Workspace.CurrentCamera
+		if camera and opts.isBottomDrawer then
+			viewportConn = camera:GetPropertyChangedSignal("ViewportSize"):Connect(adapt)
 		end
+		adapt()
 	end
-
-	bindCamera(Workspace.CurrentCamera)
-	table.insert(conns, Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-		bindCamera(Workspace.CurrentCamera)
-		recalc()
-	end))
-
-	if screenGui then
-		table.insert(conns, screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(recalc))
-	end
-	if rootScaleObj then
-		table.insert(conns, rootScaleObj:GetPropertyChangedSignal("Scale"):Connect(recalc))
-	end
-
-	modalFrame.Destroying:Connect(function()
-		if camViewportConn then
-			camViewportConn:Disconnect()
-			camViewportConn = nil
+	layouts[card] = adapt
+	local conn = screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(adapt)
+	local cameraConn = if opts.isBottomDrawer
+		then Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera)
+		else nil
+	bindCamera()
+	card.Destroying:Connect(function()
+		layouts[card] = nil
+		conn:Disconnect()
+		if cameraConn then
+			cameraConn:Disconnect()
 		end
-		for _, c in ipairs(conns) do
-			c:Disconnect()
+		if viewportConn then
+			viewportConn:Disconnect()
 		end
-		table.clear(conns)
+		stop(card)
+		if hiding == card then
+			hiding = nil
+		end
 	end)
+	return scale
+end
 
-	return uiScale
+-- Pada tinggi 115 px, sisakan judul 17 px, dua baris 44 px, serta
+-- celah antartombol 6 px. Sisa ruang dibagi rata pada ponsel besar.
+function Theme.drawerRows(height: number): (number, number, number)
+	local top = math.clamp(height - 98, 17, 38)
+	local body = height - top - 4
+	return top, body, math.floor((body - 6) / 2)
+end
+
+-- Kartu katalog pindah ke baris berikutnya sebelum judul dan harga terpotong.
+function Theme.catalog(scroll: ScrollingFrame, minWidth: number, height: number, maxColumns: number)
+	local grid = Instance.new("UIGridLayout")
+	grid.CellPadding = UDim2.fromOffset(10, 10)
+	grid.HorizontalAlignment = Enum.HorizontalAlignment.Left
+	grid.VerticalAlignment = Enum.VerticalAlignment.Top
+	grid.SortOrder = Enum.SortOrder.LayoutOrder
+	local function fit()
+		local columns = math.clamp(math.floor((scroll.AbsoluteSize.X - 4) / (minWidth + 10)), 1, maxColumns)
+		grid.CellSize = UDim2.new(1 / columns, -math.ceil(10 * (columns - 1) / columns) - 1, 0, height)
+		grid.FillDirectionMaxCells = columns
+	end
+	fit()
+	grid.Parent = scroll
+	scroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+end
+
+-- Simpan posisi desktop satu kali saat masuk mode ringkas. Referensi dan
+-- callback tombol tetap sama, termasuk ketika pemain memutar perangkat.
+type Adjust = (Instance, { [string]: any }) -> ()
+function Theme.compactLayout(card: Frame, layout: (number, number, Adjust) -> ())
+	local saved: { [Instance]: { [string]: any } } = {}
+	local function adjust(item: Instance, props: { [string]: any })
+		local original = saved[item]
+		if not original then
+			original = {}
+			saved[item] = original
+		end
+		local obj: any = item
+		for k, v in props do
+			if original[k] == nil then
+				original[k] = obj[k]
+			end
+			obj[k] = v
+		end
+	end
+	local function recalc()
+		if card:GetAttribute("Compact") then
+			layout(card.Size.X.Offset, card.Size.Y.Offset, adjust)
+		else
+			for item, properties in saved do
+				local obj: any = item
+				for k, v in properties do
+					obj[k] = v
+				end
+			end
+			table.clear(saved)
+		end
+	end
+	card:GetPropertyChangedSignal("Size"):Connect(recalc)
+	card:GetAttributeChangedSignal("Compact"):Connect(recalc)
+	recalc()
+end
+
+-- Pertahankan ukuran teks dan area sentuh. Isi dapat digulir di layar
+-- pendek sementara tombol tutup selalu melekat di baris judul.
+function Theme.scrollBody(body: Frame, height: number)
+	local scroller = Instance.new("ScrollingFrame")
+	scroller.Name = "Isi"
+	scroller.BackgroundTransparency = 1
+	scroller.BorderSizePixel = 0
+	scroller.Position = body.Position - UDim2.fromOffset(4, 3)
+	scroller.Size = body.Size + UDim2.fromOffset(8, 5)
+	scroller.CanvasSize = UDim2.fromOffset(0, height + 9)
+	scroller.ScrollingDirection = Enum.ScrollingDirection.Y
+	scroller.ScrollBarThickness = 4
+	scroller.ScrollBarImageColor3 = Theme.Colors.Primary
+	scroller.Parent = body.Parent
+	body.Position = UDim2.fromOffset(4, 3)
+	body.Size = UDim2.new(1, -12, 0, height)
+	body.Parent = scroller
 end
 
 return Theme

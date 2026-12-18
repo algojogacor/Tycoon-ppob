@@ -164,6 +164,8 @@ export type ClientCustomer = {
 	supportsQris: boolean?,
 	prefersQris: boolean?,
 	createdAt: number,
+	spawnedAt: number?,
+	invitedFrom: string?,
 	serverTime: number,
 	receivedAt: number,
 }

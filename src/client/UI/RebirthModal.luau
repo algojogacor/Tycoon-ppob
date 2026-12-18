@@ -1,16 +1,13 @@
 --!strict
--- RebirthModal.luau
--- Modal Naik Level Usaha (Rebirth Simpan QoL) untuk Milestone 3 + v1.1 (748x412 <= 760x420, ZIndex = 23).
--- Menampilkan perbandingan Lv saat ini -> Lv berikutnya, bar progres saldo menuju nextRebirthCost,
--- 2 kolom berdampingan YANG DI-RESET vs YANG DISIMPAN (QoL AMAN!), serta tombol konfirmasi REBIRTH SEKARANG.
+-- Modal Buka Cabang Baru untuk Milestone 3 + v1.1 (748x412 <= 760x420, ZIndex = 23).
+-- Menampilkan perbandingan usaha saat ini -> cabang berikutnya, bar tabungan modal buka cabang,
+-- 2 kolom berdampingan DITINGGAL DI LOKET LAMA vs TETAP DIBAWA KE CABANG BARU, serta tombol BUKA CABANG BARU.
 -- Pure Frame ringan (NO CanvasGroup, NO RichText), ramah sentuh HP lanskap hingga desktop.
 
 local GuiService = game:GetService("GuiService")
-local TweenService = game:GetService("TweenService")
 
 local FormatUtil = require(game:GetService("ReplicatedStorage").Shared.FormatUtil)
 
-local AudioController = require(script.Parent.Parent.AudioController)
 local ClientState = require(script.Parent.Parent.ClientState)
 local Theme = require(script.Parent.Theme)
 
@@ -28,8 +25,6 @@ local resetDrawerLineLabel: TextLabel? = nil
 local confirmBtn: TextButton? = nil
 
 local isOpen = false
-local windowToken = 0
-local activeTween: Tween? = nil
 local lastSubmitAt = 0
 local openRebirthCount = 0
 
@@ -62,43 +57,40 @@ local function refreshView()
 	local cost = ClientState.getNextRebirthCost()
 	local cash = math.max(0, state.cash or 0)
 	local ratio = if cost > 0 then math.clamp(cash / cost, 0, 1) else 1
-	local pct = math.floor(ratio * 100)
 	local canRebirth = cash >= cost
 
 	if currentLevelLabel then
-		currentLevelLabel.Text = string.format("Lv.%d • %s", curLv, curTitle)
+		currentLevelLabel.Text = if curLv <= 0
+			then ("Usaha Awal • " .. curTitle)
+			else string.format("Cabang ke-%d • %s", curLv, curTitle)
 	end
 	if currentMultLabel then
 		local goldPct = ClientState.getGoldenReceiptBonusPercent()
 		if goldPct > 0 then
-			currentMultLabel.Text = string.format("Komisi ×%.2f (+%d%% Struk Emas)", curMult, goldPct)
+			currentMultLabel.Text = string.format("Hasil Usaha x%.2f (Struk Emas Aktif)", curMult)
 		else
-			currentMultLabel.Text = string.format("Komisi ×%.2f", curMult)
+			currentMultLabel.Text = string.format("Hasil Usaha x%.2f", curMult)
 		end
 	end
 	if deltaBadgeLabel then
-		deltaBadgeLabel.Text = string.format("+%.2fx\nKOMISI!", deltaMult)
+		deltaBadgeLabel.Text = string.format("+%.2fx\nHASIL", deltaMult)
 	end
 	if nextLevelLabel then
-		nextLevelLabel.Text = string.format("Lv.%d • %s", nextLv, nextTitle)
+		nextLevelLabel.Text = string.format("Cabang ke-%d • %s", nextLv, nextTitle)
 	end
 	if nextMultLabel then
 		if nextLv % 5 == 0 then
-			nextMultLabel.Text = string.format("Komisi ×%.2f (Bonus Kelipatan 5!)", nextMult)
+			nextMultLabel.Text = string.format("Hasil Usaha x%.2f (Cabang Utama)", nextMult)
 		elseif nextLv >= 2 then
-			nextMultLabel.Text = string.format("Komisi ×%.2f (+50%% Modal Receh!)", nextMult)
+			nextMultLabel.Text = string.format("Hasil Usaha x%.2f (Modal Receh Lebih Tebal)", nextMult)
 		else
-			nextMultLabel.Text = string.format("Komisi ×%.2f Permanen!", nextMult)
+			nextMultLabel.Text = string.format("Hasil Usaha x%.2f Selamanya", nextMult)
 		end
 	end
 
 	if progressValueLabel then
-		progressValueLabel.Text = string.format(
-			"%s / %s (%d%%)",
-			FormatUtil.formatRupiah(cash),
-			FormatUtil.formatRupiah(cost),
-			pct
-		)
+		progressValueLabel.Text =
+			string.format("%s dari %s", FormatUtil.formatRupiah(cash), FormatUtil.formatRupiah(cost))
 		progressValueLabel.TextColor3 = if canRebirth then Theme.Colors.PrimaryDark else Theme.Colors.TextMain
 	end
 	if progressFillBar then
@@ -108,9 +100,9 @@ local function refreshView()
 
 	if resetDrawerLineLabel then
 		if nextLv >= 2 then
-			resetDrawerLineLabel.Text = "• Stok Laci di-isi ulang modal awal (+50% BONUS Rebirth Lv.2+!)"
+			resetDrawerLineLabel.Text = "• Laci kembalian diisi modal receh awal yang lebih tebal"
 		else
-			resetDrawerLineLabel.Text = "• Stok Laci dikembalikan ke modal awal (+50% jika Rebirth >= 2)"
+			resetDrawerLineLabel.Text = "• Laci kembalian diisi ulang dengan modal receh awal"
 		end
 	end
 
@@ -119,13 +111,13 @@ local function refreshView()
 			confirmBtn.Active = true
 			confirmBtn.BackgroundColor3 = Theme.Colors.Primary
 			confirmBtn.TextColor3 = Theme.Colors.TextInverse
-			confirmBtn.Text = "★ REBIRTH SEKARANG (" .. FormatUtil.formatRupiah(cost) .. ")"
+			confirmBtn.Text = "BUKA CABANG BARU (" .. FormatUtil.formatRupiah(cost) .. ")"
 		else
 			local shortfall = math.max(0, cost - cash)
 			confirmBtn.Active = false
-			confirmBtn.BackgroundColor3 = Theme.Colors.BorderStrong
-			confirmBtn.TextColor3 = Theme.Colors.TextInverse
-			confirmBtn.Text = "REBIRTH SEKARANG (Kurang " .. FormatUtil.formatShortRupiah(shortfall) .. ")"
+			confirmBtn.BackgroundColor3 = Theme.Colors.SurfaceSubtle
+			confirmBtn.TextColor3 = Theme.Colors.TextMuted
+			confirmBtn.Text = "TABUNGAN KURANG " .. FormatUtil.formatShortRupiah(shortfall)
 		end
 	end
 end
@@ -134,36 +126,15 @@ function RebirthModal.open()
 	if not cardFrame then
 		return
 	end
-	windowToken += 1
-	local myToken = windowToken
 	isOpen = true
 	openRebirthCount = ClientState.getRebirthCount()
 
-	if activeTween then
-		activeTween:Cancel()
-		activeTween = nil
-	end
-
 	refreshView()
 
-	cardFrame.Position = UDim2.fromScale(0.5, 0.57)
-	cardFrame.Visible = true
+	Theme.present(cardFrame)
 	if onOpenedCallback then
 		onOpenedCallback()
 	end
-
-	local tw = TweenService:Create(
-		cardFrame,
-		TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		{ Position = UDim2.fromScale(0.5, 0.54) }
-	)
-	activeTween = tw
-	tw.Completed:Connect(function()
-		if windowToken == myToken and activeTween == tw then
-			activeTween = nil
-		end
-	end)
-	tw:Play()
 end
 
 function RebirthModal.close()
@@ -171,20 +142,14 @@ function RebirthModal.close()
 		return
 	end
 	local wasOpen = isOpen
-	windowToken += 1
 	isOpen = false
-
-	if activeTween then
-		activeTween:Cancel()
-		activeTween = nil
-	end
 
 	local selected = GuiService.SelectedObject
 	if selected and selected:IsDescendantOf(cardFrame) then
 		GuiService.SelectedObject = nil
 	end
 
-	cardFrame.Visible = false
+	Theme.dismiss(cardFrame)
 	if wasOpen and onClosedCallback then
 		onClosedCallback()
 	end
@@ -200,14 +165,14 @@ end
 
 local function createBulletLine(parent: Instance, text: string, textColor: Color3, layoutOrder: number): TextLabel
 	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(1, 0, 0, 26)
+	lbl.Size = UDim2.new(1, 0, 0, 32)
 	lbl.BackgroundTransparency = 1
 	lbl.AutoLocalize = false
 	lbl.RichText = false
 	lbl.Text = text
 	lbl.TextColor3 = textColor
 	lbl.Font = Theme.Fonts.Body
-	lbl.TextSize = 12
+	lbl.TextSize = 14
 	lbl.TextWrapped = true
 	lbl.TextXAlignment = Enum.TextXAlignment.Left
 	lbl.TextYAlignment = Enum.TextYAlignment.Top
@@ -267,17 +232,17 @@ function RebirthModal.init(parentGui: ScreenGui)
 	hTitle.BackgroundTransparency = 1
 	hTitle.AutoLocalize = false
 	hTitle.RichText = false
-	hTitle.Text = "★ NAIK LEVEL USAHA (REBIRTH)"
+	hTitle.Text = "BUKA CABANG BARU"
 	hTitle.TextColor3 = Theme.Colors.TextInverse
 	hTitle.Font = Theme.Fonts.Heading
-	hTitle.TextSize = 16
+	hTitle.TextSize = 17
 	hTitle.TextXAlignment = Enum.TextXAlignment.Left
 	hTitle.Parent = header
 
 	local closeBtn = Theme.createButton({
 		Name = "CloseRebirthBtn",
 		Text = "X",
-		Size = UDim2.fromOffset(44, 36),
+		Size = UDim2.fromOffset(44, 44),
 		Position = UDim2.new(1, -10, 0.5, -1),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.Primary,
@@ -286,8 +251,7 @@ function RebirthModal.init(parentGui: ScreenGui)
 		Radius = 8,
 		Parent = header,
 	})
-	closeBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
+	closeBtn.Activated:Connect(function()
 		RebirthModal.close()
 	end)
 
@@ -298,11 +262,12 @@ function RebirthModal.init(parentGui: ScreenGui)
 	body.Position = UDim2.new(0, 14, 0, 56)
 	body.BackgroundTransparency = 1
 	body.Parent = card
+	Theme.scrollBody(body, 386)
 
-	-- 1. Strip Perbandingan Saat Ini -> Berikutnya (82px)
+	-- 1. Strip Perbandingan Saat Ini -> Berikutnya (86px)
 	local compareRow = Instance.new("Frame")
 	compareRow.Name = "LevelCompareRow"
-	compareRow.Size = UDim2.new(1, 0, 0, 82)
+	compareRow.Size = UDim2.new(1, 0, 0, 86)
 	compareRow.BackgroundTransparency = 1
 	compareRow.Parent = body
 
@@ -317,28 +282,28 @@ function RebirthModal.init(parentGui: ScreenGui)
 	Theme.addPadding(curBox, 8, 8, 12, 12)
 
 	local curTag = Instance.new("TextLabel")
-	curTag.Size = UDim2.new(1, 0, 0, 15)
+	curTag.Size = UDim2.new(1, 0, 0, 16)
 	curTag.BackgroundTransparency = 1
 	curTag.AutoLocalize = false
 	curTag.RichText = false
 	curTag.Text = "SAAT INI"
 	curTag.TextColor3 = Theme.Colors.TextMuted
 	curTag.Font = Theme.Fonts.Heading
-	curTag.TextSize = 11
+	curTag.TextSize = 12
 	curTag.TextXAlignment = Enum.TextXAlignment.Left
 	curTag.Parent = curBox
 
 	local curLvLbl = Instance.new("TextLabel")
 	curLvLbl.Name = "CurrentLevelTitle"
 	curLvLbl.Size = UDim2.new(1, 0, 0, 24)
-	curLvLbl.Position = UDim2.new(0, 0, 0, 18)
+	curLvLbl.Position = UDim2.new(0, 0, 0, 19)
 	curLvLbl.BackgroundTransparency = 1
 	curLvLbl.AutoLocalize = false
 	curLvLbl.RichText = false
-	curLvLbl.Text = "Lv.0 • Juragan Pemula"
+	curLvLbl.Text = "Usaha Awal • Juragan Pemula"
 	curLvLbl.TextColor3 = Theme.Colors.TextMain
 	curLvLbl.Font = Theme.Fonts.Heading
-	curLvLbl.TextSize = 15
+	curLvLbl.TextSize = 16
 	curLvLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	curLvLbl.TextXAlignment = Enum.TextXAlignment.Left
 	curLvLbl.Parent = curBox
@@ -346,15 +311,15 @@ function RebirthModal.init(parentGui: ScreenGui)
 
 	local curMultLbl = Instance.new("TextLabel")
 	curMultLbl.Name = "CurrentMultText"
-	curMultLbl.Size = UDim2.new(1, 0, 0, 18)
-	curMultLbl.Position = UDim2.new(0, 0, 0, 44)
+	curMultLbl.Size = UDim2.new(1, 0, 0, 20)
+	curMultLbl.Position = UDim2.new(0, 0, 0, 46)
 	curMultLbl.BackgroundTransparency = 1
 	curMultLbl.AutoLocalize = false
 	curMultLbl.RichText = false
-	curMultLbl.Text = "Komisi ×1.00"
+	curMultLbl.Text = "Hasil Usaha x1.00"
 	curMultLbl.TextColor3 = Theme.Colors.PrimaryDark
 	curMultLbl.Font = Theme.Fonts.SemiBold
-	curMultLbl.TextSize = 12
+	curMultLbl.TextSize = 13
 	curMultLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	curMultLbl.TextXAlignment = Enum.TextXAlignment.Left
 	curMultLbl.Parent = curBox
@@ -385,15 +350,15 @@ function RebirthModal.init(parentGui: ScreenGui)
 
 	local dLbl = Instance.new("TextLabel")
 	dLbl.Name = "DeltaMultLabel"
-	dLbl.Size = UDim2.new(1, -8, 0, 36)
+	dLbl.Size = UDim2.new(1, -8, 0, 38)
 	dLbl.Position = UDim2.new(0, 4, 0, 36)
 	dLbl.BackgroundTransparency = 1
 	dLbl.AutoLocalize = false
 	dLbl.RichText = false
-	dLbl.Text = "+0.75x\nKOMISI!"
+	dLbl.Text = "+0.75x\nHASIL"
 	dLbl.TextColor3 = Theme.Colors.PrimaryDark
 	dLbl.Font = Theme.Fonts.Heading
-	dLbl.TextSize = 12
+	dLbl.TextSize = 13
 	dLbl.TextWrapped = true
 	dLbl.Parent = midBox
 	deltaBadgeLabel = dLbl
@@ -412,28 +377,28 @@ function RebirthModal.init(parentGui: ScreenGui)
 	Theme.addPadding(nextBox, 8, 8, 12, 12)
 
 	local nextTag = Instance.new("TextLabel")
-	nextTag.Size = UDim2.new(1, 0, 0, 15)
+	nextTag.Size = UDim2.new(1, 0, 0, 16)
 	nextTag.BackgroundTransparency = 1
 	nextTag.AutoLocalize = false
 	nextTag.RichText = false
-	nextTag.Text = "★ BERIKUTNYA"
+	nextTag.Text = "BERIKUTNYA"
 	nextTag.TextColor3 = Theme.Colors.GoldText
 	nextTag.Font = Theme.Fonts.Heading
-	nextTag.TextSize = 11
+	nextTag.TextSize = 12
 	nextTag.TextXAlignment = Enum.TextXAlignment.Left
 	nextTag.Parent = nextBox
 
 	local nextLvLbl = Instance.new("TextLabel")
 	nextLvLbl.Name = "NextLevelTitle"
 	nextLvLbl.Size = UDim2.new(1, 0, 0, 24)
-	nextLvLbl.Position = UDim2.new(0, 0, 0, 18)
+	nextLvLbl.Position = UDim2.new(0, 0, 0, 19)
 	nextLvLbl.BackgroundTransparency = 1
 	nextLvLbl.AutoLocalize = false
 	nextLvLbl.RichText = false
-	nextLvLbl.Text = "Lv.1 • Juragan Kampung"
+	nextLvLbl.Text = "Cabang ke-1 • Juragan Kampung"
 	nextLvLbl.TextColor3 = Theme.Colors.TextMain
 	nextLvLbl.Font = Theme.Fonts.Heading
-	nextLvLbl.TextSize = 15
+	nextLvLbl.TextSize = 16
 	nextLvLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	nextLvLbl.TextXAlignment = Enum.TextXAlignment.Left
 	nextLvLbl.Parent = nextBox
@@ -441,25 +406,25 @@ function RebirthModal.init(parentGui: ScreenGui)
 
 	local nextMultLbl = Instance.new("TextLabel")
 	nextMultLbl.Name = "NextMultText"
-	nextMultLbl.Size = UDim2.new(1, 0, 0, 18)
-	nextMultLbl.Position = UDim2.new(0, 0, 0, 44)
+	nextMultLbl.Size = UDim2.new(1, 0, 0, 20)
+	nextMultLbl.Position = UDim2.new(0, 0, 0, 46)
 	nextMultLbl.BackgroundTransparency = 1
 	nextMultLbl.AutoLocalize = false
 	nextMultLbl.RichText = false
-	nextMultLbl.Text = "Komisi ×1.75 Permanen!"
+	nextMultLbl.Text = "Hasil Usaha x1.75 Selamanya"
 	nextMultLbl.TextColor3 = Theme.Colors.GoldText
 	nextMultLbl.Font = Theme.Fonts.Heading
-	nextMultLbl.TextSize = 12
+	nextMultLbl.TextSize = 13
 	nextMultLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	nextMultLbl.TextXAlignment = Enum.TextXAlignment.Left
 	nextMultLbl.Parent = nextBox
 	nextMultLabel = nextMultLbl
 
-	-- 2. Bar Progres Saldo Menuju nextRebirthCost (44px)
+	-- 2. Bar Progres Saldo Menuju nextRebirthCost (46px)
 	local progBox = Instance.new("Frame")
 	progBox.Name = "RebirthProgressBox"
-	progBox.Size = UDim2.new(1, 0, 0, 44)
-	progBox.Position = UDim2.new(0, 0, 0, 90)
+	progBox.Size = UDim2.new(1, 0, 0, 46)
+	progBox.Position = UDim2.new(0, 0, 0, 94)
 	progBox.BackgroundColor3 = Theme.Colors.SurfaceWhite
 	progBox.BorderSizePixel = 0
 	progBox.Parent = body
@@ -468,28 +433,28 @@ function RebirthModal.init(parentGui: ScreenGui)
 	Theme.addPadding(progBox, 6, 6, 12, 12)
 
 	local progTitle = Instance.new("TextLabel")
-	progTitle.Size = UDim2.new(0.42, 0, 0, 16)
+	progTitle.Size = UDim2.new(0.42, 0, 0, 18)
 	progTitle.BackgroundTransparency = 1
 	progTitle.AutoLocalize = false
 	progTitle.RichText = false
-	progTitle.Text = "PROGRES SALDO REBIRTH:"
+	progTitle.Text = "TABUNGAN MODAL BUKA CABANG:"
 	progTitle.TextColor3 = Theme.Colors.TextMuted
 	progTitle.Font = Theme.Fonts.Heading
-	progTitle.TextSize = 12
+	progTitle.TextSize = 13
 	progTitle.TextXAlignment = Enum.TextXAlignment.Left
 	progTitle.Parent = progBox
 
 	local progVal = Instance.new("TextLabel")
 	progVal.Name = "ProgressValueText"
-	progVal.Size = UDim2.new(0.58, 0, 0, 16)
+	progVal.Size = UDim2.new(0.58, 0, 0, 18)
 	progVal.Position = UDim2.new(0.42, 0, 0, 0)
 	progVal.BackgroundTransparency = 1
 	progVal.AutoLocalize = false
 	progVal.RichText = false
-	progVal.Text = "Rp0 / Rp1.000.000 (0%)"
+	progVal.Text = "Rp0 dari Rp1.000.000"
 	progVal.TextColor3 = Theme.Colors.TextMain
 	progVal.Font = Theme.Fonts.Heading
-	progVal.TextSize = 12
+	progVal.TextSize = 13
 	progVal.TextXAlignment = Enum.TextXAlignment.Right
 	progVal.Parent = progBox
 	progressValueLabel = progVal
@@ -512,11 +477,11 @@ function RebirthModal.init(parentGui: ScreenGui)
 	Theme.addCorner(barFill, 5)
 	progressFillBar = barFill
 
-	-- 3. Dua Kolom Berdampingan: YANG DI-RESET vs YANG DISIMPAN (QoL AMAN!) (154px)
+	-- 3. Dua Kolom Berdampingan: YANG DI-RESET vs YANG TETAP DIMILIKI (184px)
 	local columnsRow = Instance.new("Frame")
 	columnsRow.Name = "ResetVsKeptRow"
-	columnsRow.Size = UDim2.new(1, 0, 0, 154)
-	columnsRow.Position = UDim2.new(0, 0, 0, 138)
+	columnsRow.Size = UDim2.new(1, 0, 0, 184)
+	columnsRow.Position = UDim2.new(0, 0, 0, 146)
 	columnsRow.BackgroundTransparency = 1
 	columnsRow.Parent = body
 
@@ -532,20 +497,20 @@ function RebirthModal.init(parentGui: ScreenGui)
 	Theme.addPadding(leftCol, 8, 8, 11, 11)
 
 	local resetBadge = Instance.new("TextLabel")
-	resetBadge.Size = UDim2.new(1, 0, 0, 22)
+	resetBadge.Size = UDim2.new(1, 0, 0, 24)
 	resetBadge.BackgroundColor3 = Theme.Colors.DangerSoft
 	resetBadge.AutoLocalize = false
 	resetBadge.RichText = false
-	resetBadge.Text = "YANG DI-RESET"
+	resetBadge.Text = "DITINGGAL DI LOKET LAMA"
 	resetBadge.TextColor3 = Theme.Colors.Danger
 	resetBadge.Font = Theme.Fonts.Heading
-	resetBadge.TextSize = 12
+	resetBadge.TextSize = 13
 	resetBadge.Parent = leftCol
 	Theme.addCorner(resetBadge, 6)
 
 	local resetList = Instance.new("Frame")
-	resetList.Size = UDim2.new(1, 0, 1, -28)
-	resetList.Position = UDim2.new(0, 0, 0, 28)
+	resetList.Size = UDim2.new(1, 0, 1, -30)
+	resetList.Position = UDim2.new(0, 0, 0, 30)
 	resetList.BackgroundTransparency = 1
 	resetList.Parent = leftCol
 
@@ -556,17 +521,17 @@ function RebirthModal.init(parentGui: ScreenGui)
 	resetLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	resetLayout.Parent = resetList
 
-	createBulletLine(resetList, "• Saldo Komisi kembali ke Rp0", Theme.Colors.TextMain, 1)
-	createBulletLine(resetList, "• Upgrade Dasar & Cabang (PC, Printer, AC, Lahan)", Theme.Colors.TextMain, 2)
-	createBulletLine(resetList, "• Pegawai Kasir sementara & Nampan Komisi", Theme.Colors.TextMain, 3)
+	createBulletLine(resetList, "• Uang kas dipakai penuh untuk modal cabang baru", Theme.Colors.TextMain, 1)
+	createBulletLine(resetList, "• Peralatan meja, pendingin, dan perluasan mulai dari awal", Theme.Colors.TextMain, 2)
+	createBulletLine(resetList, "• Pegawai kasir lama tetap menjaga ruko sebelumnya", Theme.Colors.TextMain, 3)
 	resetDrawerLineLabel = createBulletLine(
 		resetList,
-		"• Stok Laci dikembalikan ke modal awal (+50% jika Rebirth >= 2)",
+		"• Laci kembalian diisi ulang dengan modal receh awal",
 		Theme.Colors.GoldText,
 		4
 	)
 
-	-- Kolom Kanan (Hijau Emerald): YANG DISIMPAN (QoL AMAN!)
+	-- Kolom Kanan (Hijau Emerald): YANG TETAP DIMILIKI
 	local rightCol = Instance.new("Frame")
 	rightCol.Name = "KeptColumn"
 	rightCol.Size = UDim2.new(0.488, 0, 1, 0)
@@ -580,20 +545,20 @@ function RebirthModal.init(parentGui: ScreenGui)
 	Theme.addPadding(rightCol, 8, 8, 11, 11)
 
 	local keptBadge = Instance.new("TextLabel")
-	keptBadge.Size = UDim2.new(1, 0, 0, 22)
+	keptBadge.Size = UDim2.new(1, 0, 0, 24)
 	keptBadge.BackgroundColor3 = Theme.Colors.Primary
 	keptBadge.AutoLocalize = false
 	keptBadge.RichText = false
-	keptBadge.Text = "✓ YANG DISIMPAN (QoL AMAN!)"
+	keptBadge.Text = "TETAP DIBAWA KE CABANG BARU"
 	keptBadge.TextColor3 = Theme.Colors.TextInverse
 	keptBadge.Font = Theme.Fonts.Heading
-	keptBadge.TextSize = 12
+	keptBadge.TextSize = 13
 	keptBadge.Parent = rightCol
 	Theme.addCorner(keptBadge, 6)
 
 	local keptList = Instance.new("Frame")
-	keptList.Size = UDim2.new(1, 0, 1, -28)
-	keptList.Position = UDim2.new(0, 0, 0, 28)
+	keptList.Size = UDim2.new(1, 0, 1, -30)
+	keptList.Position = UDim2.new(0, 0, 0, 30)
 	keptList.BackgroundTransparency = 1
 	keptList.Parent = rightCol
 
@@ -604,10 +569,10 @@ function RebirthModal.init(parentGui: ScreenGui)
 	keptLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	keptLayout.Parent = keptList
 
-	createBulletLine(keptList, "• Upgrade QRIS & Kapasitas Laci Kas tetap aktif!", Theme.Colors.PrimaryDark, 1)
-	createBulletLine(keptList, "• Nama Loket, Reputasi & Statistik Layanan", Theme.Colors.PrimaryDark, 2)
-	createBulletLine(keptList, "• Koleksi Buku Warga & Bonus Struk Emas", Theme.Colors.PrimaryDark, 3)
-	createBulletLine(keptList, "• Streak 7 Hari, Misi, Kode Promo & Pengaturan", Theme.Colors.PrimaryDark, 4)
+	createBulletLine(keptList, "• Papan QRIS dan ukuran laci kembalian tetap terpasang", Theme.Colors.PrimaryDark, 1)
+	createBulletLine(keptList, "• Nama loket, nama baik di kampung, dan catatan layanan", Theme.Colors.PrimaryDark, 2)
+	createBulletLine(keptList, "• Buku kenangan warga dan kumpulan Struk Emas", Theme.Colors.PrimaryDark, 3)
+	createBulletLine(keptList, "• Catatan hadir harian, titipan tugas warga, dan kupon", Theme.Colors.PrimaryDark, 4)
 
 	-- 4. Baris Tombol Konfirmasi Bawah (44px ramah jempol)
 	local actionRow = Instance.new("Frame")
@@ -626,24 +591,23 @@ function RebirthModal.init(parentGui: ScreenGui)
 		BgColor = Theme.Colors.SurfaceSubtle,
 		TextColor = Theme.Colors.TextMain,
 		Font = Theme.Fonts.SemiBold,
-		TextSize = 14,
+		TextSize = 15,
 		Radius = 10,
 		Parent = actionRow,
 	})
 	Theme.addStroke(cancelBtn, Theme.Colors.BorderStrong, 1.3)
-	cancelBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
+	cancelBtn.Activated:Connect(function()
 		RebirthModal.close()
 	end)
 
 	local doRebirthBtn = Theme.createButton({
 		Name = "ConfirmRebirthBtn",
-		Text = "★ REBIRTH SEKARANG",
+		Text = "BUKA CABANG BARU",
 		Size = UDim2.new(1, -164, 0, 44),
 		Position = UDim2.new(1, 0, 0, 0),
 		AnchorPoint = Vector2.new(1, 0),
-		BgColor = Theme.Colors.BorderStrong,
-		TextColor = Theme.Colors.TextInverse,
+		BgColor = Theme.Colors.SurfaceSubtle,
+		TextColor = Theme.Colors.TextMuted,
 		Font = Theme.Fonts.Heading,
 		TextSize = 15,
 		Radius = 10,
@@ -653,7 +617,7 @@ function RebirthModal.init(parentGui: ScreenGui)
 	doRebirthBtn.RichText = false
 	doRebirthBtn.Active = false
 	Theme.addStroke(doRebirthBtn, Theme.Colors.Gold, 1.6)
-	doRebirthBtn.MouseButton1Click:Connect(function()
+	doRebirthBtn.Activated:Connect(function()
 		if not ClientState.canAffordRebirth() then
 			return
 		end
@@ -662,7 +626,6 @@ function RebirthModal.init(parentGui: ScreenGui)
 			return
 		end
 		lastSubmitAt = now
-		AudioController.play("sfx_ui_click")
 		ClientState.requestRebirth()
 	end)
 	confirmBtn = doRebirthBtn

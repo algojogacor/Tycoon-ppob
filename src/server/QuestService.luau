@@ -39,8 +39,24 @@ export type TransactionHookInfo = {
 local initialized = false
 local remotesFolder: Folder? = nil
 local vipSpawnerCallback: ((number) -> (boolean, string?))? = nil
+local storyHookListeners: { (Player, string, { [string]: any }?) -> () } = {}
 local storyUnlockedSticky: { [Player]: { [string]: boolean } } = {}
 local rng = Random.new()
+
+local function emitStoryHook(player: Player, eventName: string, payload: { [string]: any }?)
+	for _, cb in ipairs(storyHookListeners) do
+		local ok, err = pcall(cb, player, eventName, payload)
+		if not ok then
+			warn("[QuestService] storyHook gagal: " .. tostring(err))
+		end
+	end
+end
+
+function QuestService.onStoryHook(callback: (Player, string, { [string]: any }?) -> ())
+	if typeof(callback) == "function" then
+		table.insert(storyHookListeners, callback)
+	end
+end
 
 local function isFiniteNumber(v: any): boolean
 	return typeof(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
@@ -440,6 +456,13 @@ function QuestService.recordTransaction(
 	if typeof(info.paymentMethod) == "string" and string.lower(info.paymentMethod) == "qris" then
 		advanceDailyQuestKind(player, "qris_or_fraud", 1)
 	end
+
+	emitStoryHook(player, "transaction_completed", {
+		archetypeId = archId,
+		serviceId = info.serviceId,
+		isVIP = info.isVIP == true,
+		isEmployee = info.isEmployee == true,
+	})
 end
 
 function QuestService.recordExchange(player: Player)
@@ -487,6 +510,9 @@ function QuestService.recordFraudRejected(player: Player, archetypeId: string?)
 	end
 
 	advanceDailyQuestKind(player, "qris_or_fraud", 1)
+	emitStoryHook(player, "fraud_rejected", {
+		archetypeId = archId,
+	})
 end
 
 function QuestService.recordUpgradeBought(player: Player, upgradeId: string, newLv: number)

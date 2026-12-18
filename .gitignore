@@ -1,8 +1,13 @@
 ﻿*.rbxl
 *.rbxlx
 *.rbxm
+*.mp4
 .tmp/
 __pycache__/
 *.apk
 build.rbxl
 *.bak
+references/
+docs/referensi/
+tools/bin/
+tools/beban/sync_out/

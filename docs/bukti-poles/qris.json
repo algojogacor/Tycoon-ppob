@@ -1,0 +1,86 @@
+{
+  "before": {
+    "drawer": {
+      "1000": 10,
+      "2000": 10,
+      "5000": 8,
+      "10000": 5,
+      "20000": 2,
+      "50000": 0,
+      "100000": 0
+    },
+    "cash": 0,
+    "rep": 0,
+    "customers": {
+      "1": {
+        "archetypeId": "ibu_token",
+        "expectedChange": 30000,
+        "id": "p1_c1",
+        "state": "CASH_HANDLING",
+        "serviceId": "token_listrik",
+        "paymentMethod": "cash",
+        "isVIP": false,
+        "totalBill": 20000,
+        "baseCommission": 3000,
+        "isFraud": false,
+        "paidAmount": 50000
+      }
+    }
+  },
+  "receipt": {
+    "drawer": {
+      "1000": 10,
+      "2000": 10,
+      "5000": 8,
+      "10000": 5,
+      "20000": 2,
+      "50000": 0,
+      "100000": 0
+    },
+    "cash": 0,
+    "rep": 0,
+    "customers": {
+      "1": {
+        "archetypeId": "ibu_token",
+        "expectedChange": 0,
+        "id": "p1_c1",
+        "isVIP": false,
+        "serviceId": "token_listrik",
+        "paymentMethod": "qris",
+        "paidAmount": 20000,
+        "totalBill": 20000,
+        "baseCommission": 3000,
+        "isFraud": false,
+        "state": "READY_HANDOVER"
+      }
+    }
+  },
+  "after": {
+    "drawer": {
+      "1000": 10,
+      "2000": 10,
+      "5000": 8,
+      "10000": 5,
+      "20000": 2,
+      "50000": 0,
+      "100000": 0
+    },
+    "cash": 4362,
+    "rep": 3,
+    "customers": {
+      "1": {
+        "archetypeId": "ibu_token",
+        "expectedChange": 50000,
+        "id": "p1_c2",
+        "state": "WAITING_INPUT",
+        "serviceId": "token_listrik",
+        "paymentMethod": "cash",
+        "isFraud": false,
+        "isVIP": false,
+        "baseCommission": 3000,
+        "paidAmount": 100000,
+        "totalBill": 50000
+      }
+    }
+  }
+}

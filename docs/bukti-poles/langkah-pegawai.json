@@ -1,0 +1,14 @@
+{
+  "seconds": 4.5281889000034425,
+  "groundSamples": 136,
+  "footRangeStuds": 2.3687824010849,
+  "flatStanceSlipPercent": 5.631538435330235,
+  "travelStuds": 4.544818878173828,
+  "flatStancePairs": 2,
+  "name": "KasirNPC_P1_C2",
+  "handRangeStuds": 2.384828746318817,
+  "samples": 136,
+  "belowMinus005": 0,
+  "minClearance": -0.000033275173674907066,
+  "maxClearance": 0.18806210286374148
+}

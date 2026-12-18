@@ -45,6 +45,7 @@ local GAMEPASS_KEYS: { string } = {
 local initialized = false
 local remotesFolder: Folder? = nil
 local ownedPassesByPlayer: { [any]: { [string]: boolean } } = {}
+local receiptsInFlight: { [string]: boolean } = {}
 local stateChangedListeners: { (any) -> () } = {}
 
 local cachedEconomyService: any = nil
@@ -265,7 +266,11 @@ function MonetizationService.initPlayer(player: any)
 						rbxPlayer.UserId,
 						passId
 					)
-					if ok and owns == true and rbxPlayer.Parent and ownedPassesByPlayer[rbxPlayer] then
+					if not ok then
+						if not RunService:IsStudio() then
+							warn("[MONETIZE] UserOwnsGamePassAsync gagal")
+						end
+					elseif owns == true and rbxPlayer.Parent and ownedPassesByPlayer[rbxPlayer] then
 						ownedPassesByPlayer[rbxPlayer][passKey] = true
 						applyLivePassSideEffects(rbxPlayer, passKey, true)
 						notifyPlayerStateChanged(rbxPlayer)
@@ -354,20 +359,20 @@ function MonetizationService.handleDraftAction(player: Player, rawItemKey: any):
 			sendToastSafe(player, "info", ownedMsg)
 			return true, ownedMsg
 		end
-		local ok, err = pcall(function()
+		local ok = pcall(function()
 			MarketplaceService:PromptGamePassPurchase(player, assetId)
 		end)
 		if not ok then
-			warn("[MonetizationService] PromptGamePassPurchase gagal: " .. tostring(err))
+			warn("[MONETIZE] PromptGamePassPurchase gagal")
 			return false, "Gagal membuka jendela pembelian Game Pass."
 		end
 		return true, nil
 	else
-		local ok, err = pcall(function()
+		local ok = pcall(function()
 			MarketplaceService:PromptProductPurchase(player, assetId)
 		end)
 		if not ok then
-			warn("[MonetizationService] PromptProductPurchase gagal: " .. tostring(err))
+			warn("[MONETIZE] PromptProductPurchase gagal")
 			return false, "Gagal membuka jendela pembelian produk."
 		end
 		return true, nil
@@ -448,6 +453,11 @@ local function processReceiptInternal(receiptInfo: any): Enum.ProductPurchaseDec
 	local dataAny: any = data
 	local receipts = ensureReceiptBuffer(dataAny)
 
+	-- 0. Kunci in-flight per PurchaseId mencegah race condition jika ProcessReceipt duplikat masuk saat savePlayer sedang yield
+	if receiptsInFlight[purchaseId] then
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
+
 	-- 1. Cek idempoten: jika PurchaseId sudah pernah diproses, langsung PurchaseGranted TANPA grant ulang!
 	if table.find(receipts, purchaseId) ~= nil then
 		return Enum.ProductPurchaseDecision.PurchaseGranted
@@ -458,6 +468,8 @@ local function processReceiptInternal(receiptInfo: any): Enum.ProductPurchaseDec
 	if not productKey then
 		return Enum.ProductPurchaseDecision.NotProcessedYet
 	end
+
+	receiptsInFlight[purchaseId] = true
 
 	-- Snapshot sebelum mutasi untuk rollback aman bila DataService.savePlayer gagal nyata
 	local prevCash = data.cash
@@ -482,19 +494,23 @@ local function processReceiptInternal(receiptInfo: any): Enum.ProductPurchaseDec
 		local plotIndex = PlotService.getPlayerPlotIndex(targetPlayer)
 		if not plotIndex then
 			-- Pemain belum punya plot -> kembalikan NotProcessedYet tanpa mencatat PurchaseId agar aman retry
+			receiptsInFlight[purchaseId] = nil
 			return Enum.ProductPurchaseDecision.NotProcessedYet
 		end
 		local custSvc = getCustomerService()
 		if not custSvc or typeof(custSvc.spawnVIPCustomer) ~= "function" then
+			receiptsInFlight[purchaseId] = nil
 			return Enum.ProductPurchaseDecision.NotProcessedYet
 		end
 		local spawnedOk = custSvc.spawnVIPCustomer(plotIndex)
 		if not spawnedOk then
 			-- Antrean penuh atau loket belum siap -> kembalikan NotProcessedYet tanpa mencatat PurchaseId
+			receiptsInFlight[purchaseId] = nil
 			return Enum.ProductPurchaseDecision.NotProcessedYet
 		end
 		toastMessage = "Pelanggan VIP khusus telah dipanggil ke loketmu!"
 	else
+		receiptsInFlight[purchaseId] = nil
 		return Enum.ProductPurchaseDecision.NotProcessedYet
 	end
 
@@ -506,16 +522,19 @@ local function processReceiptInternal(receiptInfo: any): Enum.ProductPurchaseDec
 	syncLegacyReceiptAlias(dataAny, receipts)
 
 	-- 4. Flush ke DataService sebelum mengembalikan PurchaseGranted
-	local savedOk = DataService.savePlayer(targetPlayer, false)
-	if not savedOk then
+	local saveCallOk, savedOk = pcall(DataService.savePlayer, targetPlayer, false)
+	if not saveCallOk or not savedOk then
 		-- Rollback mutasi memori bila save gagal nyata agar retry berikutnya tetap idempoten & tidak double-grant
 		data.cash = prevCash
 		data.lifetimeCommission = prevLifetime
 		data.boostExpiresAt = prevBoostExpiresAt
 		dataAny.processedReceipts = prevReceiptsSnapshot
 		syncLegacyReceiptAlias(dataAny, prevReceiptsSnapshot)
+		receiptsInFlight[purchaseId] = nil
+		warn("[MONETIZE] ProcessReceipt gagal menyimpan grant ke DataStore")
 		return Enum.ProductPurchaseDecision.NotProcessedYet
 	end
+	receiptsInFlight[purchaseId] = nil
 
 	-- 5. Log Analytics, segarkan leaderstats & StateSync
 	if cashGranted > 0 then
@@ -589,9 +608,14 @@ function MonetizationService.init(remotes: Folder?)
 
 	AnalyticsService.init()
 
-	-- Satu-satunya handler ProcessReceipt di seluruh server (roblox-monetization review checklist)
+	-- Satu-satunya handler ProcessReceipt di seluruh server (dibungkus pcall agar bebas crash)
 	MarketplaceService.ProcessReceipt = function(receiptInfo: { [string]: any }): Enum.ProductPurchaseDecision
-		return processReceiptInternal(receiptInfo)
+		local okProc, decision = pcall(processReceiptInternal, receiptInfo)
+		if not okProc then
+			warn("[MONETIZE] ProcessReceipt runtime gagal")
+			return Enum.ProductPurchaseDecision.NotProcessedYet
+		end
+		return decision
 	end
 
 	-- Terapkan benefit Game Pass seketika saat pembelian selesai di dalam sesi tanpa perlu rejoin

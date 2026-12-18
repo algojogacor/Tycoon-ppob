@@ -1,0 +1,7 @@
+Plot_1 (C1/C2/C3/Q1/Q4/Q8) 9.71/7.10/8.79/9.14/9.68/9.21 detik
+Plot_2 (C1/C2/C3/Q1/Q4/Q8) 7.01/9.92/11.61/6.13/5.45/4.98 detik
+Plot_3 (C1/C2/C3/Q1/Q4/Q8) 6.41/9.32/11.00/5.52/4.85/4.38 detik
+Plot_4 (C1/C2/C3/Q1/Q4/Q8) 9.71/7.10/8.79/9.14/9.68/9.21 detik
+Plot_5 (C1/C2/C3/Q1/Q4/Q8) 7.01/9.92/11.61/6.13/5.45/4.98 detik
+Plot_6 (C1/C2/C3/Q1/Q4/Q8) 6.41/9.32/11.00/5.52/4.85/4.38 detik
+360 jalur lulus, jarak terjauh dari sumbu portal 1.930 stud

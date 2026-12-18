@@ -1,0 +1,17 @@
+{
+  "Client": {
+    "streaming": true,
+    "errors": [],
+    "all": 0,
+    "warnings": [],
+    "sec": 97.11667153425515
+  },
+  "Server": {
+    "streaming": true,
+    "errors": [],
+    "all": 6,
+    "warnings": [],
+    "sec": 97.3000048790127
+  },
+  "console": "AnalyticsService: LogOnboardingFunnelStepEvent event fired.\nAnalyticsService: LogCustomEvent event fired.\nAnalyticsService: LogCustomEvent event fired.\nAnalyticsService: LogOnboardingFunnelStepEvent event fired.\nAnalyticsService: LogEconomyEvent event fired.\nAnalyticsService: LogCustomEvent event fired."
+}

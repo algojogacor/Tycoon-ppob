@@ -1,15 +1,15 @@
 --!strict
 -- QuestModal.luau
--- Modal Retensi Milestone 3 + v1.1 ramah HP lanskap (848x436 <= 860x448, ZIndex = 21) dengan 4 Tab:
---   1. Misi Harian & Warga (Progress bar + tombol KLAIM hijau)
---   2. Hadiah 7 Hari (Grid Hari 1..7 + status + tombol KLAIM HADIAH HARI INI)
---   3. Buku Warga & Struk Emas / Customerpedia (Banner Struk Emas + kartu lore & jumlah dilayani)
---   4. Kode Promo (TextBox uppercase tersanitasi + tombol TUKAR KODE + status klaim)
+-- Modal Buku Warga & Tugas Kampung ramah HP lanskap (848x436 <= 860x448, ZIndex = 21) dengan 4 Tab:
+--   1. Titipan Tugas (Tugas harian & catatan usaha warga kampung)
+--   2. Absen 7 Hari (Grid Hari 1..7 + tombol ambil uang saku harian)
+--   3. Buku Warga (Arsip kenangan warga kampung & kumpulan Struk Emas)
+--   4. Kupon Kampung (Kotak kode kupon warga + daftar kupon)
 -- Pure Frame ringan (NO CanvasGroup, NO RichText), VerticalAlignment = Top pada seluruh ScrollingFrame.
 
+local Players = game:GetService("Players")
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
 
 local CustomersConfig = require(ReplicatedStorage.Shared.Config.CustomersConfig)
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
@@ -56,10 +56,10 @@ type ArchetypeMeta = {
 }
 
 local TABS: { TabSpec } = {
-	{ id = "misi", label = "Misi Harian & Warga" },
-	{ id = "harian", label = "Hadiah 7 Hari" },
-	{ id = "warga", label = "Buku Warga & Struk" },
-	{ id = "kode", label = "Kode Promo" },
+	{ id = "misi", label = "Titipan Tugas" },
+	{ id = "harian", label = "Absen 7 Hari" },
+	{ id = "warga", label = "Buku Warga" },
+	{ id = "kode", label = "Kupon Kampung" },
 }
 
 local TAB_ALIASES: { [string]: TabId } = {
@@ -81,26 +81,26 @@ local TAB_ALIASES: { [string]: TabId } = {
 
 local FALLBACK_DAILY_REWARDS: { DailyRewardSpec } = {
 	{ day = 1, headline = "Rp15.000", detail = "Modal komisi awal" },
-	{ day = 2, headline = "Rp30.000", detail = "+ Isi ulang baki receh" },
-	{ day = 3, headline = "Rp60.000", detail = "Bonus kasir rajin" },
-	{ day = 4, headline = "Boost 2x", detail = "Komisi 2x (10 Menit)" },
-	{ day = 5, headline = "Rp120.000", detail = "Bonus usaha lancar" },
-	{ day = 6, headline = "Tamu VIP", detail = "1x Panggilan Juragan VIP" },
-	{ day = 7, headline = "Rp250.000", detail = "+10 Reputasi Kampung" },
+	{ day = 2, headline = "Rp30.000", detail = "Tambah receh laci kasir" },
+	{ day = 3, headline = "Rp60.000", detail = "Uang saku kasir rajin" },
+	{ day = 4, headline = "Loket Ramai", detail = "Komisi ganda 10 menit" },
+	{ day = 5, headline = "Rp120.000", detail = "Tambahan modal usaha" },
+	{ day = 6, headline = "Tamu Juragan", detail = "Undangan pemilik ruko besar" },
+	{ day = 7, headline = "Rp250.000", detail = "+10 Nama Baik Kampung" },
 }
 
 local FALLBACK_PROMO_CODES: { PromoCodeSpec } = {
-	{ code = "LOKETBARU", rewardText = "+Rp15.000 + Isi ulang receh laci" },
-	{ code = "JURAGAN2026", rewardText = "Boost Komisi 2x selama 10 menit" },
-	{ code = "KAMPUNGAMANAH", rewardText = "+Rp25.000 + 5 Reputasi" },
-	{ code = "STRUKEMAS", rewardText = "+Rp10.000 + 3 Reputasi" },
+	{ code = "LOKETBARU", rewardText = "+Rp15.000 dan isi ulang receh laci" },
+	{ code = "JURAGAN2026", rewardText = "Suasana loket ramai komisi ganda 10 menit" },
+	{ code = "KAMPUNGAMANAH", rewardText = "+Rp25.000 dan +5 Nama Baik Kampung" },
+	{ code = "STRUKEMAS", rewardText = "+Rp10.000 dan +3 Nama Baik Kampung" },
 }
 
 local FALLBACK_STORY_MILESTONES: { StoryFallbackSpec } = {
 	{
 		questId = "story_struk_pertama",
 		title = "Struk Pertama Loket Kampung",
-		description = "Layani pelanggan pertamamu hingga serah terima struk.",
+		description = "Layani warga pertamamu sampai serah terima struk.",
 		target = 1,
 		rewardCash = 10000,
 		rewardRep = 3,
@@ -110,8 +110,8 @@ local FALLBACK_STORY_MILESTONES: { StoryFallbackSpec } = {
 	},
 	{
 		questId = "story_pasang_spanduk",
-		title = "Spanduk Baru Biar Makin Dikenal",
-		description = "Upgrade Spanduk / Papan Nama Loket minimal Lv.1.",
+		title = "Spanduk Baru di Mulut Gang",
+		description = "Pasang Spanduk Terpal Baru di depan teras loket.",
 		target = 1,
 		rewardCash = 15000,
 		rewardRep = 5,
@@ -121,8 +121,8 @@ local FALLBACK_STORY_MILESTONES: { StoryFallbackSpec } = {
 	},
 	{
 		questId = "story_go_qris",
-		title = "Loket Modern Terima QRIS",
-		description = "Buka upgrade Standee QRIS di tab Peralatan.",
+		title = "Loket Terima Bayar QRIS",
+		description = "Pasang papan kode QRIS di meja kasir lewat Toko Loket.",
 		target = 1,
 		rewardCash = 40000,
 		rewardRep = 8,
@@ -133,7 +133,7 @@ local FALLBACK_STORY_MILESTONES: { StoryFallbackSpec } = {
 	{
 		questId = "story_rekut_kasir",
 		title = "Punya Pegawai Kasir Sendiri",
-		description = "Rekrut minimal 1 Kasir R15 untuk bantu layani antrean.",
+		description = "Pekerjakan pegawai kasir pertama untuk menjaga meja kedua.",
 		target = 1,
 		rewardCash = 75000,
 		rewardRep = 12,
@@ -144,7 +144,7 @@ local FALLBACK_STORY_MILESTONES: { StoryFallbackSpec } = {
 	{
 		questId = "story_koleksi_5_warga",
 		title = "Akrab dengan Warga Sekampung",
-		description = "Layani minimal 5 tipe warga berbeda di Buku Warga.",
+		description = "Catat lima langganan warga berbeda di Buku Warga.",
 		target = 5,
 		rewardCash = 50000,
 		rewardRep = 10,
@@ -206,13 +206,13 @@ local ARCHETYPE_VISUAL_META: { [string]: ArchetypeMeta } = {
 	penipu_kasbon = {
 		monogram = "PK",
 		color = Color3.fromRGB(198, 66, 66),
-		lore = "Sering pura-pura dompet tertinggal atau bawa uang meragukan. Tolak tegas demi reputasi loket!",
+		lore = "Sering pura-pura dompet tertinggal atau menyodorkan uang meragukan. Tolak tegas demi menjaga kas loket.",
 		goldenTitle = "Struk Emas Kasir Jeli",
 	},
 	vip_juragan = {
-		monogram = "★",
+		monogram = "JR",
 		color = Color3.fromRGB(214, 148, 14),
-		lore = "Juragan ruko dan kontrakan sekecamatan. Datang jarang-jarang, tapi komisi & tipnya berlipat!",
+		lore = "Pemilik deretan kontrakan dan gudang sembako sekecamatan. Sekali mampir langsung membawa tumpukan tagihan usaha.",
 		goldenTitle = "Struk Emas Tamu Kehormatan",
 	},
 }
@@ -231,15 +231,41 @@ local dailyCountdownLabel: TextLabel? = nil
 local dailyClaimBtnRef: TextButton? = nil
 local promoInputRef: TextBox? = nil
 local promoStatusLabel: TextLabel? = nil
-local promoFeedbackText = "Ketik kode promo atau tap salah satu kode di bawah untuk langsung mengisi."
+local promoFeedbackText = "Tulis kode kupon kampung atau ketuk salah satu kupon di bawah."
 local promoFeedbackColor: Color3 = Theme.Colors.TextMuted
+
+local function humanizeQuestText(raw: string): string
+	local s = string.gsub(raw, "—", "-")
+	s = string.gsub(s, "–", "-")
+	s = string.gsub(s, "%s*%(Papan Nama Lv%.1%)", " (Papan Nama Level 1)")
+	s = string.gsub(s, "Lv%.(%d+)", "Level %1")
+	s = string.gsub(s, "Kasir R15", "pegawai kasir")
+	s = string.gsub(s, "%s*%(Customerpedia%)", "")
+	s = string.gsub(s, "Customerpedia", "Buku Warga")
+	s = string.gsub(s, "%(2%+ tagihan sekaligus%)", "beberapa tagihan sekaligus")
+	s = string.gsub(s, "Boost Komisi 2x", "Loket Ramai")
+	s = string.gsub(s, "Boost 2x", "Loket Ramai")
+	s = string.gsub(s, "Komisi 2x", "Komisi Ganda")
+	s = string.gsub(s, "1x Panggilan Juragan VIP", "Undangan pemilik ruko besar")
+	s = string.gsub(s, "Panggilan Juragan VIP", "Undangan pemilik ruko besar")
+	s = string.gsub(s, "1x Panggilan VIP", "Undangan pemilik ruko besar")
+	s = string.gsub(s, "VIP Juragan", "Juragan Ruko")
+	s = string.gsub(s, "%s*%(Tamu VIP%)", "")
+	s = string.gsub(s, "Tamu VIP", "Tamu Juragan")
+	s = string.gsub(s, "Beli upgrade ", "Pasang ")
+	s = string.gsub(s, "Upgrade ", "Pasang ")
+	s = string.gsub(s, "upgrade ", "perlengkapan ")
+	s = string.gsub(s, "Reputasi", "Nama Baik")
+	s = string.gsub(s, "(%+%d+)%s*Rep", "%1 Nama Baik")
+	s = string.gsub(s, "%s*%+?%-?%d+%%", "")
+	s = string.gsub(s, "%s%s+", " ")
+	return (string.match(s, "^%s*(.-)%s*$") or s)
+end
 
 local activeTab: TabId = "misi"
 local isOpen = false
 local isDirty = true
 local lastQuestSignature = ""
-local windowToken = 0
-local activeTween: Tween? = nil
 local lastPromoSubmitAt = 0
 local preservedPromoText = ""
 
@@ -297,7 +323,10 @@ local function computeQuestSignature(tabId: TabId, state: ClientState.SyncedStat
 		table.sort(pedKeys)
 		for _, k in ipairs(pedKeys) do
 			local e = state.customerpedia[k]
-			table.insert(parts, string.format("cp:%s:%d:%s:%s", k, e.servedCount, tostring(e.unlocked), tostring(e.goldenUnlocked)))
+			table.insert(
+				parts,
+				string.format("cp:%s:%d:%s:%s", k, e.servedCount, tostring(e.unlocked), tostring(e.goldenUnlocked))
+			)
 		end
 	end
 	return table.concat(parts, "|")
@@ -364,43 +393,43 @@ local function resolveDailyRewardSpecs(): { DailyRewardSpec }
 
 			local headline = ""
 			if typeof(item.headline) == "string" and item.headline ~= "" then
-				headline = item.headline
+				headline = humanizeQuestText(item.headline)
 			elseif cashVal > 0 then
 				headline = FormatUtil.formatRupiah(cashVal)
 			elseif boostSec > 0 then
-				headline = "Boost 2x"
+				headline = "Loket Ramai"
 			elseif vipCall then
-				headline = "Tamu VIP"
+				headline = "Tamu Juragan"
 			elseif typeof(item.label) == "string" and item.label ~= "" then
-				headline = item.label
+				headline = humanizeQuestText(item.label)
 			elseif fb then
 				headline = fb.headline
 			else
-				headline = "Hadiah Hari " .. tostring(i)
+				headline = "Hari " .. tostring(i)
 			end
 
 			local detail = ""
 			if typeof(item.detail) == "string" and item.detail ~= "" then
-				detail = item.detail
+				detail = humanizeQuestText(item.detail)
 			elseif typeof(item.description) == "string" and item.description ~= "" then
-				detail = item.description
+				detail = humanizeQuestText(item.description)
 			elseif typeof(item.label) == "string" and item.label ~= "" and item.label ~= headline then
-				detail = item.label
+				detail = humanizeQuestText(item.label)
 			else
 				local bits: { string } = {}
 				if refillDrawer then
-					table.insert(bits, "+ Isi ulang receh")
+					table.insert(bits, "Tambah receh laci")
 				end
 				if boostSec > 0 then
-					table.insert(bits, string.format("Komisi 2x (%d mnt)", math.max(1, math.floor(boostSec / 60))))
+					table.insert(bits, string.format("Komisi ganda (%d mnt)", math.max(1, math.floor(boostSec / 60))))
 				end
 				if vipCall then
-					table.insert(bits, "1x Panggilan Juragan VIP")
+					table.insert(bits, "Undangan pemilik ruko besar")
 				end
 				if repVal > 0 then
-					table.insert(bits, string.format("+%d Reputasi", repVal))
+					table.insert(bits, string.format("+%d Nama Baik", repVal))
 				end
-				detail = if #bits > 0 then table.concat(bits, " ") elseif fb then fb.detail else "Hadiah harian loket"
+				detail = if #bits > 0 then table.concat(bits, " ") elseif fb then fb.detail else "Uang saku harian loket"
 			end
 
 			table.insert(out, {
@@ -440,9 +469,9 @@ local function resolvePromoCodeSpecs(): { PromoCodeSpec }
 
 		local desc = ""
 		if typeof(entry.description) == "string" and entry.description ~= "" then
-			desc = entry.description
+			desc = humanizeQuestText(entry.description)
 		elseif typeof(entry.label) == "string" and entry.label ~= "" then
-			desc = entry.label
+			desc = humanizeQuestText(entry.label)
 		else
 			local parts: { string } = {}
 			local cashVal = tonumber(entry.cash) or tonumber(entry.rewardCash) or 0
@@ -452,15 +481,15 @@ local function resolvePromoCodeSpecs(): { PromoCodeSpec }
 				table.insert(parts, "+" .. FormatUtil.formatRupiah(cashVal))
 			end
 			if entry.refillDrawer == true or entry.refillChange == true then
-				table.insert(parts, "+ Isi ulang receh")
+				table.insert(parts, "Tambah receh laci")
 			end
 			if boostSec > 0 then
-				table.insert(parts, string.format("Boost Komisi 2x (%d mnt)", math.max(1, math.floor(boostSec / 60))))
+				table.insert(parts, string.format("Komisi ganda (%d mnt)", math.max(1, math.floor(boostSec / 60))))
 			end
 			if repVal > 0 then
-				table.insert(parts, string.format("+%d Reputasi", repVal))
+				table.insert(parts, string.format("+%d Nama Baik", repVal))
 			end
-			desc = if #parts > 0 then table.concat(parts, " • ") else "Hadiah spesial warga kampung"
+			desc = if #parts > 0 then table.concat(parts, " • ") else "Bingkisan warga kampung"
 		end
 
 		table.insert(list, {
@@ -488,7 +517,9 @@ local function resolvePromoCodeSpecs(): { PromoCodeSpec }
 	return list
 end
 
-local function collectDailyAndStoryQuests(state: ClientState.SyncedState): ({ ClientState.QuestEntry }, { ClientState.QuestEntry })
+local function collectDailyAndStoryQuests(
+	state: ClientState.SyncedState
+): ({ ClientState.QuestEntry }, { ClientState.QuestEntry })
 	local dailyList: { ClientState.QuestEntry } = {}
 	local storyList: { ClientState.QuestEntry } = {}
 	local seenStory: { [string]: boolean } = {}
@@ -513,7 +544,9 @@ local function collectDailyAndStoryQuests(state: ClientState.SyncedState): ({ Cl
 
 	-- Lengkapi Misi Warga Kampung dari QuestsConfig.StoryMilestones atau fallback bila server belum mengirimkannya di array
 	local cfg = getQuestsConfig()
-	local cfgStories = if typeof(cfg) == "table" and typeof(cfg.StoryMilestones) == "table" then cfg.StoryMilestones else nil
+	local cfgStories = if typeof(cfg) == "table" and typeof(cfg.StoryMilestones) == "table"
+		then cfg.StoryMilestones
+		else nil
 	local claimedMap = state.storyQuestsClaimed or {}
 
 	if cfgStories then
@@ -543,7 +576,10 @@ local function collectDailyAndStoryQuests(state: ClientState.SyncedState): ({ Cl
 						progress = progVal,
 						target = math.max(1, math.floor(tonumber(item.target) or 1)),
 						rewardCash = math.max(0, math.floor(tonumber(item.rewardCash) or 0)),
-						rewardRep = math.max(0, math.floor(tonumber(item.rewardRep) or tonumber(item.rewardReputation) or 0)),
+						rewardRep = math.max(
+							0,
+							math.floor(tonumber(item.rewardRep) or tonumber(item.rewardReputation) or 0)
+						),
 						claimed = claimedMap[qId] == true,
 					})
 				end
@@ -631,7 +667,7 @@ local function buildQuestCard(parent: Instance, q: ClientState.QuestEntry, layou
 
 	local card = Instance.new("Frame")
 	card.Name = "QuestCard_" .. q.questId
-	card.Size = UDim2.new(1, 0, 0, 74)
+	card.Size = UDim2.new(1, 0, 0, 98)
 	card.BackgroundColor3 = if isClaimed
 		then Theme.Colors.PrimarySoft
 		elseif isReady then Theme.Colors.GoldSoft
@@ -647,21 +683,21 @@ local function buildQuestCard(parent: Instance, q: ClientState.QuestEntry, layou
 	Theme.addStroke(card, strokeCol, if isReady then 2 else 1.3)
 	Theme.addPadding(card, 8, 8, 12, 12)
 
-	-- Kiri: judul, hadiah, deskripsi & progress bar
+	-- Deskripsi bisa membungkus dua baris tanpa menimpa progres.
 	local leftCol = Instance.new("Frame")
-	leftCol.Size = UDim2.new(1, -138, 1, 0)
+	leftCol.Size = UDim2.new(1, -146, 1, 0)
 	leftCol.BackgroundTransparency = 1
 	leftCol.Parent = card
 
 	local titleLbl = Instance.new("TextLabel")
-	titleLbl.Size = UDim2.new(1, 0, 0, 19)
+	titleLbl.Size = UDim2.new(1, 0, 0, 21)
 	titleLbl.BackgroundTransparency = 1
 	titleLbl.AutoLocalize = false
 	titleLbl.RichText = false
-	titleLbl.Text = q.title
+	titleLbl.Text = humanizeQuestText(q.title)
 	titleLbl.TextColor3 = Theme.Colors.TextMain
 	titleLbl.Font = Theme.Fonts.Heading
-	titleLbl.TextSize = 14
+	titleLbl.TextSize = 15
 	titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
 	titleLbl.Parent = leftCol
@@ -671,28 +707,26 @@ local function buildQuestCard(parent: Instance, q: ClientState.QuestEntry, layou
 		table.insert(rewardBits, FormatUtil.formatRupiah(q.rewardCash))
 	end
 	if q.rewardRep > 0 then
-		table.insert(rewardBits, string.format("+%d Rep", q.rewardRep))
+		table.insert(rewardBits, string.format("+%d Nama Baik", q.rewardRep))
 	end
-	local rewardSummary = if #rewardBits > 0 then ("Hadiah: " .. table.concat(rewardBits, " • ")) else "Hadiah Kampung"
-	local detailStr = if q.description ~= "" then (q.description .. "  •  " .. rewardSummary) else rewardSummary
-
 	local subLbl = Instance.new("TextLabel")
-	subLbl.Size = UDim2.new(1, 0, 0, 17)
-	subLbl.Position = UDim2.new(0, 0, 0, 20)
+	subLbl.Name = "QuestDescription"
+	subLbl.Size = UDim2.new(1, 0, 0, 38)
+	subLbl.Position = UDim2.new(0, 0, 0, 22)
 	subLbl.BackgroundTransparency = 1
 	subLbl.AutoLocalize = false
 	subLbl.RichText = false
-	subLbl.Text = detailStr
+	subLbl.Text = humanizeQuestText(q.description)
 	subLbl.TextColor3 = if isReady then Theme.Colors.GoldText else Theme.Colors.TextMuted
 	subLbl.Font = Theme.Fonts.SemiBold
-	subLbl.TextSize = 12
-	subLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	subLbl.TextSize = 14
+	subLbl.TextWrapped = true
 	subLbl.TextXAlignment = Enum.TextXAlignment.Left
 	subLbl.Parent = leftCol
 
 	local barTrack = Instance.new("Frame")
 	barTrack.Name = "ProgressTrack"
-	barTrack.Size = UDim2.new(1, -68, 0, 11)
+	barTrack.Size = UDim2.new(1, -72, 0, 11)
 	barTrack.Position = UDim2.new(0, 0, 1, -13)
 	barTrack.BackgroundColor3 = Theme.Colors.SurfaceSubtle
 	barTrack.BorderSizePixel = 0
@@ -708,8 +742,8 @@ local function buildQuestCard(parent: Instance, q: ClientState.QuestEntry, layou
 	Theme.addCorner(barFill, 5)
 
 	local progLbl = Instance.new("TextLabel")
-	progLbl.Size = UDim2.fromOffset(62, 16)
-	progLbl.Position = UDim2.new(1, 0, 1, -16)
+	progLbl.Size = UDim2.fromOffset(66, 18)
+	progLbl.Position = UDim2.new(1, 0, 1, -17)
 	progLbl.AnchorPoint = Vector2.new(1, 0)
 	progLbl.BackgroundTransparency = 1
 	progLbl.AutoLocalize = false
@@ -717,20 +751,35 @@ local function buildQuestCard(parent: Instance, q: ClientState.QuestEntry, layou
 	progLbl.Text = string.format("%d/%d", math.min(q.progress, q.target), q.target)
 	progLbl.TextColor3 = Theme.Colors.TextMain
 	progLbl.Font = Theme.Fonts.Heading
-	progLbl.TextSize = 12
+	progLbl.TextSize = 13
 	progLbl.TextXAlignment = Enum.TextXAlignment.Right
 	progLbl.Parent = leftCol
 
-	-- Kanan: tombol KLAIM hijau / status
+	-- Nilai hadiah tetap terlihat di atas tombol klaim pada layar HP.
+	local reward = Instance.new("TextLabel")
+	reward.Name = "QuestReward"
+	reward.Size = UDim2.fromOffset(136, 20)
+	reward.Position = UDim2.new(1, 0, 0, 1)
+	reward.AnchorPoint = Vector2.new(1, 0)
+	reward.BackgroundTransparency = 1
+	reward.AutoLocalize = false
+	reward.Text = if #rewardBits > 0 then table.concat(rewardBits, " • ") else "Hadiah kampung"
+	reward.TextColor3 = Theme.Colors.GoldText
+	reward.Font = Theme.Fonts.Heading
+	reward.TextSize = 13
+	reward.TextTruncate = Enum.TextTruncate.AtEnd
+	reward.TextXAlignment = Enum.TextXAlignment.Right
+	reward.Parent = card
+
 	local btnText: string
 	local btnBg: Color3
 	local btnTxtCol: Color3
 	if isClaimed then
-		btnText = "✓ DIKLAIM"
+		btnText = "SELESAI"
 		btnBg = Theme.Colors.SurfaceWhite
 		btnTxtCol = Theme.Colors.PrimaryDark
 	elseif isReady then
-		btnText = "KLAIM!"
+		btnText = "AMBIL"
 		btnBg = Theme.Colors.Primary
 		btnTxtCol = Theme.Colors.TextInverse
 	else
@@ -742,13 +791,13 @@ local function buildQuestCard(parent: Instance, q: ClientState.QuestEntry, layou
 	local claimBtn = Theme.createButton({
 		Name = "ClaimQuestBtn_" .. q.questId,
 		Text = btnText,
-		Size = UDim2.fromOffset(124, 42),
-		Position = UDim2.new(1, 0, 0.5, 0),
-		AnchorPoint = Vector2.new(1, 0.5),
+		Size = UDim2.fromOffset(132, 44),
+		Position = UDim2.new(1, 0, 1, -3),
+		AnchorPoint = Vector2.new(1, 1),
 		BgColor = btnBg,
 		TextColor = btnTxtCol,
 		Font = Theme.Fonts.Heading,
-		TextSize = 13,
+		TextSize = 14,
 		Radius = 9,
 		Parent = card,
 	})
@@ -758,18 +807,17 @@ local function buildQuestCard(parent: Instance, q: ClientState.QuestEntry, layou
 	if isClaimed then
 		Theme.addStroke(claimBtn, Theme.Colors.Primary, 1.3)
 	end
-	claimBtn.MouseButton1Click:Connect(function()
+	claimBtn.Activated:Connect(function()
 		if not isReady then
 			return
 		end
-		AudioController.play("sfx_ui_click")
 		ClientState.requestClaimQuest(q.questId)
 	end)
 end
 
 local function buildSectionTitle(parent: Instance, text: string, subText: string, layoutOrder: number)
 	local header = Instance.new("Frame")
-	header.Size = UDim2.new(1, 0, 0, 24)
+	header.Size = UDim2.new(1, 0, 0, 26)
 	header.BackgroundTransparency = 1
 	header.LayoutOrder = layoutOrder
 	header.Parent = parent
@@ -782,7 +830,7 @@ local function buildSectionTitle(parent: Instance, text: string, subText: string
 	lbl.Text = text
 	lbl.TextColor3 = Theme.Colors.PrimaryDark
 	lbl.Font = Theme.Fonts.Heading
-	lbl.TextSize = 13
+	lbl.TextSize = 14
 	lbl.TextXAlignment = Enum.TextXAlignment.Left
 	lbl.Parent = header
 
@@ -795,7 +843,7 @@ local function buildSectionTitle(parent: Instance, text: string, subText: string
 	sub.Text = subText
 	sub.TextColor3 = Theme.Colors.TextMuted
 	sub.Font = Theme.Fonts.SemiBold
-	sub.TextSize = 12
+	sub.TextSize = 13
 	sub.TextTruncate = Enum.TextTruncate.AtEnd
 	sub.TextXAlignment = Enum.TextXAlignment.Right
 	sub.Parent = header
@@ -808,12 +856,24 @@ local function renderMisiTab(state: ClientState.SyncedState)
 	local scroll = createVerticalScroll(contentHost, UDim2.fromScale(1, 1), UDim2.fromOffset(0, 0), 8)
 	local dailyList, storyList = collectDailyAndStoryQuests(state)
 	local order = 0
+	local opening = Players.LocalPlayer:GetAttribute("OpeningStep")
+	local hint = Players.LocalPlayer:GetAttribute("OpeningHint")
+	if typeof(opening) == "number" and opening > 0 and typeof(hint) == "string" then
+		local guide = Instance.new("TextLabel")
+		guide.Name = "PembeliPertama"
+		guide.Size = UDim2.new(1, 0, 0, 44)
+		guide.BackgroundColor3 = Theme.Colors.Gold
+		guide.TextColor3 = Theme.Colors.TextMain
+		guide.Font = Theme.Fonts.Heading
+		guide.TextSize = 15
+		guide.TextWrapped = true
+		guide.Text = string.format("BUKA LOKET   %d/4    /    %s", opening, hint)
+		guide.Parent = scroll
+		Theme.addCorner(guide, 8)
+	end
 
 	order += 1
-	local dayTag = if typeof(state.questDayKey) == "string" and state.questDayKey ~= ""
-		then ("Reset Harian • " .. state.questDayKey)
-		else "Misi diperbarui setiap hari!"
-	buildSectionTitle(scroll, "MISI HARIAN LOKET", dayTag, order)
+	buildSectionTitle(scroll, "TUGAS LOKET HARI INI", "Berganti setiap pagi", order)
 
 	if #dailyList == 0 then
 		order += 1
@@ -832,10 +892,10 @@ local function renderMisiTab(state: ClientState.SyncedState)
 		emptyLbl.BackgroundTransparency = 1
 		emptyLbl.AutoLocalize = false
 		emptyLbl.RichText = false
-		emptyLbl.Text = "Misi harian sedang dimuat dari server... Mulai layani warga di loket dulu ya!"
+		emptyLbl.Text = "Belum ada catatan tugas baru. Buka loket dan layani warga dulu ya."
 		emptyLbl.TextColor3 = Theme.Colors.TextMuted
 		emptyLbl.Font = Theme.Fonts.SemiBold
-		emptyLbl.TextSize = 13
+		emptyLbl.TextSize = 14
 		emptyLbl.TextWrapped = true
 		emptyLbl.TextXAlignment = Enum.TextXAlignment.Left
 		emptyLbl.Parent = emptyBox
@@ -847,7 +907,7 @@ local function renderMisiTab(state: ClientState.SyncedState)
 	end
 
 	order += 1
-	buildSectionTitle(scroll, "MISI WARGA KAMPUNG", "Hadiah satu-kali progres usahamu", order)
+	buildSectionTitle(scroll, "CATATAN USAHA KAMPUNG", "Tanda mata warga untuk perkembangan loketmu", order)
 	for _, q in ipairs(storyList) do
 		order += 1
 		buildQuestCard(scroll, q, order)
@@ -865,10 +925,10 @@ local function renderHarianTab(state: ClientState.SyncedState)
 	local activeDay = if canClaim then ((streak % 7) + 1) else (if streak == 0 then 1 else (((streak - 1) % 7) + 1))
 	local claimedDaysInCycle = if canClaim then (streak % 7) else (if streak == 0 then 0 else (((streak - 1) % 7) + 1))
 
-	-- Top CTA Banner (62px)
+	-- Top CTA Banner (64px)
 	local banner = Instance.new("Frame")
 	banner.Name = "DailyBanner"
-	banner.Size = UDim2.new(1, 0, 0, 62)
+	banner.Size = UDim2.new(1, 0, 0, 64)
 	banner.BackgroundColor3 = if canClaim then Theme.Colors.GoldSoft else Theme.Colors.SurfaceWhite
 	banner.BorderSizePixel = 0
 	banner.Parent = contentHost
@@ -877,32 +937,32 @@ local function renderHarianTab(state: ClientState.SyncedState)
 	Theme.addPadding(banner, 8, 8, 14, 12)
 
 	local bTitle = Instance.new("TextLabel")
-	bTitle.Size = UDim2.new(1, -246, 0, 22)
+	bTitle.Size = UDim2.new(1, -246, 0, 23)
 	bTitle.BackgroundTransparency = 1
 	bTitle.AutoLocalize = false
 	bTitle.RichText = false
-	bTitle.Text = string.format("STREAK HADIAH 7 HARI  •  HARI KE-%d", math.max(1, activeDay))
+	bTitle.Text = string.format("ABSEN BUKA LOKET 7 HARI  •  HARI KE-%d", math.max(1, activeDay))
 	bTitle.TextColor3 = Theme.Colors.TextMain
 	bTitle.Font = Theme.Fonts.Heading
-	bTitle.TextSize = 14
+	bTitle.TextSize = 15
 	bTitle.TextTruncate = Enum.TextTruncate.AtEnd
 	bTitle.TextXAlignment = Enum.TextXAlignment.Left
 	bTitle.Parent = banner
 
 	local bSub = Instance.new("TextLabel")
 	bSub.Name = "DailyCooldownLabel"
-	bSub.Size = UDim2.new(1, -246, 0, 19)
-	bSub.Position = UDim2.new(0, 0, 0, 24)
+	bSub.Size = UDim2.new(1, -246, 0, 20)
+	bSub.Position = UDim2.new(0, 0, 0, 25)
 	bSub.BackgroundTransparency = 1
 	bSub.AutoLocalize = false
 	bSub.RichText = false
 	bSub.Text = if canClaim
-		then string.format("Hadiah Hari ke-%d siap diklaim sekarang juga!", activeDay)
-		elseif cooldownSec > 0 then ("Sudah diklaim! Hadiah berikutnya dalam " .. formatCooldownHMS(cooldownSec))
-		else "Kembali besok untuk lanjutkan streak hadiah 7 harimu!"
+		then string.format("Uang saku hari ke-%d sudah siap diambil.", activeDay)
+		elseif cooldownSec > 0 then ("Sudah diambil hari ini. Buka lagi dalam " .. formatCooldownHMS(cooldownSec))
+		else "Buka loket lagi besok untuk melanjutkan absen harianmu."
 	bSub.TextColor3 = if canClaim then Theme.Colors.PrimaryDark else Theme.Colors.TextMuted
 	bSub.Font = Theme.Fonts.SemiBold
-	bSub.TextSize = 12
+	bSub.TextSize = 13
 	bSub.TextTruncate = Enum.TextTruncate.AtEnd
 	bSub.TextXAlignment = Enum.TextXAlignment.Left
 	bSub.Parent = banner
@@ -910,25 +970,24 @@ local function renderHarianTab(state: ClientState.SyncedState)
 
 	local claimBtn = Theme.createButton({
 		Name = "ClaimDailyRewardBtn",
-		Text = if canClaim then "KLAIM HADIAH HARI INI" else "SUDAH DIKLAIM",
+		Text = if canClaim then "AMBIL HADIAH HARI INI" else "SUDAH DIAMBIL",
 		Size = UDim2.fromOffset(230, 44),
 		Position = UDim2.new(1, 0, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
-		BgColor = if canClaim then Theme.Colors.Primary else Theme.Colors.BorderStrong,
-		TextColor = Theme.Colors.TextInverse,
+		BgColor = if canClaim then Theme.Colors.Primary else Theme.Colors.SurfaceSubtle,
+		TextColor = if canClaim then Theme.Colors.TextInverse else Theme.Colors.TextMuted,
 		Font = Theme.Fonts.Heading,
-		TextSize = 13,
+		TextSize = 14,
 		Radius = 10,
 		Parent = banner,
 	})
 	claimBtn.AutoLocalize = false
 	claimBtn.RichText = false
 	claimBtn.Active = canClaim
-	claimBtn.MouseButton1Click:Connect(function()
+	claimBtn.Activated:Connect(function()
 		if not ClientState.canClaimDaily() then
 			return
 		end
-		AudioController.play("sfx_ui_click")
 		ClientState.requestClaimDailyReward()
 	end)
 	dailyClaimBtnRef = claimBtn
@@ -936,8 +995,8 @@ local function renderHarianTab(state: ClientState.SyncedState)
 	-- Grid 7 Kartu Hadiah Harian (ScrollingFrame VerticalAlignment = Top)
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "DailyRewardsScroll"
-	scroll.Size = UDim2.new(1, 0, 1, -70)
-	scroll.Position = UDim2.new(0, 0, 0, 70)
+	scroll.Size = UDim2.new(1, 0, 1, -72)
+	scroll.Position = UDim2.new(0, 0, 0, 72)
 	scroll.BackgroundTransparency = 1
 	scroll.BorderSizePixel = 0
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
@@ -948,13 +1007,7 @@ local function renderHarianTab(state: ClientState.SyncedState)
 	scroll.Parent = contentHost
 	Theme.addPadding(scroll, 2, 10, 2, 6)
 
-	local grid = Instance.new("UIGridLayout")
-	grid.CellSize = UDim2.new(0.239, 0, 0, 114)
-	grid.CellPadding = UDim2.new(0.014, 0, 0, 10)
-	grid.HorizontalAlignment = Enum.HorizontalAlignment.Left
-	grid.VerticalAlignment = Enum.VerticalAlignment.Top
-	grid.SortOrder = Enum.SortOrder.LayoutOrder
-	grid.Parent = scroll
+	Theme.catalog(scroll, 192, 152, 3)
 
 	local rewards = resolveDailyRewardSpecs()
 	for idx, spec in ipairs(rewards) do
@@ -985,22 +1038,22 @@ local function renderHarianTab(state: ClientState.SyncedState)
 		Theme.addPadding(dayCard, 8, 8, 9, 9)
 
 		local dayTag = Instance.new("TextLabel")
-		dayTag.Size = UDim2.new(1, 0, 0, 20)
+		dayTag.Size = UDim2.new(1, 0, 0, 22)
 		dayTag.BackgroundColor3 = if isReadyToday or isDay7
 			then Theme.Colors.Gold
 			elseif isClaimedDay then Theme.Colors.Primary
 			else Theme.Colors.SurfaceSubtle
 		dayTag.AutoLocalize = false
 		dayTag.RichText = false
-		dayTag.Text = if isDay7 then "★ HARI 7 (SPESIAL)" else ("HARI " .. tostring(dayNum))
-		dayTag.TextColor3 = if isClaimedDay then Theme.Colors.TextInverse else Theme.Colors.TextMain
+		dayTag.Text = if isDay7 then "HARI 7 (SPESIAL)" else ("HARI " .. tostring(dayNum))
+		dayTag.TextColor3 = if isClaimedDay and not isDay7 then Theme.Colors.TextInverse else Theme.Colors.TextMain
 		dayTag.Font = Theme.Fonts.Heading
-		dayTag.TextSize = 12
+		dayTag.TextSize = 13
 		dayTag.Parent = dayCard
 		Theme.addCorner(dayTag, 6)
 
 		local headLbl = Instance.new("TextLabel")
-		headLbl.Size = UDim2.new(1, 0, 0, 22)
+		headLbl.Size = UDim2.new(1, 0, 0, 24)
 		headLbl.Position = UDim2.new(0, 0, 0, 26)
 		headLbl.BackgroundTransparency = 1
 		headLbl.AutoLocalize = false
@@ -1008,20 +1061,20 @@ local function renderHarianTab(state: ClientState.SyncedState)
 		headLbl.Text = spec.headline
 		headLbl.TextColor3 = Theme.Colors.PrimaryDark
 		headLbl.Font = Theme.Fonts.Heading
-		headLbl.TextSize = 15
+		headLbl.TextSize = 16
 		headLbl.TextTruncate = Enum.TextTruncate.AtEnd
 		headLbl.Parent = dayCard
 
 		local detLbl = Instance.new("TextLabel")
-		detLbl.Size = UDim2.new(1, 0, 0, 24)
-		detLbl.Position = UDim2.new(0, 0, 0, 48)
+		detLbl.Size = UDim2.new(1, 0, 0, 36)
+		detLbl.Position = UDim2.new(0, 0, 0, 50)
 		detLbl.BackgroundTransparency = 1
 		detLbl.AutoLocalize = false
 		detLbl.RichText = false
 		detLbl.Text = spec.detail
 		detLbl.TextColor3 = Theme.Colors.TextMuted
-		detLbl.Font = Theme.Fonts.Body
-		detLbl.TextSize = 12
+		detLbl.Font = Theme.Fonts.SemiBold
+		detLbl.TextSize = 13
 		detLbl.TextWrapped = true
 		detLbl.Parent = dayCard
 
@@ -1029,15 +1082,15 @@ local function renderHarianTab(state: ClientState.SyncedState)
 		local statusBg: Color3
 		local statusCol: Color3
 		if isReadyToday then
-			statusText = "★ SIAP DIKLAIM!"
+			statusText = "SIAP DIAMBIL"
 			statusBg = Theme.Colors.Primary
 			statusCol = Theme.Colors.TextInverse
 		elseif isClaimedDay then
-			statusText = "✓ SUDAH DIKLAIM"
+			statusText = "SUDAH DIAMBIL"
 			statusBg = Theme.Colors.SurfaceWhite
 			statusCol = Theme.Colors.PrimaryDark
 		else
-			statusText = "TERKUNCI"
+			statusText = "MENUNGGU HARI"
 			statusBg = Theme.Colors.SurfaceSubtle
 			statusCol = Theme.Colors.TextMuted
 		end
@@ -1045,22 +1098,21 @@ local function renderHarianTab(state: ClientState.SyncedState)
 		local chipBtn = Theme.createButton({
 			Name = "DayStatus_" .. tostring(dayNum),
 			Text = statusText,
-			Size = UDim2.new(1, 0, 0, 24),
+			Size = UDim2.new(1, 0, 0, 44),
 			Position = UDim2.new(0, 0, 1, 0),
 			AnchorPoint = Vector2.new(0, 1),
 			BgColor = statusBg,
 			TextColor = statusCol,
 			Font = Theme.Fonts.Heading,
-			TextSize = 11,
+			TextSize = 14,
 			Radius = 6,
 			Parent = dayCard,
 		})
 		chipBtn.AutoLocalize = false
 		chipBtn.RichText = false
 		chipBtn.Active = isReadyToday
-		chipBtn.MouseButton1Click:Connect(function()
+		chipBtn.Activated:Connect(function()
 			if isReadyToday and ClientState.canClaimDaily() then
-				AudioController.play("sfx_ui_click")
 				ClientState.requestClaimDailyReward()
 			end
 		end)
@@ -1074,12 +1126,11 @@ local function renderWargaTab(state: ClientState.SyncedState)
 
 	local totalArch = getTotalArchetypeCount()
 	local goldCount = ClientState.getGoldenReceiptCount()
-	local bonusPct = ClientState.getGoldenReceiptBonusPercent()
 
-	-- Banner Koleksi Struk Emas (54px agar 2 baris CustomerpediaScroll muat penuh tanpa potongan kaki)
+	-- Banner Koleksi Struk Emas
 	local banner = Instance.new("Frame")
 	banner.Name = "GoldenReceiptBanner"
-	banner.Size = UDim2.new(1, 0, 0, 54)
+	banner.Size = UDim2.new(1, 0, 0, 58)
 	banner.BackgroundColor3 = Theme.Colors.GoldSoft
 	banner.BorderSizePixel = 0
 	banner.Parent = contentHost
@@ -1088,34 +1139,34 @@ local function renderWargaTab(state: ClientState.SyncedState)
 	Theme.addPadding(banner, 6, 6, 14, 12)
 
 	local bTitle = Instance.new("TextLabel")
-	bTitle.Size = UDim2.new(1, -196, 0, 20)
+	bTitle.Size = UDim2.new(1, -206, 0, 22)
 	bTitle.BackgroundTransparency = 1
 	bTitle.AutoLocalize = false
 	bTitle.RichText = false
-	bTitle.Text = string.format("★ KOLEKSI STRUK EMAS: %d / %d WARGA", goldCount, totalArch)
+	bTitle.Text = string.format("ARSIP STRUK EMAS: %d / %d WARGA", goldCount, totalArch)
 	bTitle.TextColor3 = Theme.Colors.TextMain
 	bTitle.Font = Theme.Fonts.Heading
-	bTitle.TextSize = 14
+	bTitle.TextSize = 15
 	bTitle.TextTruncate = Enum.TextTruncate.AtEnd
 	bTitle.TextXAlignment = Enum.TextXAlignment.Left
 	bTitle.Parent = banner
 
 	local bSub = Instance.new("TextLabel")
-	bSub.Size = UDim2.new(1, -196, 0, 18)
-	bSub.Position = UDim2.new(0, 0, 0, 21)
+	bSub.Size = UDim2.new(1, -206, 0, 20)
+	bSub.Position = UDim2.new(0, 0, 0, 23)
 	bSub.BackgroundTransparency = 1
 	bSub.AutoLocalize = false
 	bSub.RichText = false
-	bSub.Text = "Layani warga dengan IDPEL manual akurat / sambut VIP untuk buka Struk Emas (+1%/kartu)."
+	bSub.Text = "Layani tagihan warga dengan teliti untuk menyimpan kenangan Struk Emas."
 	bSub.TextColor3 = Theme.Colors.GoldText
 	bSub.Font = Theme.Fonts.SemiBold
-	bSub.TextSize = 12
+	bSub.TextSize = 13
 	bSub.TextTruncate = Enum.TextTruncate.AtEnd
 	bSub.TextXAlignment = Enum.TextXAlignment.Left
 	bSub.Parent = banner
 
 	local bonusPill = Instance.new("Frame")
-	bonusPill.Size = UDim2.fromOffset(182, 36)
+	bonusPill.Size = UDim2.fromOffset(194, 38)
 	bonusPill.Position = UDim2.new(1, 0, 0.5, 0)
 	bonusPill.AnchorPoint = Vector2.new(1, 0.5)
 	bonusPill.BackgroundColor3 = Theme.Colors.Gold
@@ -1128,17 +1179,17 @@ local function renderWargaTab(state: ClientState.SyncedState)
 	bonusLbl.BackgroundTransparency = 1
 	bonusLbl.AutoLocalize = false
 	bonusLbl.RichText = false
-	bonusLbl.Text = string.format("+%d%% KOMISI PERMANEN", bonusPct)
+	bonusLbl.Text = if goldCount > 0 then string.format("%d ARSIP TERSIMPAN", goldCount) else "BELUM ADA ARSIP"
 	bonusLbl.TextColor3 = Theme.Colors.TextMain
 	bonusLbl.Font = Theme.Fonts.Heading
-	bonusLbl.TextSize = 12
+	bonusLbl.TextSize = 13
 	bonusLbl.Parent = bonusPill
 
-	-- Grid 2 Kolom Buku Warga kompak (CellSize.Y = 122px -> 2 baris tampil penuh tanpa potong teks kaki)
+	-- Grid 2 Kolom Buku Warga (1 kolom lebar penuh di HP lanskap)
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "CustomerpediaScroll"
-	scroll.Size = UDim2.new(1, 0, 1, -60)
-	scroll.Position = UDim2.new(0, 0, 0, 60)
+	scroll.Size = UDim2.new(1, 0, 1, -64)
+	scroll.Position = UDim2.new(0, 0, 0, 64)
 	scroll.BackgroundTransparency = 1
 	scroll.BorderSizePixel = 0
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
@@ -1149,13 +1200,7 @@ local function renderWargaTab(state: ClientState.SyncedState)
 	scroll.Parent = contentHost
 	Theme.addPadding(scroll, 2, 10, 2, 6)
 
-	local grid = Instance.new("UIGridLayout")
-	grid.CellSize = UDim2.new(0.488, 0, 0, 122)
-	grid.CellPadding = UDim2.new(0.022, 0, 0, 8)
-	grid.HorizontalAlignment = Enum.HorizontalAlignment.Left
-	grid.VerticalAlignment = Enum.VerticalAlignment.Top
-	grid.SortOrder = Enum.SortOrder.LayoutOrder
-	grid.Parent = scroll
+	Theme.catalog(scroll, 338, 138, 2)
 
 	local orderedIds: { string } = {}
 	local seenArch: { [string]: boolean } = {}
@@ -1182,21 +1227,26 @@ local function renderWargaTab(state: ClientState.SyncedState)
 		local pedEntry = ClientState.getCustomerpediaEntry(archId)
 		local isGolden = pedEntry.goldenUnlocked == true or state.goldenReceipts[archId] == true
 		local isMet = pedEntry.unlocked == true or pedEntry.servedCount > 0 or isGolden
-		local visMeta = ARCHETYPE_VISUAL_META[archId] or {
-			monogram = string.upper(string.sub(archId, 1, 2)),
-			color = Theme.Colors.Primary,
-			lore = "Warga kampung ramah yang sering mampir bayar tagihan di loketmu.",
-			goldenTitle = "Struk Emas Warga",
-		}
+		local visMeta = ARCHETYPE_VISUAL_META[archId]
+			or {
+				monogram = string.upper(string.sub(archId, 1, 2)),
+				color = Theme.Colors.Primary,
+				lore = "Warga kampung ramah yang sering mampir bayar tagihan di loketmu.",
+				goldenTitle = "Struk Emas Warga",
+			}
 
-		local loreText = if typeof(arch.lore) == "string" and arch.lore ~= ""
-			then arch.lore
+		local rawLore = if archId == "vip_juragan"
+			then visMeta.lore
+			elseif typeof(arch.lore) == "string" and arch.lore ~= "" then arch.lore
 			elseif typeof(arch.customerpediaBio) == "string" and arch.customerpediaBio ~= "" then arch.customerpediaBio
 			elseif typeof(arch.bio) == "string" and arch.bio ~= "" then arch.bio
 			else visMeta.lore
-		local goldTitle = if typeof(arch.goldenReceiptTitle) == "string" and arch.goldenReceiptTitle ~= ""
-			then arch.goldenReceiptTitle
-			else visMeta.goldenTitle
+		local loreText = humanizeQuestText(rawLore)
+		local goldTitle = humanizeQuestText(
+			if typeof(arch.goldenReceiptTitle) == "string" and arch.goldenReceiptTitle ~= ""
+				then arch.goldenReceiptTitle
+				else visMeta.goldenTitle
+		)
 
 		local card = Instance.new("Frame")
 		card.Name = "WargaCard_" .. archId
@@ -1208,16 +1258,20 @@ local function renderWargaTab(state: ClientState.SyncedState)
 		card.LayoutOrder = idx
 		card.Parent = scroll
 		Theme.addCorner(card, 12)
-		Theme.addStroke(card, if isGolden then Theme.Colors.Gold elseif isMet then Theme.Colors.Border else Theme.Colors.BorderStrong, if isGolden then 2.2 else 1.3)
+		Theme.addStroke(
+			card,
+			if isGolden then Theme.Colors.Gold elseif isMet then Theme.Colors.Border else Theme.Colors.BorderStrong,
+			if isGolden then 2.2 else 1.3
+		)
 		Theme.addPadding(card, 8, 8, 10, 10)
 
-		local iconColor = if typeof(arch.accentColor) == "Color3" then (arch.accentColor :: Color3) else visMeta.color
+		local iconColor = if typeof(arch.accentColor) == "Color3" then arch.accentColor :: Color3 else visMeta.color
 
 		-- Ikon / Warna khas archetype di kiri atas
 		local iconBox = Instance.new("Frame")
 		iconBox.Name = "ArchetypeIcon"
 		iconBox.Size = UDim2.fromOffset(38, 38)
-		iconBox.BackgroundColor3 = if isMet then iconColor else Theme.Colors.BorderStrong
+		iconBox.BackgroundColor3 = if isMet then iconColor:Lerp(Theme.Colors.TextMain, 0.52) else Theme.Colors.TextMuted
 		iconBox.BorderSizePixel = 0
 		iconBox.Parent = card
 		Theme.addCorner(iconBox, 9)
@@ -1236,34 +1290,34 @@ local function renderWargaTab(state: ClientState.SyncedState)
 		monoLbl.TextSize = 15
 		monoLbl.Parent = iconBox
 
-		-- Nama archetype + badge ★ STRUK EMAS
+		-- Nama archetype + badge STRUK EMAS
 		local titleLbl = Instance.new("TextLabel")
-		titleLbl.Size = UDim2.new(1, -156, 0, 19)
+		titleLbl.Size = UDim2.new(1, -164, 0, 20)
 		titleLbl.Position = UDim2.new(0, 46, 0, 0)
 		titleLbl.BackgroundTransparency = 1
 		titleLbl.AutoLocalize = false
 		titleLbl.RichText = false
-		titleLbl.Text = tostring(arch.roleLabel or archId)
+		titleLbl.Text = humanizeQuestText(tostring(arch.roleLabel or archId))
 		titleLbl.TextColor3 = Theme.Colors.TextMain
 		titleLbl.Font = Theme.Fonts.Heading
-		titleLbl.TextSize = 14
+		titleLbl.TextSize = 15
 		titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
 		titleLbl.TextXAlignment = Enum.TextXAlignment.Left
 		titleLbl.Parent = card
 
 		local badgeLbl = Instance.new("TextLabel")
 		badgeLbl.Name = "GoldenBadge"
-		badgeLbl.Size = UDim2.fromOffset(104, 20)
+		badgeLbl.Size = UDim2.fromOffset(112, 22)
 		badgeLbl.Position = UDim2.new(1, 0, 0, 0)
 		badgeLbl.AnchorPoint = Vector2.new(1, 0)
 		badgeLbl.AutoLocalize = false
 		badgeLbl.RichText = false
 		badgeLbl.Font = Theme.Fonts.Heading
-		badgeLbl.TextSize = 11
+		badgeLbl.TextSize = 12
 		if isGolden then
 			badgeLbl.BackgroundColor3 = Theme.Colors.Gold
 			badgeLbl.TextColor3 = Theme.Colors.TextMain
-			badgeLbl.Text = "★ STRUK EMAS"
+			badgeLbl.Text = "STRUK EMAS"
 		elseif isMet then
 			badgeLbl.BackgroundColor3 = Theme.Colors.PrimarySoft
 			badgeLbl.TextColor3 = Theme.Colors.PrimaryDark
@@ -1281,30 +1335,30 @@ local function renderWargaTab(state: ClientState.SyncedState)
 			then table.concat(arch.displayNames, ", ")
 			else ""
 		local subNameLbl = Instance.new("TextLabel")
-		subNameLbl.Size = UDim2.new(1, -46, 0, 16)
-		subNameLbl.Position = UDim2.new(0, 46, 0, 20)
+		subNameLbl.Size = UDim2.new(1, -46, 0, 18)
+		subNameLbl.Position = UDim2.new(0, 46, 0, 21)
 		subNameLbl.BackgroundTransparency = 1
 		subNameLbl.AutoLocalize = false
 		subNameLbl.RichText = false
 		subNameLbl.Text = if sampleNames ~= "" then ("Warga: " .. sampleNames) else "Warga Kampung"
 		subNameLbl.TextColor3 = Theme.Colors.TextMuted
 		subNameLbl.Font = Theme.Fonts.SemiBold
-		subNameLbl.TextSize = 12
+		subNameLbl.TextSize = 13
 		subNameLbl.TextTruncate = Enum.TextTruncate.AtEnd
 		subNameLbl.TextXAlignment = Enum.TextXAlignment.Left
 		subNameLbl.Parent = card
 
 		-- Lore kampung
 		local loreLbl = Instance.new("TextLabel")
-		loreLbl.Size = UDim2.new(1, 0, 0, 42)
-		loreLbl.Position = UDim2.new(0, 0, 0, 42)
+		loreLbl.Size = UDim2.new(1, 0, 0, 54)
+		loreLbl.Position = UDim2.new(0, 0, 0, 43)
 		loreLbl.BackgroundTransparency = 1
 		loreLbl.AutoLocalize = false
 		loreLbl.RichText = false
 		loreLbl.Text = loreText
 		loreLbl.TextColor3 = if isMet then Theme.Colors.TextMain else Theme.Colors.TextMuted
 		loreLbl.Font = Theme.Fonts.Body
-		loreLbl.TextSize = 11
+		loreLbl.TextSize = 14
 		loreLbl.TextWrapped = true
 		loreLbl.TextTruncate = Enum.TextTruncate.AtEnd
 		loreLbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -1313,7 +1367,7 @@ local function renderWargaTab(state: ClientState.SyncedState)
 
 		-- Kaki kartu: jumlah dilayani + gelar Struk Emas
 		local footRow = Instance.new("Frame")
-		footRow.Size = UDim2.new(1, 0, 0, 18)
+		footRow.Size = UDim2.new(1, 0, 0, 20)
 		footRow.Position = UDim2.new(0, 0, 1, 0)
 		footRow.AnchorPoint = Vector2.new(0, 1)
 		footRow.BackgroundTransparency = 1
@@ -1327,7 +1381,7 @@ local function renderWargaTab(state: ClientState.SyncedState)
 		servedLbl.Text = string.format("Dilayani: %dx", pedEntry.servedCount)
 		servedLbl.TextColor3 = Theme.Colors.PrimaryDark
 		servedLbl.Font = Theme.Fonts.Heading
-		servedLbl.TextSize = 12
+		servedLbl.TextSize = 13
 		servedLbl.TextXAlignment = Enum.TextXAlignment.Left
 		servedLbl.Parent = footRow
 
@@ -1337,17 +1391,20 @@ local function renderWargaTab(state: ClientState.SyncedState)
 		tipRightLbl.BackgroundTransparency = 1
 		tipRightLbl.AutoLocalize = false
 		tipRightLbl.RichText = false
-		tipRightLbl.Text = if isGolden then goldTitle elseif arch.isVIP then "Bonus Komisi 3x!" else "Layani akurat -> Struk Emas"
+		tipRightLbl.Text = if isGolden
+			then goldTitle
+			elseif arch.isVIP then "Langganan Ruko Besar"
+			else "Layani rapi untuk Struk Emas"
 		tipRightLbl.TextColor3 = if isGolden then Theme.Colors.GoldText else Theme.Colors.TextMuted
 		tipRightLbl.Font = Theme.Fonts.SemiBold
-		tipRightLbl.TextSize = 11
+		tipRightLbl.TextSize = 12
 		tipRightLbl.TextTruncate = Enum.TextTruncate.AtEnd
 		tipRightLbl.TextXAlignment = Enum.TextXAlignment.Right
 		tipRightLbl.Parent = footRow
 	end
 end
 
-local function submitPromoCode(rawText: string)
+local function submitPromoCode(rawText: string, fromButton: boolean?)
 	local now = os.clock()
 	if now - lastPromoSubmitAt < 0.25 then
 		return
@@ -1359,7 +1416,7 @@ local function submitPromoCode(rawText: string)
 	local upperCode = string.upper(trimmed)
 
 	if #upperCode < 3 then
-		promoFeedbackText = "Ketik minimal 3 huruf/angka kode promo ya!"
+		promoFeedbackText = "Tulis paling sedikit 3 huruf atau angka kupon ya."
 		promoFeedbackColor = Theme.Colors.Danger
 		if promoStatusLabel then
 			promoStatusLabel.Text = promoFeedbackText
@@ -1370,7 +1427,7 @@ local function submitPromoCode(rawText: string)
 
 	local redeemed = ClientState.getRedeemedCodes()
 	if redeemed[upperCode] == true then
-		promoFeedbackText = string.format("Kode %s sudah pernah kamu tukarkan sebelumnya!", upperCode)
+		promoFeedbackText = string.format("Kupon %s sudah pernah kamu pakai sebelumnya.", upperCode)
 		promoFeedbackColor = Theme.Colors.Warn
 		if promoStatusLabel then
 			promoStatusLabel.Text = promoFeedbackText
@@ -1379,8 +1436,10 @@ local function submitPromoCode(rawText: string)
 		return
 	end
 
-	AudioController.play("sfx_ui_click")
-	promoFeedbackText = string.format("Memeriksa kode %s di server...", upperCode)
+	if not fromButton then
+		AudioController.play("sfx_ui_click")
+	end
+	promoFeedbackText = string.format("Mencocokkan kupon %s di buku catatan...", upperCode)
 	promoFeedbackColor = Theme.Colors.PrimaryDark
 	if promoStatusLabel then
 		promoStatusLabel.Text = promoFeedbackText
@@ -1399,7 +1458,7 @@ local function renderKodeTab(state: ClientState.SyncedState)
 	-- Kartu Input Kode Promo
 	local inputCard = Instance.new("Frame")
 	inputCard.Name = "PromoInputCard"
-	inputCard.Size = UDim2.new(1, 0, 0, 126)
+	inputCard.Size = UDim2.new(1, 0, 0, 134)
 	inputCard.BackgroundColor3 = Theme.Colors.SurfaceWhite
 	inputCard.BorderSizePixel = 0
 	inputCard.LayoutOrder = 1
@@ -1409,34 +1468,34 @@ local function renderKodeTab(state: ClientState.SyncedState)
 	Theme.addPadding(inputCard, 12, 10, 14, 14)
 
 	local hLbl = Instance.new("TextLabel")
-	hLbl.Size = UDim2.new(1, 0, 0, 20)
+	hLbl.Size = UDim2.new(1, 0, 0, 21)
 	hLbl.BackgroundTransparency = 1
 	hLbl.AutoLocalize = false
 	hLbl.RichText = false
-	hLbl.Text = "TUKAR KODE PROMO KAMPUNG"
+	hLbl.Text = "TUKAR KUPON WARGA KAMPUNG"
 	hLbl.TextColor3 = Theme.Colors.TextMain
 	hLbl.Font = Theme.Fonts.Heading
-	hLbl.TextSize = 15
+	hLbl.TextSize = 16
 	hLbl.TextXAlignment = Enum.TextXAlignment.Left
 	hLbl.Parent = inputCard
 
 	local subLbl = Instance.new("TextLabel")
-	subLbl.Size = UDim2.new(1, 0, 0, 18)
-	subLbl.Position = UDim2.new(0, 0, 0, 21)
+	subLbl.Size = UDim2.new(1, 0, 0, 20)
+	subLbl.Position = UDim2.new(0, 0, 0, 23)
 	subLbl.BackgroundTransparency = 1
 	subLbl.AutoLocalize = false
 	subLbl.RichText = false
-	subLbl.Text = "Masukkan kode promo resmi (otomatis huruf kapital) untuk hadiah komisi, receh, atau boost!"
+	subLbl.Text = "Masukkan tulisan kupon warga untuk tambahan modal kas atau uang receh laci."
 	subLbl.TextColor3 = Theme.Colors.TextMuted
 	subLbl.Font = Theme.Fonts.Body
-	subLbl.TextSize = 12
+	subLbl.TextSize = 13
 	subLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	subLbl.TextXAlignment = Enum.TextXAlignment.Left
 	subLbl.Parent = inputCard
 
 	local row = Instance.new("Frame")
 	row.Size = UDim2.new(1, 0, 0, 44)
-	row.Position = UDim2.new(0, 0, 0, 44)
+	row.Position = UDim2.new(0, 0, 0, 47)
 	row.BackgroundTransparency = 1
 	row.Parent = inputCard
 
@@ -1455,7 +1514,7 @@ local function renderKodeTab(state: ClientState.SyncedState)
 	textBox.Position = UDim2.new(0, 10, 0, 0)
 	textBox.BackgroundTransparency = 1
 	textBox.Text = preservedPromoText
-	textBox.PlaceholderText = "Ketik kode promo (mis. LOKETBARU)..."
+	textBox.PlaceholderText = "Tulis kupon (contoh: LOKETBARU)..."
 	textBox.PlaceholderColor3 = Theme.Colors.TextMuted
 	textBox.TextColor3 = Theme.Colors.TextMain
 	textBox.Font = Theme.Fonts.Mono
@@ -1496,7 +1555,7 @@ local function renderKodeTab(state: ClientState.SyncedState)
 
 	local redeemBtn = Theme.createButton({
 		Name = "RedeemCodeBtn",
-		Text = "TUKAR KODE",
+		Text = "PAKAI KUPON",
 		Size = UDim2.fromOffset(160, 44),
 		Position = UDim2.new(1, 0, 0, 0),
 		AnchorPoint = Vector2.new(1, 0),
@@ -1509,28 +1568,28 @@ local function renderKodeTab(state: ClientState.SyncedState)
 	})
 	redeemBtn.AutoLocalize = false
 	redeemBtn.RichText = false
-	redeemBtn.MouseButton1Click:Connect(function()
-		submitPromoCode(textBox.Text)
+	redeemBtn.Activated:Connect(function()
+		submitPromoCode(textBox.Text, true)
 	end)
 
 	local stLbl = Instance.new("TextLabel")
 	stLbl.Name = "PromoStatusLabel"
-	stLbl.Size = UDim2.new(1, 0, 0, 18)
-	stLbl.Position = UDim2.new(0, 0, 1, -18)
+	stLbl.Size = UDim2.new(1, 0, 0, 20)
+	stLbl.Position = UDim2.new(0, 0, 1, -20)
 	stLbl.BackgroundTransparency = 1
 	stLbl.AutoLocalize = false
 	stLbl.RichText = false
 	stLbl.Text = promoFeedbackText
 	stLbl.TextColor3 = promoFeedbackColor
 	stLbl.Font = Theme.Fonts.SemiBold
-	stLbl.TextSize = 12
+	stLbl.TextSize = 13
 	stLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	stLbl.TextXAlignment = Enum.TextXAlignment.Left
 	stLbl.Parent = inputCard
 	promoStatusLabel = stLbl
 
-	-- Daftar Hadiah Contoh & Status Klaim
-	buildSectionTitle(scroll, "DAFTAR KODE PROMO & STATUS KLAIM", "Tap 'ISI KODE' untuk cepat menukar", 2)
+	-- Daftar Kupon & Status Klaim
+	buildSectionTitle(scroll, "DAFTAR KUPON KAMPUNG", "Ketuk 'ISI KUPON' lalu tekan pakai", 2)
 
 	local redeemed = state.redeemedCodes or {}
 	local promoList = resolvePromoCodeSpecs()
@@ -1539,7 +1598,7 @@ local function renderKodeTab(state: ClientState.SyncedState)
 
 		local itemCard = Instance.new("Frame")
 		itemCard.Name = "PromoRow_" .. spec.code
-		itemCard.Size = UDim2.new(1, 0, 0, 52)
+		itemCard.Size = UDim2.new(1, 0, 0, 66)
 		itemCard.BackgroundColor3 = if isUsed then Theme.Colors.PrimarySoft else Theme.Colors.SurfaceWhite
 		itemCard.BorderSizePixel = 0
 		itemCard.LayoutOrder = 2 + idx
@@ -1549,7 +1608,7 @@ local function renderKodeTab(state: ClientState.SyncedState)
 		Theme.addPadding(itemCard, 6, 6, 12, 10)
 
 		local codeBadge = Instance.new("TextLabel")
-		codeBadge.Size = UDim2.fromOffset(146, 32)
+		codeBadge.Size = UDim2.fromOffset(152, 34)
 		codeBadge.Position = UDim2.new(0, 0, 0.5, 0)
 		codeBadge.AnchorPoint = Vector2.new(0, 0.5)
 		codeBadge.BackgroundColor3 = if isUsed then Theme.Colors.SurfaceWhite else Theme.Colors.GoldSoft
@@ -1558,50 +1617,50 @@ local function renderKodeTab(state: ClientState.SyncedState)
 		codeBadge.Text = spec.code
 		codeBadge.TextColor3 = if isUsed then Theme.Colors.PrimaryDark else Theme.Colors.GoldText
 		codeBadge.Font = Theme.Fonts.Mono
-		codeBadge.TextSize = 13
+		codeBadge.TextSize = 14
 		codeBadge.Parent = itemCard
 		Theme.addCorner(codeBadge, 7)
 
 		local rewLbl = Instance.new("TextLabel")
-		rewLbl.Size = UDim2.new(1, -298, 1, 0)
-		rewLbl.Position = UDim2.new(0, 156, 0, 0)
+		rewLbl.Size = UDim2.new(1, -310, 1, 0)
+		rewLbl.Position = UDim2.new(0, 162, 0, 0)
 		rewLbl.BackgroundTransparency = 1
 		rewLbl.AutoLocalize = false
 		rewLbl.RichText = false
 		rewLbl.Text = spec.rewardText
 		rewLbl.TextColor3 = Theme.Colors.TextMain
 		rewLbl.Font = Theme.Fonts.SemiBold
-		rewLbl.TextSize = 12
+		rewLbl.TextSize = 14
+		rewLbl.TextWrapped = true
 		rewLbl.TextTruncate = Enum.TextTruncate.AtEnd
 		rewLbl.TextXAlignment = Enum.TextXAlignment.Left
 		rewLbl.Parent = itemCard
 
 		local fillBtn = Theme.createButton({
 			Name = "PromoActionBtn_" .. spec.code,
-			Text = if isUsed then "✓ SUDAH DITUKAR" else "ISI KODE",
-			Size = UDim2.fromOffset(132, 36),
+			Text = if isUsed then "SUDAH DIPAKAI" else "ISI KUPON",
+			Size = UDim2.fromOffset(138, 44),
 			Position = UDim2.new(1, 0, 0.5, 0),
 			AnchorPoint = Vector2.new(1, 0.5),
 			BgColor = if isUsed then Theme.Colors.SurfaceWhite else Theme.Colors.Gold,
 			TextColor = if isUsed then Theme.Colors.PrimaryDark else Theme.Colors.TextMain,
 			Font = Theme.Fonts.Heading,
-			TextSize = 12,
+			TextSize = 14,
 			Radius = 8,
 			Parent = itemCard,
 		})
 		fillBtn.AutoLocalize = false
 		fillBtn.RichText = false
 		fillBtn.Active = not isUsed
-		fillBtn.MouseButton1Click:Connect(function()
+		fillBtn.Activated:Connect(function()
 			if isUsed then
 				return
 			end
-			AudioController.play("sfx_ui_click")
 			preservedPromoText = spec.code
 			if promoInputRef then
 				promoInputRef.Text = spec.code
 			end
-			promoFeedbackText = string.format("Kode %s siap! Tekan 'TUKAR KODE' untuk klaim.", spec.code)
+			promoFeedbackText = string.format("Kupon %s sudah tertulis. Tekan 'PAKAI KUPON' di atas.", spec.code)
 			promoFeedbackColor = Theme.Colors.PrimaryDark
 			if promoStatusLabel then
 				promoStatusLabel.Text = promoFeedbackText
@@ -1615,10 +1674,9 @@ local function refreshView()
 	local state = ClientState.getState()
 	local totalArch = getTotalArchetypeCount()
 	local goldCount = ClientState.getGoldenReceiptCount()
-	local bonusPct = ClientState.getGoldenReceiptBonusPercent()
 
 	if headerGoldenLabel then
-		headerGoldenLabel.Text = string.format("★ Struk Emas: %d/%d (+%d%%)", goldCount, totalArch, bonusPct)
+		headerGoldenLabel.Text = string.format("Struk Emas: %d / %d Warga", goldCount, totalArch)
 	end
 
 	local hasQuestReady = ClientState.hasAnyClaimableQuest()
@@ -1711,35 +1769,14 @@ function QuestModal.open(defaultTab: string?)
 		end
 	end
 
-	windowToken += 1
-	local myToken = windowToken
 	isOpen = true
-
-	if activeTween then
-		activeTween:Cancel()
-		activeTween = nil
-	end
 
 	refreshView()
 
-	cardFrame.Position = UDim2.fromScale(0.5, 0.57)
-	cardFrame.Visible = true
+	Theme.present(cardFrame)
 	if onOpenedCallback then
 		onOpenedCallback()
 	end
-
-	local tw = TweenService:Create(
-		cardFrame,
-		TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		{ Position = UDim2.fromScale(0.5, 0.54) }
-	)
-	activeTween = tw
-	tw.Completed:Connect(function()
-		if windowToken == myToken and activeTween == tw then
-			activeTween = nil
-		end
-	end)
-	tw:Play()
 end
 
 function QuestModal.close()
@@ -1747,13 +1784,7 @@ function QuestModal.close()
 		return
 	end
 	local wasOpen = isOpen
-	windowToken += 1
 	isOpen = false
-
-	if activeTween then
-		activeTween:Cancel()
-		activeTween = nil
-	end
 
 	if promoInputRef and promoInputRef:IsFocused() then
 		promoInputRef:ReleaseFocus()
@@ -1764,7 +1795,7 @@ function QuestModal.close()
 		GuiService.SelectedObject = nil
 	end
 
-	cardFrame.Visible = false
+	Theme.dismiss(cardFrame)
 	if wasOpen and onClosedCallback then
 		onClosedCallback()
 	end
@@ -1802,7 +1833,7 @@ function QuestModal.init(parentGui: ScreenGui)
 	-- Header hijau loket + aksen emas hangat
 	local header = Instance.new("Frame")
 	header.Name = "QuestHeader"
-	header.Size = UDim2.new(1, 0, 0, 48)
+	header.Size = UDim2.new(1, 0, 0, 50)
 	header.BackgroundColor3 = Theme.Colors.Primary
 	header.BorderSizePixel = 0
 	header.Parent = card
@@ -1824,21 +1855,21 @@ function QuestModal.init(parentGui: ScreenGui)
 
 	local hTitle = Instance.new("TextLabel")
 	hTitle.Name = "HeaderTitle"
-	hTitle.Size = UDim2.new(0, 360, 1, 0)
+	hTitle.Size = UDim2.new(1, -322, 1, 0)
 	hTitle.Position = UDim2.new(0, 16, 0, 0)
 	hTitle.BackgroundTransparency = 1
 	hTitle.AutoLocalize = false
 	hTitle.RichText = false
-	hTitle.Text = "MISI, HADIAH & BUKU WARGA"
+	hTitle.Text = "BUKU WARGA"
 	hTitle.TextColor3 = Theme.Colors.TextInverse
 	hTitle.Font = Theme.Fonts.Heading
-	hTitle.TextSize = 16
+	hTitle.TextSize = 17
 	hTitle.TextXAlignment = Enum.TextXAlignment.Left
 	hTitle.Parent = header
 
 	local goldenPill = Instance.new("Frame")
 	goldenPill.Name = "HeaderGoldenPill"
-	goldenPill.Size = UDim2.fromOffset(216, 30)
+	goldenPill.Size = UDim2.fromOffset(230, 32)
 	goldenPill.Position = UDim2.new(1, -64, 0.5, -1)
 	goldenPill.AnchorPoint = Vector2.new(1, 0.5)
 	goldenPill.BackgroundColor3 = Theme.Colors.GoldSoft
@@ -1853,10 +1884,10 @@ function QuestModal.init(parentGui: ScreenGui)
 	goldenLbl.BackgroundTransparency = 1
 	goldenLbl.AutoLocalize = false
 	goldenLbl.RichText = false
-	goldenLbl.Text = "★ Struk Emas: 0/9 (+0%)"
+	goldenLbl.Text = "Struk Emas: 0 / 9 Warga"
 	goldenLbl.TextColor3 = Theme.Colors.GoldText
 	goldenLbl.Font = Theme.Fonts.Heading
-	goldenLbl.TextSize = 12
+	goldenLbl.TextSize = 13
 	goldenLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	goldenLbl.Parent = goldenPill
 	headerGoldenLabel = goldenLbl
@@ -1864,7 +1895,7 @@ function QuestModal.init(parentGui: ScreenGui)
 	local closeBtn = Theme.createButton({
 		Name = "CloseQuestBtn",
 		Text = "X",
-		Size = UDim2.fromOffset(44, 36),
+		Size = UDim2.fromOffset(44, 44),
 		Position = UDim2.new(1, -10, 0.5, -1),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.PrimaryDark,
@@ -1873,22 +1904,21 @@ function QuestModal.init(parentGui: ScreenGui)
 		Radius = 8,
 		Parent = header,
 	})
-	closeBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
+	closeBtn.Activated:Connect(function()
 		QuestModal.close()
 	end)
 
 	-- Baris 4 Tab
 	local tabBar = Instance.new("Frame")
 	tabBar.Name = "QuestTabBar"
-	tabBar.Size = UDim2.new(1, -28, 0, 40)
-	tabBar.Position = UDim2.new(0, 14, 0, 56)
+	tabBar.Size = UDim2.new(1, -28, 0, 44)
+	tabBar.Position = UDim2.new(0, 14, 0, 58)
 	tabBar.BackgroundTransparency = 1
 	tabBar.Parent = card
 
 	local tabLayout = Instance.new("UIListLayout")
 	tabLayout.FillDirection = Enum.FillDirection.Horizontal
-	tabLayout.Padding = UDim.new(0.012, 0)
+	tabLayout.Padding = UDim.new(0, 8)
 	tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	tabLayout.Parent = tabBar
 
@@ -1898,11 +1928,11 @@ function QuestModal.init(parentGui: ScreenGui)
 		local tBtn = Theme.createButton({
 			Name = "QuestTab_" .. spec.id,
 			Text = spec.label,
-			Size = UDim2.new(0.241, 0, 1, 0),
+			Size = UDim2.new(0.25, -6, 1, 0),
 			BgColor = Theme.Colors.SurfaceWhite,
 			TextColor = Theme.Colors.TextMain,
 			Font = Theme.Fonts.Heading,
-			TextSize = 13,
+			TextSize = 14,
 			Radius = 9,
 			LayoutOrder = idx,
 			Parent = tabBar,
@@ -1923,8 +1953,7 @@ function QuestModal.init(parentGui: ScreenGui)
 		Theme.addCorner(dot, 5)
 		Theme.addStroke(dot, Theme.Colors.SurfaceWhite, 1.5)
 
-		tBtn.MouseButton1Click:Connect(function()
-			AudioController.play("sfx_ui_click")
+		tBtn.Activated:Connect(function()
 			if activeTab ~= spec.id then
 				activeTab = spec.id
 				refreshView()
@@ -1938,8 +1967,8 @@ function QuestModal.init(parentGui: ScreenGui)
 	-- Area konten tab (Y = 104..424)
 	local host = Instance.new("Frame")
 	host.Name = "QuestContentHost"
-	host.Size = UDim2.new(1, -28, 1, -116)
-	host.Position = UDim2.new(0, 14, 0, 104)
+	host.Size = UDim2.new(1, -28, 1, -122)
+	host.Position = UDim2.new(0, 14, 0, 110)
 	host.BackgroundTransparency = 1
 	host.Parent = card
 	contentHost = host
@@ -1956,10 +1985,10 @@ function QuestModal.init(parentGui: ScreenGui)
 		end
 	end)
 
-	-- Perbarui feedback inline Tab Kode Promo saat toast dari server datang
+	-- Perbarui feedback inline Tab Kupon saat toast datang
 	ClientState.onToast(function(toast)
 		if isOpen and activeTab == "kode" then
-			promoFeedbackText = toast.text
+			promoFeedbackText = humanizeQuestText(toast.text)
 			if toast.level == "error" then
 				promoFeedbackColor = Theme.Colors.Danger
 			elseif toast.level == "warn" then
@@ -1981,13 +2010,13 @@ function QuestModal.init(parentGui: ScreenGui)
 				local canClaim = ClientState.canClaimDaily()
 				local rem = ClientState.getDailyCooldownRemainingSec()
 				if canClaim then
-					dailyCountdownLabel.Text = "Hadiah hari ini siap diklaim sekarang juga!"
+					dailyCountdownLabel.Text = "Uang saku hari ini sudah siap diambil."
 					dailyCountdownLabel.TextColor3 = Theme.Colors.PrimaryDark
 					if dailyClaimBtnRef and not dailyClaimBtnRef.Active then
 						refreshView()
 					end
 				elseif rem > 0 then
-					dailyCountdownLabel.Text = "Sudah diklaim! Hadiah berikutnya dalam " .. formatCooldownHMS(rem)
+					dailyCountdownLabel.Text = "Sudah diambil hari ini. Buka lagi dalam " .. formatCooldownHMS(rem)
 					dailyCountdownLabel.TextColor3 = Theme.Colors.TextMuted
 				end
 			end

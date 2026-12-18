@@ -13,16 +13,25 @@ local AudioController = require(script.AudioController)
 local CustomerVisualController = require(script.CustomerVisualController)
 local PrinterFXController = require(script.PrinterFXController)
 local InteractionController = require(script.InteractionController)
+local CashierView = require(script.CashierView)
+local StoryController = require(script.StoryController)
+local PhoneOrderController = require(script.PhoneOrderController)
+local NightSecurityController = require(script.NightSecurityController)
+local PanduanDuniaController = require(script.PanduanDuniaController)
 
 local HUDController = require(script.UI.HUDController)
+local BerkasMeja = require(script.UI.BerkasMeja)
+local BukuManualUI = require(script.UI.BukuManualUI)
 local CounterPCModal = require(script.UI.CounterPCModal)
 local PaymentModal = require(script.UI.PaymentModal)
 local ReceiptModal = require(script.UI.ReceiptModal)
 local ShopModal = require(script.UI.ShopModal)
 local ExchangeModal = require(script.UI.ExchangeModal)
+local DepositBankModal = require(script.UI.DepositBankModal)
 local LoketNameModal = require(script.UI.LoketNameModal)
 local QuestModal = require(script.UI.QuestModal)
 local RebirthModal = require(script.UI.RebirthModal)
+local BugReportUI = require(script.UI.BugReportUI)
 
 -- Framing kamera awal di Bundaran Tengah menghadap lurus ke Loket pemain di seberang Zebra Cross
 local function frameSpawnCamera(character: Model)
@@ -43,15 +52,16 @@ local function frameSpawnCamera(character: Model)
 	local cam = Workspace.CurrentCamera
 	if cam then
 		local pos = hrp.Position
-		local look = hrp.CFrame.LookVector
+		local target = player:GetAttribute("OpeningTarget")
+		local look = if typeof(target) == "Vector3" then target-pos else hrp.CFrame.LookVector
 		local flatLook = Vector3.new(look.X, 0, look.Z)
 		if flatLook.Magnitude < 0.05 then
 			flatLook = Vector3.new(0, 0, 1)
 		else
 			flatLook = flatLook.Unit
 		end
-		local camPos = pos - flatLook * 11.5 + Vector3.new(0, 3.8, 0)
-		local lookTarget = pos + flatLook * 26.0 + Vector3.new(0, 2.2, 0)
+		local camPos = pos - flatLook * 8 + Vector3.new(0, 6.5, 0)
+		local lookTarget = pos + flatLook * 14 + Vector3.new(0, 0.6, 0)
 		cam.CFrame = CFrame.lookAt(camPos, lookTarget)
 	end
 end
@@ -69,18 +79,30 @@ PaymentModal.init(mainGui)
 ReceiptModal.init(mainGui)
 ShopModal.init(mainGui)
 ExchangeModal.init(mainGui)
+DepositBankModal.init(mainGui)
 LoketNameModal.init(mainGui)
 QuestModal.init(mainGui)
 RebirthModal.init(mainGui)
+BukuManualUI.init(mainGui)
+BugReportUI.init()
 
 -- Mutual exclusion bersih untuk modal M3 (QuestModal & RebirthModal) terhadap seluruh modal & drawer transaksi
 local function closeNonM3Modals()
 	InteractionController.closeTransactionDrawers()
+	if BukuManualUI.isOpen() then
+		BukuManualUI.close()
+	end
+	if BugReportUI.isOpen() then
+		BugReportUI.close()
+	end
 	if ShopModal.isVisible() then
 		ShopModal.close()
 	end
 	if ExchangeModal.isVisible() then
 		ExchangeModal.close()
+	end
+	if DepositBankModal.isVisible() then
+		DepositBankModal.close()
 	end
 	if LoketNameModal.isVisible() then
 		LoketNameModal.close()
@@ -132,7 +154,9 @@ UserInputService.InputBegan:Connect(function(input: InputObject)
 		return
 	end
 	if input.KeyCode == Enum.KeyCode.ButtonB then
-		if RebirthModal.isVisible() then
+		if BugReportUI.isOpen() then
+			BugReportUI.close()
+		elseif RebirthModal.isVisible() then
 			RebirthModal.close()
 		elseif QuestModal.isVisible() then
 			QuestModal.close()
@@ -142,11 +166,23 @@ end)
 
 -- 3. Aktifkan controller visual 3D (NPC R15 antrean + duduk + karyawan + 54 warga ambient + efek printer) & interaksi
 CustomerVisualController.init()
+require(script.OpeningController).init()
+StoryController.init(mainGui)
+PhoneOrderController.init(mainGui)
+NightSecurityController.init(mainGui)
+PanduanDuniaController.init(mainGui)
+require(script.LoketCalendar).init()
+require(script.KampungController).init()
+require(script.InteriorLoket).init()
 PrinterFXController.init()
-InteractionController.onQuestPromptTriggered(function()
-	QuestModal.open("misi")
+InteractionController.onQuestPromptTriggered(function(prompt: ProximityPrompt)
+	if not StoryController.handleQuestPrompt(prompt) then
+		QuestModal.open("misi")
+	end
 end)
 InteractionController.init()
+require(script.NeighbourController).init()
+require(script.BangkuController).init()
 
 -- 4. Framing kamera nyaman saat spawn/respawn di Bundaran Tengah
 local localPlayer = Players.LocalPlayer
@@ -219,6 +255,8 @@ if RunService:IsStudio() then
 				shopTab = ShopModal.getActiveTab(),
 				exchangeVisible = ExchangeModal.isVisible(),
 				exchangePointId = ExchangeModal.getActivePointId(),
+				depositVisible = DepositBankModal.isVisible(),
+				depositChannel = DepositBankModal.getActiveChannel(),
 				pcVisible = CounterPCModal.isVisible(),
 				paymentVisible = PaymentModal.isVisible(),
 				receiptVisible = ReceiptModal.isVisible(),
@@ -226,6 +264,9 @@ if RunService:IsStudio() then
 				questVisible = QuestModal.isVisible(),
 				questTab = QuestModal.getActiveTab(),
 				rebirthVisible = RebirthModal.isVisible(),
+				manualVisible = BukuManualUI.isOpen(),
+				manualSection = BukuManualUI.getActiveSectionId(),
+				panduanDunia = PanduanDuniaController.getDebugState(),
 				anyModalOpen = HUDController.isAnyModalOpen(),
 				activeEvent = ClientState.getActiveEvent(),
 				boostRemainingSec = ClientState.getBoostRemainingSec(),
@@ -238,6 +279,7 @@ if RunService:IsStudio() then
 			ReceiptModal.close()
 			HUDController.setTransactionModalOpen(false)
 			ExchangeModal.close()
+			DepositBankModal.close()
 			LoketNameModal.close()
 			QuestModal.close()
 			RebirthModal.close()
@@ -277,6 +319,7 @@ if RunService:IsStudio() then
 			HUDController.setShopModalOpen(false)
 			ExchangeModal.close()
 			HUDController.setExchangeModalOpen(false)
+			DepositBankModal.close()
 			LoketNameModal.close()
 			HUDController.setNameModalOpen(false)
 			QuestModal.close()
@@ -297,6 +340,7 @@ if RunService:IsStudio() then
 			HUDController.setTransactionModalOpen(false)
 			ShopModal.close()
 			HUDController.setShopModalOpen(false)
+			DepositBankModal.close()
 			LoketNameModal.close()
 			HUDController.setNameModalOpen(false)
 			QuestModal.close()
@@ -307,6 +351,24 @@ if RunService:IsStudio() then
 		elseif action == "closeExchange" then
 			ExchangeModal.close()
 			HUDController.setExchangeModalOpen(false)
+			return true, nil
+		elseif action == "openDeposit" then
+			CounterPCModal.close()
+			PaymentModal.close()
+			ReceiptModal.close()
+			HUDController.setTransactionModalOpen(false)
+			ShopModal.close()
+			HUDController.setShopModalOpen(false)
+			ExchangeModal.close()
+			HUDController.setExchangeModalOpen(false)
+			LoketNameModal.close()
+			HUDController.setNameModalOpen(false)
+			QuestModal.close()
+			RebirthModal.close()
+			DepositBankModal.open(if arg1 == "atm" then "atm" else "teller")
+			return DepositBankModal.isVisible(), DepositBankModal.getActiveChannel()
+		elseif action == "closeDeposit" then
+			DepositBankModal.close()
 			return true, nil
 		elseif action == "submitLoketName" then
 			if typeof(arg1) == "string" and arg1 ~= "" then
@@ -331,6 +393,7 @@ if RunService:IsStudio() then
 			HUDController.setShopModalOpen(false)
 			ExchangeModal.close()
 			HUDController.setExchangeModalOpen(false)
+			DepositBankModal.close()
 			LoketNameModal.close()
 			HUDController.setNameModalOpen(false)
 			QuestModal.close()
@@ -343,17 +406,60 @@ if RunService:IsStudio() then
 			end
 			HUDController.setTransactionModalOpen(PaymentModal.isVisible())
 			return PaymentModal.isVisible(), cust.id
+		elseif action == "openManual" then
+			local secId = if typeof(arg1) == "string" and arg1 ~= "" then arg1 else nil
+			BukuManualUI.open(secId)
+			return BukuManualUI.isOpen(), BukuManualUI.getActiveSectionId()
+		elseif action == "closeManual" then
+			BukuManualUI.close()
+			return true, nil
+		elseif action == "cashierAction" then
+			local sub = tostring(arg1 or "getState")
+			if sub == "zoomBerkas" then
+				CashierView.phase("berkas")
+			elseif sub == "zoomPC" then
+				if not CounterPCModal.isVisible() then
+					CounterPCModal.openStandalone(tonumber(arg2) or 1)
+				end
+				CashierView.phase("pc")
+			elseif sub == "zoomPrinter" then
+				CashierView.phase("struk")
+			elseif sub == "askClarify" then
+				BerkasMeja.askCustomerClarify(tonumber(arg2) or 1)
+			elseif sub == "openBook" then
+				BerkasMeja.openManualBook(if typeof(arg2) == "string" then arg2 else nil)
+			end
+			local showSpoken, spkName, spkQuote, spkRem = BerkasMeja.getSpokenBannerState()
+			local cust = ClientState.getMyCounterCustomer(1)
+			return {
+				seated = CashierView.isSeated(),
+				phase = CashierView.getCurrentPhase(),
+				mediaType = BerkasMeja.getCurrentMediaType(),
+				hasPhysicalDocument = BerkasMeja.hasPhysicalDocument(),
+				isSpokenOrder = BerkasMeja.isSpokenOrder(),
+				spoken = { visible = showSpoken, speaker = spkName, quote = spkQuote, remainFrac = spkRem },
+				manualOpen = BukuManualUI.isOpen(),
+				manualSection = BukuManualUI.getActiveSectionId(),
+				panduan = PanduanDuniaController.getDebugState(),
+				clientCustTotalBill = if cust and cust.order then cust.order.totalBill else nil,
+				clientCustPaidAmount = if cust and cust.order then cust.order.paidAmount else nil,
+			}, nil
 		elseif action == "closeAllModals" then
 			ShopModal.close()
 			HUDController.setShopModalOpen(false)
 			ExchangeModal.close()
 			HUDController.setExchangeModalOpen(false)
+			DepositBankModal.close()
 			LoketNameModal.close()
 			HUDController.setNameModalOpen(false)
 			QuestModal.close()
 			HUDController.setQuestModalOpen(false)
 			RebirthModal.close()
 			HUDController.setRebirthModalOpen(false)
+			BukuManualUI.close()
+			StoryController.closeAll()
+			PhoneOrderController.closePhone()
+			NightSecurityController.closeAll()
 			InteractionController.closeTransactionDrawers()
 			return true, nil
 		end

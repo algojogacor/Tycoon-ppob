@@ -30,6 +30,13 @@ local DisruptionService = require(script.DisruptionService)
 local CustomerService = require(script.CustomerService)
 local EmployeeService = require(script.EmployeeService)
 local TransactionService = require(script.TransactionService)
+local StoryService = require(script.StoryService)
+local PhoneOrderService = require(script.PhoneOrderService)
+local OpeningService = require(script.OpeningService)
+local InvitationService = require(script.InvitationService)
+local SeatService = require(script.SeatService)
+local NightSecurityService = require(script.NightSecurityService)
+local BugReportService = require(script.BugReportService)
 
 -- 1. Buat seluruh RemoteEvent dari kontrak secara sinkron sebelum pemain bergabung
 local function setupRemotes(): Folder
@@ -80,6 +87,11 @@ DisruptionService.init(remotesFolder)
 CustomerService.init(remotesFolder)
 EmployeeService.init(remotesFolder)
 TransactionService.init(remotesFolder)
+StoryService.init(remotesFolder)
+PhoneOrderService.init(remotesFolder)
+SeatService.init(remotesFolder)
+NightSecurityService.init(remotesFolder)
+BugReportService.init(remotesFolder)
 
 -- Refresh 3D plot, karyawan, antrean, dan StateSync saat Rebirth berhasil
 EconomyService.onRebirthReset(function(player: Player, plotIndexOrUpgrades: any, _nextRebirth: any)
@@ -150,6 +162,7 @@ local function onPlayerAdded(player: Player)
 		EconomyService.cleanupPlayer(player)
 		return
 	end
+	AnalyticsService.logOnboardingStep(player, 1, "JoinServer")
 	MonetizationService.initPlayer(player)
 	QuestService.ensureDailyQuests(player)
 	local plotIndex = PlotService.assignPlot(player, data.upgrades)
@@ -157,6 +170,9 @@ local function onPlayerAdded(player: Player)
 		PlotService.setPlotCustomLoketName(plotIndex, data.loketName)
 		registerPlotServices(plotIndex, player)
 	end
+	StoryService.initPlayer(player)
+	PhoneOrderService.initPlayer(player)
+	NightSecurityService.initPlayer(player)
 	AnalyticsService.logCustom(player, "player_session_start", 1, {
 		plotIndex = plotIndex or 0,
 		rebirthCount = data.rebirthCount,
@@ -169,11 +185,9 @@ local function onPlayerAdded(player: Player)
 		end
 		TransactionService.syncPlayerState(player, plotIndex)
 		CustomerService.sendSnapshotToPlayer(player)
-		EconomyService.sendToast(
-			player,
-			"info",
-			"Selamat datang! Dekati Loket 1 lalu tekan [E] atau tap 'Layani Pelanggan'."
-		)
+		if player:GetAttribute("OpeningStep") == 0 then
+			EconomyService.sendToast(player, "info", "Selamat datang lagi! Loketmu siap dibuka.")
+		end
 	end)
 end
 
@@ -190,7 +204,15 @@ local function onPlayerRemoving(player: Player)
 		unregisterPlotServices(plotIndex)
 	end
 	TransactionService.cleanupPlayer(player)
+	StoryService.cleanupPlayer(player)
+	PhoneOrderService.cleanupPlayer(player)
 	QuestService.cleanupPlayer(player)
+	SeatService.cleanupPlayer(player)
+	if plotIndex then
+		NightSecurityService.onPlotReleased(plotIndex)
+	end
+	NightSecurityService.cleanupPlayer(player)
+	BugReportService.cleanupPlayer(player)
 	PlotService.releasePlot(player)
 	MonetizationService.cleanupPlayer(player)
 	EconomyService.cleanupPlayer(player)
@@ -294,6 +316,9 @@ if RunService:IsStudio() then
 			plotIndex = plotIndex or 0,
 			loketName = data.loketName,
 			cash = data.cash,
+			depositBalance = (data :: any).depositBalance or 0,
+			kasSetor = (data :: any).kasSetor or 0,
+			hasPhoneWA = (data :: any).hasPhoneWA == true,
 			lifetimeCommission = data.lifetimeCommission,
 			reputation = data.reputation,
 			rebirthCount = data.rebirthCount,
@@ -311,6 +336,25 @@ if RunService:IsStudio() then
 			sfxMuted = data.settings.sfxMuted,
 			lowGraphics = data.settings.lowGraphics,
 		}
+	end
+
+	local clockHoldToken = 0
+	local function setClockHold(targetClock: number?, targetDay: number?)
+		clockHoldToken += 1
+		local myToken = clockHoldToken
+		if targetClock == nil then
+			return
+		end
+		WorldCycleService.setClockTimeForTest(targetClock, targetDay)
+		task.spawn(function()
+			while clockHoldToken == myToken do
+				task.wait(1.5)
+				if clockHoldToken ~= myToken then
+					break
+				end
+				WorldCycleService.setClockTimeForTest(targetClock, targetDay)
+			end
+		end)
 	end
 
 	local bridge = Instance.new("BindableFunction")
@@ -335,6 +379,7 @@ if RunService:IsStudio() then
 			if not targetClock then
 				return false, "clockTime harus berupa angka"
 			end
+			setClockHold(nil, nil)
 			WorldCycleService.setClockTimeForTest(targetClock, targetDay)
 			for _, pl in ipairs(Players:GetPlayers()) do
 				local pIdx = PlotService.getPlayerPlotIndex(pl)
@@ -343,6 +388,25 @@ if RunService:IsStudio() then
 				end
 			end
 			return true, WorldCycleService.getSyncMetadata()
+
+		elseif action == "holdClockTime" then
+			if pArg1 == false or pArg1 == nil then
+				setClockHold(nil, nil)
+				return true, { holding = false, clockTime = WorldCycleService.getSyncMetadata().clockTime }
+			end
+			local targetClock = tonumber(pArg1)
+			local targetDay = tonumber(pArg2)
+			if not targetClock then
+				return false, "clockTime harus berupa angka atau false"
+			end
+			setClockHold(targetClock, targetDay)
+			for _, pl in ipairs(Players:GetPlayers()) do
+				local pIdx = PlotService.getPlayerPlotIndex(pl)
+				if pIdx then
+					TransactionService.syncPlayerState(pl, pIdx)
+				end
+			end
+			return true, { holding = true, clockTime = targetClock, dayIndex = targetDay }
 
 		elseif action == "setActiveEvent" then
 			if typeof(pArg1) ~= "string" or pArg1 == "" then
@@ -398,6 +462,7 @@ if RunService:IsStudio() then
 			return true, 0
 
 		elseif action == "teardownSyntheticPlots" then
+			setClockHold(nil, nil)
 			local cleaned = PlotService.teardownAllSyntheticPlotsForTest()
 			for _, pl in ipairs(Players:GetPlayers()) do
 				local pIdx = PlotService.getPlayerPlotIndex(pl)
@@ -431,6 +496,7 @@ if RunService:IsStudio() then
 			local oldPlot = PlotService.getPlayerPlotIndex(player)
 			if oldPlot then
 				unregisterPlotServices(oldPlot)
+				NightSecurityService.onPlotReleased(oldPlot)
 				TransactionService.cleanupPlayer(player)
 				PlotService.releasePlot(player)
 			end
@@ -440,6 +506,7 @@ if RunService:IsStudio() then
 			end
 			PlotService.setPlotCustomLoketName(assigned, data.loketName)
 			registerPlotServices(assigned, player)
+			NightSecurityService.onPlotAssigned(player, assigned)
 			TransactionService.syncPlayerState(player, assigned)
 			CustomerService.sendSnapshotToPlayer(player)
 			return true, "loketName=" .. tostring(data.loketName)
@@ -486,6 +553,9 @@ if RunService:IsStudio() then
 				loketName = data.loketName,
 				gangName = if plotIndex then PlotService.getPlotGangName(plotIndex) else nil,
 				cash = data.cash,
+				depositBalance = (data :: any).depositBalance or 0,
+				kasSetor = (data :: any).kasSetor or 0,
+				hasPhoneWA = (data :: any).hasPhoneWA == true,
 				lifetimeCommission = data.lifetimeCommission,
 				reputation = data.reputation,
 				rebirthCount = data.rebirthCount,
@@ -1143,6 +1213,69 @@ if RunService:IsStudio() then
 						if not okCall then
 							table.insert(runtimeErrors, string.format("%s[vec#%d]: %s", rName, vIdx, tostring(errCall)))
 						end
+					elseif rName == RemotesContract.ClientToServer.RequestSeatAction then
+						local okSeat, errSeat = SeatService.dispatchForTest(
+							player,
+							true,
+							table.unpack(vec, 1, vec.n)
+						)
+						if not okSeat then
+							table.insert(runtimeErrors, string.format("%s[vec#%d]: %s", rName, vIdx, tostring(errSeat)))
+						end
+					elseif rName == RemotesContract.ClientToServer.RequestStoryAction then
+						local okStory, errStory = StoryService.dispatchForTest(
+							player,
+							true,
+							table.unpack(vec, 1, vec.n)
+						)
+						if not okStory then
+							table.insert(runtimeErrors, string.format("%s[vec#%d]: %s", rName, vIdx, tostring(errStory)))
+						end
+					elseif rName == RemotesContract.ClientToServer.RequestOpeningStep then
+						local okOpen, errOpen = OpeningService.dispatchForTest(
+							player,
+							true,
+							table.unpack(vec, 1, vec.n)
+						)
+						if not okOpen then
+							table.insert(runtimeErrors, string.format("%s[vec#%d]: %s", rName, vIdx, tostring(errOpen)))
+						end
+					elseif rName == RemotesContract.ClientToServer.RequestInvite then
+						local okInv, errInv = InvitationService.dispatchForTest(
+							player,
+							true,
+							table.unpack(vec, 1, vec.n)
+						)
+						if not okInv then
+							table.insert(runtimeErrors, string.format("%s[vec#%d]: %s", rName, vIdx, tostring(errInv)))
+						end
+					elseif rName == RemotesContract.ClientToServer.RequestPhoneAction then
+						local okPhone, errPhone = PhoneOrderService.dispatchForTest(
+							player,
+							true,
+							table.unpack(vec, 1, vec.n)
+						)
+						if not okPhone then
+							table.insert(runtimeErrors, string.format("%s[vec#%d]: %s", rName, vIdx, tostring(errPhone)))
+						end
+					elseif rName == RemotesContract.ClientToServer.RequestNightAction then
+						local okNight, errNight = NightSecurityService.dispatchForTest(
+							player,
+							true,
+							table.unpack(vec, 1, vec.n)
+						)
+						if not okNight then
+							table.insert(runtimeErrors, string.format("%s[vec#%d]: %s", rName, vIdx, tostring(errNight)))
+						end
+					elseif rName == RemotesContract.ClientToServer.RequestBugReportAction then
+						local okBug, errBug = BugReportService.dispatchForTest(
+							player,
+							true,
+							table.unpack(vec, 1, vec.n)
+						)
+						if not okBug then
+							table.insert(runtimeErrors, string.format("%s[vec#%d]: %s", rName, vIdx, tostring(errBug)))
+						end
 					else
 						local okDisp, errDisp = TransactionService.dispatchRemoteForTest(
 							rName,
@@ -1160,6 +1293,41 @@ if RunService:IsStudio() then
 				totalCalls += 1
 				if rName == RemotesContract.ClientToServer.RequestSetLoketName then
 					pcall(handleSetLoketNameRemote, player, "!!!")
+				elseif rName == RemotesContract.ClientToServer.RequestSeatAction then
+					local okSeatBurst, errSeatBurst = SeatService.dispatchForTest(player, false, "hack", 999)
+					if not okSeatBurst then
+						table.insert(runtimeErrors, string.format("%s[burst]: %s", rName, tostring(errSeatBurst)))
+					end
+				elseif rName == RemotesContract.ClientToServer.RequestStoryAction then
+					local okStoryBurst, errStoryBurst = StoryService.dispatchForTest(player, false, "hack", 999)
+					if not okStoryBurst then
+						table.insert(runtimeErrors, string.format("%s[burst]: %s", rName, tostring(errStoryBurst)))
+					end
+				elseif rName == RemotesContract.ClientToServer.RequestOpeningStep then
+					local okOpenBurst, errOpenBurst = OpeningService.dispatchForTest(player, false, "hack", 999)
+					if not okOpenBurst then
+						table.insert(runtimeErrors, string.format("%s[burst]: %s", rName, tostring(errOpenBurst)))
+					end
+				elseif rName == RemotesContract.ClientToServer.RequestInvite then
+					local okInvBurst, errInvBurst = InvitationService.dispatchForTest(player, false, "hack", 999)
+					if not okInvBurst then
+						table.insert(runtimeErrors, string.format("%s[burst]: %s", rName, tostring(errInvBurst)))
+					end
+				elseif rName == RemotesContract.ClientToServer.RequestPhoneAction then
+					local okPhoneBurst, errPhoneBurst = PhoneOrderService.dispatchForTest(player, false, { action = "send_receipt_photo", orderId = "fake" })
+					if not okPhoneBurst then
+						table.insert(runtimeErrors, string.format("%s[burst]: %s", rName, tostring(errPhoneBurst)))
+					end
+				elseif rName == RemotesContract.ClientToServer.RequestNightAction then
+					local okNightBurst, errNightBurst = NightSecurityService.dispatchForTest(player, false, { action = "sleep", forceOpenDoorSleep = true })
+					if not okNightBurst then
+						table.insert(runtimeErrors, string.format("%s[burst]: %s", rName, tostring(errNightBurst)))
+					end
+				elseif rName == RemotesContract.ClientToServer.RequestBugReportAction then
+					local okBugBurst, errBugBurst = BugReportService.dispatchForTest(player, false, { action = "submit", category = "invalid", message = "" })
+					if not okBugBurst then
+						table.insert(runtimeErrors, string.format("%s[burst]: %s", rName, tostring(errBugBurst)))
+					end
 				else
 					local okBurst, errBurst = TransactionService.dispatchRemoteForTest(rName, player, false, "hack", 999)
 					if not okBurst then
@@ -1192,6 +1360,7 @@ if RunService:IsStudio() then
 			}
 
 		elseif action == "resetM3StateForQA" or action == "resetM4StateForQA" then
+			setClockHold(nil, nil)
 			local data = EconomyService.getPlayerData(player)
 			if not data then
 				return false, "data pemain belum siap"
@@ -1242,7 +1411,19 @@ if RunService:IsStudio() then
 			data.reputation = if typeof(opts.reputation) == "number" then math.max(0, math.floor(opts.reputation)) else 25
 			data.rebirthCount = if typeof(opts.rebirthCount) == "number" then math.max(0, math.floor(opts.rebirthCount)) else 0
 			data.tutorialsCompleted = if typeof(opts.tutorialsCompleted) == "number" then math.max(0, math.floor(opts.tutorialsCompleted)) else 3
-			data.totalCustomersServed = data.tutorialsCompleted
+			data.totalCustomersServed = if typeof(opts.totalCustomersServed) == "number"
+				then math.max(0, math.floor(opts.totalCustomersServed))
+				else data.tutorialsCompleted
+			if opts.prologueDone == true and typeof(dataAny.storyProgress) == "table" then
+				dataAny.storyProgress.prologueDone = true
+			end
+			if opts.resetLearning == true or data.totalCustomersServed == 0 then
+				EconomyService.resetLearningStateForTest(player, opts.masterAllLearning == true)
+			elseif opts.masterAllLearning == true then
+				EconomyService.resetLearningStateForTest(player, true)
+			else
+				EconomyService.getLearningState(player)
+			end
 			data.boostExpiresAt = 0
 			dataAny.processedReceipts = {}
 			dataAny.processedReceiptIds = {}
@@ -1561,6 +1742,9 @@ if RunService:IsStudio() then
 	): (any, any)
 		if not RunService:IsStudio() or typeof(action) ~= "string" then
 			return false, "studio only"
+		end
+		if game.CreatorId > 0 and caller.UserId > 0 and caller.UserId ~= game.CreatorId then
+			return false, "creator only"
 		end
 		return bridge:Invoke(action, caller, arg1, arg2, arg3, arg4)
 	end

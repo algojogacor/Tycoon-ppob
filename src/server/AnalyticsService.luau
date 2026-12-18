@@ -4,6 +4,9 @@
 -- (logOnboardingStep, logEconomy, logCustom) + ring buffer in-memory maks 200 entri untuk audit QA Studio.
 
 local RbxAnalyticsService = game:GetService("AnalyticsService")
+local RunService = game:GetService("RunService")
+
+local IS_STUDIO = RunService:IsStudio()
 
 local AnalyticsService = {}
 
@@ -183,16 +186,19 @@ function AnalyticsService.logOnboardingStep(
 		fields = cleanFields,
 	})
 
-	if isRealPlayer(player) then
+	if isRealPlayer(player) and not IS_STUDIO then
 		local rbxPlayer = player :: Player
 		local customFields = buildRbxCustomFields(cleanFields)
-		pcall(function()
+		local ok = pcall(function()
 			if customFields then
 				RbxAnalyticsService:LogOnboardingFunnelStepEvent(rbxPlayer, cleanStep, stepName, customFields)
 			else
 				RbxAnalyticsService:LogOnboardingFunnelStepEvent(rbxPlayer, cleanStep, stepName)
 			end
 		end)
+		if not ok then
+			warn("[ANALYTICS] LogOnboardingFunnelStepEvent gagal")
+		end
 	end
 end
 
@@ -251,10 +257,10 @@ function AnalyticsService.logEconomy(
 		fields = cleanFields,
 	})
 
-	if isRealPlayer(player) then
+	if isRealPlayer(player) and not IS_STUDIO then
 		local rbxPlayer = player :: Player
 		local customFields = buildRbxCustomFields(cleanFields)
-		pcall(function()
+		local ok = pcall(function()
 			RbxAnalyticsService:LogEconomyEvent(
 				rbxPlayer,
 				rbxFlow,
@@ -266,6 +272,9 @@ function AnalyticsService.logEconomy(
 				customFields
 			)
 		end)
+		if not ok then
+			warn("[ANALYTICS] LogEconomyEvent gagal")
+		end
 	end
 end
 
@@ -297,16 +306,19 @@ function AnalyticsService.logCustom(
 		fields = cleanFields,
 	})
 
-	if isRealPlayer(player) then
+	if isRealPlayer(player) and not IS_STUDIO then
 		local rbxPlayer = player :: Player
 		local customFields = buildRbxCustomFields(cleanFields)
-		pcall(function()
+		local ok = pcall(function()
 			if customFields then
 				RbxAnalyticsService:LogCustomEvent(rbxPlayer, eventName, cleanValue, customFields)
 			else
 				RbxAnalyticsService:LogCustomEvent(rbxPlayer, eventName, cleanValue)
 			end
 		end)
+		if not ok then
+			warn("[ANALYTICS] LogCustomEvent gagal")
+		end
 	end
 end
 

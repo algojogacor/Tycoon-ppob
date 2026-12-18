@@ -1,0 +1,17 @@
+{
+  "serv": "-76, 3.65234375, 179",
+  "client": {
+    "last": "9683",
+    "name": "Penumpang Halte",
+    "b": 1,
+    "id": "p1_c2",
+    "reply": [
+      {
+        "level": "error",
+        "text": "Masuk ke belakang meja kasir loketmu dulu untuk melayani pelanggan!"
+      }
+    ],
+    "prev": "WAITING_INPUT",
+    "s": "WAITING_INPUT"
+  }
+}

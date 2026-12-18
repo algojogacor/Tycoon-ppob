@@ -1,12 +1,10 @@
 --!strict
 -- LoketNameModal.luau
 -- Kartu pemilihan nama loket PPOB pemain (hangat gaya kampung Indonesia, ramah jempol HP, <=340px).
--- Terbuka otomatis sekali setelah StateSync awal bila loket belum diberi nama,
--- dan dapat dibuka kapan saja lewat tombol "NAMA LOKET" di HUD / "UBAH NAMA LOKET" di Upgrade Drawer.
+-- Pemain memilih nama dari menu agar misi pembuka tetap terlihat.
 
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
@@ -51,11 +49,8 @@ local presetChips: { PresetChipWidgets } = {}
 
 local isOpen = false
 local isSubmitting = false
-local hasAutoOpenedOnce = false
-local windowToken = 0
 local submitToken = 0
 local lastKeyboardSubmitAt = 0
-local activeTween: Tween? = nil
 local submitPreviousName = ""
 local pendingSubmittedName: string? = nil
 local onCloseCallback: (() -> ())? = nil
@@ -98,7 +93,7 @@ local function refreshHeaderFromState(state: ClientState.SyncedState)
 	local hasExisting = typeof(state.loketName) == "string" and state.loketName ~= ""
 
 	if headerTitleLabel then
-		headerTitleLabel.Text = if hasExisting then "UBAH NAMA LOKET PPOB KAMU" else "BERI NAMA LOKET PPOB KAMU"
+		headerTitleLabel.Text = if hasExisting then "GANTI NAMA SPANDUK LOKET" else "PASANG NAMA SPANDUK LOKET"
 	end
 	if subtitleLabel then
 		subtitleLabel.Text = string.format("Kavlingmu berada di mulut %s (Loket #%d)", gangLabel, plotNum)
@@ -121,7 +116,7 @@ local function refreshFormVisuals(preserveStatus: boolean?)
 	end
 
 	if counterLabel then
-		counterLabel.Text = string.format("%d/%d (%d–%d karakter)", len, MAX_NAME_LEN, MIN_NAME_LEN, MAX_NAME_LEN)
+		counterLabel.Text = string.format("%d/%d huruf (%d-%d)", len, MAX_NAME_LEN, MIN_NAME_LEN, MAX_NAME_LEN)
 		if len == 0 then
 			counterLabel.TextColor3 = Theme.Colors.TextMuted
 		elseif isValid then
@@ -163,31 +158,31 @@ local function refreshFormVisuals(preserveStatus: boolean?)
 	if submitBtn then
 		if isSubmitting then
 			submitBtn.Active = false
-			submitBtn.BackgroundColor3 = Theme.Colors.BorderStrong
-			submitBtn.TextColor3 = Theme.Colors.TextInverse
-			submitBtn.Text = "MENYIMPAN NAMA LOKET..."
+			submitBtn.BackgroundColor3 = Theme.Colors.SurfaceSubtle
+			submitBtn.TextColor3 = Theme.Colors.TextMuted
+			submitBtn.Text = "Memasang..."
 		elseif isValid then
 			submitBtn.Active = true
 			submitBtn.BackgroundColor3 = Theme.Colors.Primary
 			submitBtn.TextColor3 = Theme.Colors.TextInverse
-			submitBtn.Text = if hasExisting then "SIMPAN NAMA LOKET" else "SIMPAN & MULAI"
+			submitBtn.Text = if hasExisting then "Simpan perubahan" else "Pakai nama ini"
 		else
 			submitBtn.Active = false
-			submitBtn.BackgroundColor3 = Theme.Colors.BorderStrong
-			submitBtn.TextColor3 = Theme.Colors.TextInverse
-			submitBtn.Text = if hasExisting then "SIMPAN NAMA LOKET" else "SIMPAN & MULAI"
+			submitBtn.BackgroundColor3 = Theme.Colors.SurfaceSubtle
+			submitBtn.TextColor3 = Theme.Colors.TextMuted
+			submitBtn.Text = if hasExisting then "Simpan perubahan" else "Pakai nama ini"
 		end
 	end
 
 	if not isSubmitting and not preserveStatus then
 		if len == 0 then
-			setStatus("Nama loketmu langsung tampil di papan 3D depan kavling.", Theme.Colors.TextMuted)
+			setStatus("Nama ini langsung dipasang pada spanduk depan loketmu.", Theme.Colors.TextMuted)
 		elseif len < MIN_NAME_LEN then
-			setStatus(string.format("Nama terlalu pendek — minimal %d karakter.", MIN_NAME_LEN), Theme.Colors.Danger)
+			setStatus(string.format("Nama terlalu pendek, minimal %d huruf.", MIN_NAME_LEN), Theme.Colors.Danger)
 		elseif len > MAX_NAME_LEN then
-			setStatus(string.format("Nama terlalu panjang — maksimal %d karakter.", MAX_NAME_LEN), Theme.Colors.Danger)
+			setStatus(string.format("Nama terlalu panjang, paling banyak %d huruf.", MAX_NAME_LEN), Theme.Colors.Danger)
 		else
-			setStatus("Siap tampil di papan 3D loket & spanduk kampung!", Theme.Colors.PrimaryDark)
+			setStatus("Siap dipasang di spanduk depan loketmu.", Theme.Colors.PrimaryDark)
 		end
 	end
 end
@@ -205,15 +200,9 @@ function LoketNameModal.close()
 		return
 	end
 	local wasOpen = isOpen
-	windowToken += 1
 	isOpen = false
 	isSubmitting = false
 	pendingSubmittedName = nil
-
-	if activeTween then
-		activeTween:Cancel()
-		activeTween = nil
-	end
 
 	if nameInput and nameInput:IsFocused() then
 		nameInput:ReleaseFocus()
@@ -224,7 +213,7 @@ function LoketNameModal.close()
 		GuiService.SelectedObject = nil
 	end
 
-	cardFrame.Visible = false
+	Theme.dismiss(cardFrame)
 	HUDController.setNameModalOpen(false)
 
 	if wasOpen and onCloseCallback then
@@ -238,11 +227,14 @@ function LoketNameModal.submitName(rawText: string)
 	end
 	local cleaned = cleanLoketName(rawText)
 	if #cleaned < MIN_NAME_LEN then
-		setStatus(string.format("Ketik minimal %d karakter atau tap salah satu pilihan cepat!", MIN_NAME_LEN), Theme.Colors.Danger)
+		setStatus(
+			string.format("Tulis paling sedikit %d huruf atau pilih contoh nama di bawah.", MIN_NAME_LEN),
+			Theme.Colors.Danger
+		)
 		return
 	end
 	if #cleaned > MAX_NAME_LEN then
-		setStatus(string.format("Nama loket maksimal %d karakter ya!", MAX_NAME_LEN), Theme.Colors.Danger)
+		setStatus(string.format("Nama spanduk paling banyak %d huruf ya.", MAX_NAME_LEN), Theme.Colors.Danger)
 		return
 	end
 
@@ -250,19 +242,17 @@ function LoketNameModal.submitName(rawText: string)
 	local rawExisting = state.loketName
 	local currentName = if typeof(rawExisting) == "string" then rawExisting else ""
 	if currentName ~= "" and cleaned == currentName then
-		AudioController.play("sfx_ui_click")
 		LoketNameModal.close()
 		return
 	end
 
-	AudioController.play("sfx_ui_click")
 	isSubmitting = true
 	submitToken += 1
 	local mySubmitToken = submitToken
 	submitPreviousName = currentName
 	pendingSubmittedName = cleaned
 
-	setStatus("Memeriksa & memasang nama loket ke papan 3D...", Theme.Colors.GoldText)
+	setStatus("Sedang memasang spanduk nama di depan loket...", Theme.Colors.GoldText)
 	refreshFormVisuals(true)
 
 	ClientState.fireServer(RemotesContract.ClientToServer.RequestSetLoketName, cleaned)
@@ -271,7 +261,7 @@ function LoketNameModal.submitName(rawText: string)
 		if isSubmitting and submitToken == mySubmitToken then
 			isSubmitting = false
 			pendingSubmittedName = nil
-			setStatus("Belum ada balasan server — silakan coba simpan lagi.", Theme.Colors.Warn)
+			setStatus("Pemasangan spanduk tertunda, silakan tekan simpan sekali lagi.", Theme.Colors.Warn)
 			refreshFormVisuals(true)
 		end
 	end)
@@ -281,16 +271,9 @@ function LoketNameModal.open(prefillText: string?)
 	if not cardFrame or not nameInput then
 		return
 	end
-	windowToken += 1
-	local myToken = windowToken
 	isOpen = true
 	isSubmitting = false
 	pendingSubmittedName = nil
-
-	if activeTween then
-		activeTween:Cancel()
-		activeTween = nil
-	end
 
 	local state = ClientState.getState()
 	refreshHeaderFromState(state)
@@ -307,20 +290,7 @@ function LoketNameModal.open(prefillText: string?)
 	HUDController.setNameModalOpen(true)
 	refreshFormVisuals()
 
-	cardFrame.Position = UDim2.fromScale(0.5, 0.55)
-	cardFrame.Visible = true
-	local tw = TweenService:Create(
-		cardFrame,
-		TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		{ Position = UDim2.fromScale(0.5, 0.52) }
-	)
-	activeTween = tw
-	tw.Completed:Connect(function()
-		if windowToken == myToken and activeTween == tw then
-			activeTween = nil
-		end
-	end)
-	tw:Play()
+	Theme.present(cardFrame)
 end
 
 local function handleStateUpdated(state: ClientState.SyncedState)
@@ -342,15 +312,6 @@ local function handleStateUpdated(state: ClientState.SyncedState)
 				LoketNameModal.close()
 			end
 			return
-		end
-	end
-
-	if not hasAutoOpenedOnce and state.plotIndex ~= nil then
-		if syncedName ~= "" then
-			hasAutoOpenedOnce = true
-		elseif not HUDController.isTransactionModalOpen() then
-			hasAutoOpenedOnce = true
-			LoketNameModal.open("")
 		end
 	end
 end
@@ -402,13 +363,13 @@ function LoketNameModal.init(parentGui: ScreenGui)
 
 	local hTitle = Instance.new("TextLabel")
 	hTitle.Name = "HeaderTitle"
-	hTitle.Size = UDim2.new(1, -70, 0, 22)
-	hTitle.Position = UDim2.new(0, 16, 0, 7)
+	hTitle.Size = UDim2.new(1, -70, 0, 23)
+	hTitle.Position = UDim2.new(0, 16, 0, 6)
 	hTitle.BackgroundTransparency = 1
-	hTitle.Text = "BERI NAMA LOKET PPOB KAMU"
+	hTitle.Text = "PASANG NAMA SPANDUK LOKET"
 	hTitle.TextColor3 = Theme.Colors.TextInverse
 	hTitle.Font = Theme.Fonts.Heading
-	hTitle.TextSize = 16
+	hTitle.TextSize = 17
 	hTitle.TextTruncate = Enum.TextTruncate.AtEnd
 	hTitle.TextXAlignment = Enum.TextXAlignment.Left
 	hTitle.Parent = header
@@ -416,7 +377,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 
 	local hSub = Instance.new("TextLabel")
 	hSub.Name = "GangSubtitle"
-	hSub.Size = UDim2.new(1, -70, 0, 18)
+	hSub.Size = UDim2.new(1, -70, 0, 19)
 	hSub.Position = UDim2.new(0, 16, 0, 30)
 	hSub.BackgroundTransparency = 1
 	hSub.AutoLocalize = false
@@ -424,7 +385,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 	hSub.Text = "Kavlingmu berada di mulut Kampung (Loket #1)"
 	hSub.TextColor3 = Color3.fromRGB(224, 246, 236)
 	hSub.Font = Theme.Fonts.Body
-	hSub.TextSize = 12
+	hSub.TextSize = 13
 	hSub.TextTruncate = Enum.TextTruncate.AtEnd
 	hSub.TextXAlignment = Enum.TextXAlignment.Left
 	hSub.Parent = header
@@ -433,7 +394,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 	local closeBtn = Theme.createButton({
 		Name = "CloseLoketNameBtn",
 		Text = "X",
-		Size = UDim2.fromOffset(44, 36),
+		Size = UDim2.fromOffset(44, 44),
 		Position = UDim2.new(1, -10, 0.5, -1),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.PrimaryDark,
@@ -442,22 +403,22 @@ function LoketNameModal.init(parentGui: ScreenGui)
 		Radius = 8,
 		Parent = header,
 	})
-	closeBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
+	closeBtn.Activated:Connect(function()
 		LoketNameModal.close()
 	end)
 
-	-- Body (258px)
+	-- Body (274px)
 	local body = Instance.new("Frame")
 	body.Name = "ModalBody"
 	body.Size = UDim2.new(1, -32, 1, -70)
 	body.Position = UDim2.new(0, 16, 0, 62)
 	body.BackgroundTransparency = 1
 	body.Parent = card
+	Theme.scrollBody(body, 274)
 
 	-- Baris 1: Label Input + Penghitung Karakter + TextBox
 	local inputHeaderRow = Instance.new("Frame")
-	inputHeaderRow.Size = UDim2.new(1, 0, 0, 16)
+	inputHeaderRow.Size = UDim2.new(1, 0, 0, 18)
 	inputHeaderRow.BackgroundTransparency = 1
 	inputHeaderRow.Parent = body
 
@@ -467,7 +428,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 	inputCap.Text = "NAMA LOKET PILIHANMU"
 	inputCap.TextColor3 = Theme.Colors.TextMuted
 	inputCap.Font = Theme.Fonts.Heading
-	inputCap.TextSize = 11
+	inputCap.TextSize = 12
 	inputCap.TextXAlignment = Enum.TextXAlignment.Left
 	inputCap.Parent = inputHeaderRow
 
@@ -476,18 +437,18 @@ function LoketNameModal.init(parentGui: ScreenGui)
 	countLbl.Size = UDim2.new(0.45, 0, 1, 0)
 	countLbl.Position = UDim2.new(0.55, 0, 0, 0)
 	countLbl.BackgroundTransparency = 1
-	countLbl.Text = "0/22 (3–22 karakter)"
+	countLbl.Text = "0/22 huruf (3-22)"
 	countLbl.TextColor3 = Theme.Colors.TextMuted
 	countLbl.Font = Theme.Fonts.SemiBold
-	countLbl.TextSize = 11
+	countLbl.TextSize = 12
 	countLbl.TextXAlignment = Enum.TextXAlignment.Right
 	countLbl.Parent = inputHeaderRow
 	counterLabel = countLbl
 
 	local inputWrap = Instance.new("Frame")
 	inputWrap.Name = "InputWrapper"
-	inputWrap.Size = UDim2.new(1, 0, 0, 42)
-	inputWrap.Position = UDim2.new(0, 0, 0, 20)
+	inputWrap.Size = UDim2.new(1, 0, 0, 44)
+	inputWrap.Position = UDim2.new(0, 0, 0, 22)
 	inputWrap.BackgroundColor3 = Theme.Colors.SurfaceWhite
 	inputWrap.BorderSizePixel = 0
 	inputWrap.Parent = body
@@ -500,11 +461,11 @@ function LoketNameModal.init(parentGui: ScreenGui)
 	textBox.Position = UDim2.new(0, 12, 0, 0)
 	textBox.BackgroundTransparency = 1
 	textBox.Text = ""
-	textBox.PlaceholderText = "Ketik nama loketmu (mis. Loket Arya Jaya)..."
+	textBox.PlaceholderText = "Ketik nama, misalnya Loket Jaya"
 	textBox.PlaceholderColor3 = Theme.Colors.TextMuted
 	textBox.TextColor3 = Theme.Colors.TextMain
 	textBox.Font = Theme.Fonts.SemiBold
-	textBox.TextSize = 15
+	textBox.TextSize = 16
 	textBox.TextXAlignment = Enum.TextXAlignment.Left
 	textBox.ClearTextOnFocus = false
 	textBox.AutoLocalize = false
@@ -516,7 +477,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 	local clearBtn = Theme.createButton({
 		Name = "ClearNameBtn",
 		Text = "×",
-		Size = UDim2.fromOffset(34, 34),
+		Size = UDim2.fromOffset(44, 44),
 		Position = UDim2.new(1, -7, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = Theme.Colors.SurfaceSubtle,
@@ -527,8 +488,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 		Parent = inputWrap,
 	})
 	clearBtn.Visible = false
-	clearBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
+	clearBtn.Activated:Connect(function()
 		textBox.Text = ""
 		refreshFormVisuals()
 	end)
@@ -541,6 +501,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 			return
 		end
 		lastKeyboardSubmitAt = now
+		AudioController.play("sfx_ui_click")
 		LoketNameModal.submitName(textBox.Text)
 	end
 
@@ -562,26 +523,26 @@ function LoketNameModal.init(parentGui: ScreenGui)
 
 	-- Baris 2: 6 Preset Chip Bahasa Indonesia (2x3 grid ramah jempol)
 	local presetCap = Instance.new("TextLabel")
-	presetCap.Size = UDim2.new(1, 0, 0, 16)
-	presetCap.Position = UDim2.new(0, 0, 0, 70)
+	presetCap.Size = UDim2.new(1, 0, 0, 18)
+	presetCap.Position = UDim2.new(0, 0, 0, 72)
 	presetCap.BackgroundTransparency = 1
-	presetCap.Text = "ATAU PILIH CEPAT (1 TAP ISI, TAP LAGI UNTUK LANGSUNG BUKA):"
+	presetCap.Text = "PILIH NAMA  /  Ketuk dua kali untuk langsung pakai"
 	presetCap.TextColor3 = Theme.Colors.GoldText
 	presetCap.Font = Theme.Fonts.Heading
-	presetCap.TextSize = 11
+	presetCap.TextSize = 12
 	presetCap.TextXAlignment = Enum.TextXAlignment.Left
 	presetCap.Parent = body
 
 	local chipGridHolder = Instance.new("Frame")
 	chipGridHolder.Name = "PresetChipsGrid"
-	chipGridHolder.Size = UDim2.new(1, 0, 0, 94)
-	chipGridHolder.Position = UDim2.new(0, 0, 0, 90)
+	chipGridHolder.Size = UDim2.new(1, 0, 0, 96)
+	chipGridHolder.Position = UDim2.new(0, 0, 0, 93)
 	chipGridHolder.BackgroundTransparency = 1
 	chipGridHolder.Parent = body
 
 	local grid = Instance.new("UIGridLayout")
-	grid.CellSize = UDim2.new(0.322, 0, 0, 42)
-	grid.CellPadding = UDim2.new(0.017, 0, 0, 8)
+	grid.CellSize = UDim2.new(1 / 3, -6, 0, 44)
+	grid.CellPadding = UDim2.fromOffset(8, 8)
 	grid.SortOrder = Enum.SortOrder.LayoutOrder
 	grid.Parent = chipGridHolder
 
@@ -590,11 +551,11 @@ function LoketNameModal.init(parentGui: ScreenGui)
 		local chipBtn = Theme.createButton({
 			Name = "PresetChip_" .. tostring(idx),
 			Text = presetName,
-			Size = UDim2.fromOffset(170, 42),
+			Size = UDim2.fromOffset(170, 44),
 			BgColor = Theme.Colors.SurfaceWhite,
 			TextColor = Theme.Colors.TextMain,
 			Font = Theme.Fonts.SemiBold,
-			TextSize = 13,
+			TextSize = 14,
 			Radius = 9,
 			LayoutOrder = idx,
 			Parent = chipGridHolder,
@@ -605,7 +566,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 		local chipStroke = Theme.addStroke(chipBtn, Theme.Colors.Border, 1.2)
 		Theme.addPadding(chipBtn, 0, 0, 8, 8)
 
-		chipBtn.MouseButton1Click:Connect(function()
+		chipBtn.Activated:Connect(function()
 			if isSubmitting then
 				return
 			end
@@ -613,7 +574,6 @@ function LoketNameModal.init(parentGui: ScreenGui)
 			if alreadyPicked then
 				LoketNameModal.submitName(presetName)
 			else
-				AudioController.play("sfx_ui_click")
 				textBox.Text = presetName
 				refreshFormVisuals()
 			end
@@ -629,15 +589,15 @@ function LoketNameModal.init(parentGui: ScreenGui)
 	-- Baris 3: Status & Tombol Aksi
 	local stLbl = Instance.new("TextLabel")
 	stLbl.Name = "StatusText"
-	stLbl.Size = UDim2.new(1, 0, 0, 18)
-	stLbl.Position = UDim2.new(0, 0, 0, 192)
+	stLbl.Size = UDim2.new(1, 0, 0, 22)
+	stLbl.Position = UDim2.new(0, 0, 0, 196)
 	stLbl.BackgroundTransparency = 1
 	stLbl.AutoLocalize = false
 	stLbl.RichText = false
-	stLbl.Text = "Nama loketmu langsung tampil di papan 3D depan kavling."
+	stLbl.Text = "Nama ini langsung dipasang pada spanduk depan loketmu."
 	stLbl.TextColor3 = Theme.Colors.TextMuted
 	stLbl.Font = Theme.Fonts.SemiBold
-	stLbl.TextSize = 12
+	stLbl.TextSize = 13
 	stLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	stLbl.TextXAlignment = Enum.TextXAlignment.Left
 	stLbl.Parent = body
@@ -645,7 +605,7 @@ function LoketNameModal.init(parentGui: ScreenGui)
 
 	local actionRow = Instance.new("Frame")
 	actionRow.Name = "ActionButtonsRow"
-	actionRow.Size = UDim2.new(1, 0, 0, 42)
+	actionRow.Size = UDim2.new(1, 0, 0, 44)
 	actionRow.Position = UDim2.new(0, 0, 1, 0)
 	actionRow.AnchorPoint = Vector2.new(0, 1)
 	actionRow.BackgroundTransparency = 1
@@ -659,31 +619,30 @@ function LoketNameModal.init(parentGui: ScreenGui)
 		BgColor = Theme.Colors.SurfaceSubtle,
 		TextColor = Theme.Colors.TextMain,
 		Font = Theme.Fonts.SemiBold,
-		TextSize = 14,
+		TextSize = 15,
 		Radius = 10,
 		Parent = actionRow,
 	})
 	Theme.addStroke(laterBtn, Theme.Colors.BorderStrong, 1.2)
-	laterBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
+	laterBtn.Activated:Connect(function()
 		LoketNameModal.close()
 	end)
 
 	local confirmBtn = Theme.createButton({
 		Name = "SubmitLoketNameBtn",
-		Text = "SIMPAN & MULAI",
+		Text = "Pakai nama ini",
 		Size = UDim2.new(0.655, 0, 1, 0),
 		Position = UDim2.new(1, 0, 0, 0),
 		AnchorPoint = Vector2.new(1, 0),
-		BgColor = Theme.Colors.BorderStrong,
-		TextColor = Theme.Colors.TextInverse,
+		BgColor = Theme.Colors.SurfaceSubtle,
+		TextColor = Theme.Colors.TextMuted,
 		Font = Theme.Fonts.Heading,
 		TextSize = 15,
 		Radius = 10,
 		Parent = actionRow,
 	})
 	confirmBtn.Active = false
-	confirmBtn.MouseButton1Click:Connect(function()
+	confirmBtn.Activated:Connect(function()
 		LoketNameModal.submitName(textBox.Text)
 	end)
 	submitBtn = confirmBtn
@@ -698,7 +657,8 @@ function LoketNameModal.init(parentGui: ScreenGui)
 		if isSubmitting and (toast.level == "error" or toast.level == "warn") then
 			isSubmitting = false
 			pendingSubmittedName = nil
-			setStatus(toast.text, if toast.level == "error" then Theme.Colors.Danger else Theme.Colors.Warn)
+			local cleanToast = string.gsub(string.gsub(toast.text, "—", "-"), "–", "-")
+			setStatus(cleanToast, if toast.level == "error" then Theme.Colors.Danger else Theme.Colors.Warn)
 			refreshFormVisuals(true)
 		end
 	end)

@@ -1,12 +1,5 @@
 --!strict
--- HUDController.luau
--- HUD DOM-style mobile-first Milestone 4 sesuai roblox-loket-art & roblox-ui:
--- - Top-Left: StatsCard (Nama Loket + Gang, Saldo Komisi, Reputasi & Multiplier Rebirth)
--- - Top-Center: TopInfoStrip (Jam Kampung + SurgeTickerPill 340px bebas elipsis + Badge BUKA/ISTIRAHAT
---               + sub-row Event Musiman & 2x Komisi Boost MM:SS), Objective Pill, Disruption Banner, Offline Banner
--- - Top-Right: Tombol Audio (SFX & Musik) + ToastStack otomatis kanan-atas pada ponsel kecil (<800x420) / modal aktif
--- - Left Dock: Layani Loket 1, Toko & Upgrade, Misi & Warga, Rebirth, Nama Loket, & Komisi Pegawai.
-
+-- Nota pembuka, papan kasir, dan tombol pintas di luar area gerak HP.
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -25,62 +18,18 @@ local Theme = require(script.Parent.Theme)
 
 local HUDController = {}
 
-local screenGui: ScreenGui? = nil
-local cashLabel: TextLabel? = nil
-local repLabel: TextLabel? = nil
-local plotBadgeLabel: TextLabel? = nil
-local plotBadgePill: TextButton? = nil
-local plotNumberTag: TextLabel? = nil
+local Ink = require(script.Parent.LoketIcons)
+local C = Theme.Colors
+local F = Theme.Fonts
+local offset = UDim2.fromOffset
+local player = Players.LocalPlayer
 
-local clockPill: Frame? = nil
-local clockLabel: TextLabel? = nil
-local surgePill: Frame? = nil
-local surgeLabel: TextLabel? = nil
-local restBadge: TextButton? = nil
-local eventBoostRow: Frame? = nil
-local seasonalEventPill: Frame? = nil
-local seasonalEventStroke: UIStroke? = nil
-local seasonalEventLabel: TextLabel? = nil
-local boostPill: Frame? = nil
-local boostLabel: TextLabel? = nil
-local hudRootRef: Frame? = nil
-local lastAnnouncedEventId: string? = nil
-local wasBoostActive = false
-
-local TOP_STRIP_BASE_WIDTH = 602
-local CLOCK_PILL_WIDTH = 156
-local REST_BADGE_WIDTH = 96
-local ROW_GAP_PX = 5
-local currentStripWidth = TOP_STRIP_BASE_WIDTH
-local currentCenterScaleX = 0.5
-local currentCenterOffsetX = 0
-
-local objectiveFrame: Frame? = nil
-local objectiveLabel: TextLabel? = nil
-local disruptionBanner: Frame? = nil
-local disruptionTextLabel: TextLabel? = nil
-local disruptionFixBtn: TextButton? = nil
-
-local sfxAudioBtn: TextButton? = nil
-local bgmAudioBtn: TextButton? = nil
-local serveBtn: TextButton? = nil
-local toggleLoketBtn: TextButton? = nil
-local toggleLoketStroke: UIStroke? = nil
-local upgradeDot: Frame? = nil
-local questBtn: TextButton? = nil
-local questClaimableDot: Frame? = nil
-local rebirthBtn: TextButton? = nil
-local rebirthReadyDot: Frame? = nil
-local collectTrayBtn: TextButton? = nil
-local toastContainer: Frame? = nil
-local leftDock: Frame? = nil
-local topInfoStripRef: Frame? = nil
-local offlineBanner: Frame? = nil
-local offlineSubLabel: TextLabel? = nil
-local offlineDismissToken = 0
-local lastOfflineBannerKey: string? = nil
-local shouldShowDisruptionBanner = false
-local shouldShowOfflineBanner = false
+local screenGui: ScreenGui?
+local menuOpen = false
+local chatClose: (() -> ())? = nil
+local refreshVisibility: () -> () = function() end
+local refreshObjective: () -> () = function() end
+local announce: (string, string, number) -> () = function() end
 
 local onServeRequested: (() -> ())? = nil
 local onToggleLoketOpenRequested: (() -> ())? = nil
@@ -96,11 +45,13 @@ local onForceCloseM3Modals: (() -> ())? = nil
 local isTransactionDrawerOpen = false
 local isShopModalOpen = false
 local isExchangeModalOpen = false
+local isDepositModalOpen = false
 local isNameModalOpen = false
 local isQuestModalOpen = false
 local isRebirthModalOpen = false
 local isAtCashierZone = false
-local activeTopDisruption: ClientState.ActiveDisruption? = nil
+local curDepositBalance = 250000
+local curTiredLevel = 0
 
 function HUDController.onServeButtonClicked(cb: () -> ())
 	onServeRequested = cb
@@ -153,171 +104,34 @@ local function closeM3ModalsIfOpen()
 end
 
 local function isAnyCenterModalOpen(): boolean
-	return isShopModalOpen or isExchangeModalOpen or isNameModalOpen or isQuestModalOpen or isRebirthModalOpen
+	return isShopModalOpen
+		or isExchangeModalOpen
+		or isDepositModalOpen
+		or isNameModalOpen
+		or isQuestModalOpen
+		or isRebirthModalOpen
 end
 
-local function isSmallPhoneViewport(): boolean
-	local cam = Workspace.CurrentCamera
-	if cam and cam.ViewportSize.X > 10 and cam.ViewportSize.Y > 10 then
-		if cam.ViewportSize.Y < 420 or cam.ViewportSize.X < 800 then
-			return true
+local function refreshHudVisibility()
+	if isAnyCenterModalOpen() or isTransactionDrawerOpen then
+		menuOpen = false
+		if chatClose then
+			chatClose()
 		end
 	end
-	if screenGui and screenGui.AbsoluteSize.X > 10 and screenGui.AbsoluteSize.Y > 10 then
-		if screenGui.AbsoluteSize.Y < 420 or screenGui.AbsoluteSize.X < 800 then
-			return true
-		end
-	end
-	return false
+	refreshVisibility()
 end
 
-local function hasEventOrBoostSubRow(): boolean
-	local hasEvent = seasonalEventPill ~= nil and seasonalEventPill.Visible
-	local hasBoost = boostPill ~= nil and boostPill.Visible
-	return hasEvent or hasBoost
-end
-
-local function computeTopCenterMetrics(): (number, number, number)
-	local virtualW = 1280
-	if hudRootRef and hudRootRef.AbsoluteSize.X > 10 then
-		local scaleObj = hudRootRef:FindFirstChild("ResponsiveScale")
-		local curScale = if scaleObj and scaleObj:IsA("UIScale") and scaleObj.Scale > 0.05 then scaleObj.Scale else 1
-		virtualW = hudRootRef.AbsoluteSize.X / curScale
-	end
-
-	local leftBound = virtualW * 0.014 + 264 + 8
-	local rightBound = virtualW * 0.986 - 198 - 8
-	local availGap = math.max(360, rightBound - leftBound)
-	local stripW = math.clamp(math.floor(availGap), 360, TOP_STRIP_BASE_WIDTH)
-
-	local halfW = stripW * 0.5
-	local defaultCenter = virtualW * 0.5
-	local offsetX = 0
-	if defaultCenter - halfW < leftBound or defaultCenter + halfW > rightBound then
-		local midX = (leftBound + rightBound) * 0.5
-		offsetX = math.round(midX - defaultCenter)
-	end
-
-	return stripW, 0.5, offsetX
-end
-
-local function updateToastPlacement()
-	if not toastContainer then
-		return
-	end
-	if isAnyCenterModalOpen() or isSmallPhoneViewport() then
-		toastContainer.Size = UDim2.fromOffset(316, 86)
-		toastContainer.Position = UDim2.new(0.986, 0, 0, 64)
-		toastContainer.AnchorPoint = Vector2.new(1, 0)
-	else
-		local stripH = if hasEventOrBoostSubRow() then 61 else 30
-		local objY = 10 + stripH + 6
-		local disruptY = objY + 38 + 6
-		local topY = if disruptionBanner and disruptionBanner.Visible then (disruptY + 46) else disruptY
-		if offlineBanner and offlineBanner.Visible then
-			topY += 72
-		end
-		toastContainer.Size = UDim2.fromOffset(486, 86)
-		toastContainer.Position = UDim2.new(currentCenterScaleX, currentCenterOffsetX, 0, topY)
-		toastContainer.AnchorPoint = Vector2.new(0.5, 0)
-	end
-end
-
-local function layoutTopCenterStack()
-	local stripW, centerScaleX, centerOffsetX = computeTopCenterMetrics()
-	currentStripWidth = stripW
-	currentCenterScaleX = centerScaleX
-	currentCenterOffsetX = centerOffsetX
-
-	local hasSubRow = hasEventOrBoostSubRow()
-	local stripH = if hasSubRow then 61 else 30
-
-	if topInfoStripRef then
-		topInfoStripRef.Size = UDim2.fromOffset(stripW, stripH)
-		topInfoStripRef.Position = UDim2.new(centerScaleX, centerOffsetX, 0, 10)
-	end
-	if surgePill then
-		local surgeW = math.max(130, stripW - CLOCK_PILL_WIDTH - REST_BADGE_WIDTH - ROW_GAP_PX * 2)
-		surgePill.Size = UDim2.fromOffset(surgeW, 30)
-	end
-	if eventBoostRow then
-		eventBoostRow.Visible = hasSubRow
-	end
-	if seasonalEventPill and boostPill then
-		local evVis = seasonalEventPill.Visible
-		local boVis = boostPill.Visible
-		if evVis and boVis then
-			local boW = math.min(216, math.floor(stripW * 0.40))
-			local evW = math.max(140, stripW - boW - 6)
-			seasonalEventPill.Size = UDim2.fromOffset(evW, 26)
-			boostPill.Size = UDim2.fromOffset(boW, 26)
-		elseif evVis then
-			seasonalEventPill.Size = UDim2.fromOffset(math.min(380, stripW), 26)
-		elseif boVis then
-			boostPill.Size = UDim2.fromOffset(math.min(236, stripW), 26)
-		end
-	end
-
-	local centerOpen = isAnyCenterModalOpen()
-
-	local objY = 10 + stripH + 6
-	if objectiveFrame then
-		objectiveFrame.Visible = not centerOpen
-		objectiveFrame.Size = UDim2.fromOffset(stripW, 38)
-		objectiveFrame.Position = UDim2.new(centerScaleX, centerOffsetX, 0, objY)
-	end
-
-	local disruptY = objY + 38 + 6
-	if disruptionBanner then
-		disruptionBanner.Visible = (not centerOpen) and shouldShowDisruptionBanner
-		disruptionBanner.Size = UDim2.fromOffset(stripW, 40)
-		disruptionBanner.Position = UDim2.new(centerScaleX, centerOffsetX, 0, disruptY)
-	end
-
-	if offlineBanner then
-		offlineBanner.Visible = (not centerOpen) and shouldShowOfflineBanner
-		offlineBanner.Size = UDim2.fromOffset(math.min(468, stripW), 66)
-		local bannerY = if disruptionBanner and disruptionBanner.Visible then (disruptY + 46) else disruptY
-		offlineBanner.Position = UDim2.new(centerScaleX, centerOffsetX, 0, bannerY)
-	end
-
-	updateToastPlacement()
-end
-
+local touchState: boolean? = nil
 local function updateTouchControlsForDrawer()
-	local anyOpen = isTransactionDrawerOpen
-		or isShopModalOpen
-		or isExchangeModalOpen
-		or isNameModalOpen
-		or isQuestModalOpen
-		or isRebirthModalOpen
-	if not anyOpen then
-		pcall(function()
-			GuiService.TouchControlsEnabled = true
-		end)
-	elseif UserInputService.PreferredInput == Enum.PreferredInput.Touch then
-		pcall(function()
-			GuiService.TouchControlsEnabled = false
-		end)
+	local hide = HUDController.isAnyModalOpen() and UserInputService.PreferredInput == Enum.PreferredInput.Touch
+	if hide and touchState == nil then
+		touchState = GuiService.TouchControlsEnabled
+		GuiService.TouchControlsEnabled = false
+	elseif not hide and touchState ~= nil then
+		GuiService.TouchControlsEnabled = touchState
+		touchState = nil
 	end
-end
-
-local function refreshLeftDockVisibility()
-	local dockVisible = not (
-		isTransactionDrawerOpen
-		or isShopModalOpen
-		or isExchangeModalOpen
-		or isNameModalOpen
-		or isQuestModalOpen
-		or isRebirthModalOpen
-	)
-	if leftDock then
-		leftDock.Visible = dockVisible
-	end
-	if collectTrayBtn then
-		collectTrayBtn.Visible = dockVisible and (ClientState.getEmployeeTrayCash() > 0)
-	end
-	layoutTopCenterStack()
 end
 
 function HUDController.isTransactionModalOpen(): boolean
@@ -325,27 +139,40 @@ function HUDController.isTransactionModalOpen(): boolean
 end
 
 function HUDController.isAnyModalOpen(): boolean
-	return isTransactionDrawerOpen
+	return menuOpen
+		or chatClose ~= nil
+		or isTransactionDrawerOpen
 		or isShopModalOpen
 		or isExchangeModalOpen
+		or isDepositModalOpen
 		or isNameModalOpen
 		or isQuestModalOpen
 		or isRebirthModalOpen
 end
 
+function HUDController.setConversation(close: (() -> ())?)
+	chatClose = close
+	if close then
+		menuOpen = false
+	end
+	refreshVisibility()
+	updateTouchControlsForDrawer()
+end
+
 function HUDController.setTransactionModalOpen(isOpen: boolean)
 	isTransactionDrawerOpen = isOpen
 	if isOpen then
-		if isShopModalOpen or isExchangeModalOpen then
+		if isShopModalOpen or isExchangeModalOpen or isDepositModalOpen then
 			isShopModalOpen = false
 			isExchangeModalOpen = false
+			isDepositModalOpen = false
 			if onForceCloseAuxiliaryModals then
 				onForceCloseAuxiliaryModals()
 			end
 		end
 		closeM3ModalsIfOpen()
 	end
-	refreshLeftDockVisibility()
+	refreshHudVisibility()
 	updateTouchControlsForDrawer()
 end
 
@@ -354,7 +181,7 @@ function HUDController.setShopModalOpen(isOpen: boolean)
 	if isOpen then
 		closeM3ModalsIfOpen()
 	end
-	refreshLeftDockVisibility()
+	refreshHudVisibility()
 	updateTouchControlsForDrawer()
 end
 
@@ -363,46 +190,46 @@ function HUDController.setExchangeModalOpen(isOpen: boolean)
 	if isOpen then
 		closeM3ModalsIfOpen()
 	end
-	refreshLeftDockVisibility()
+	refreshHudVisibility()
+	updateTouchControlsForDrawer()
+end
+
+function HUDController.setDepositModalOpen(isOpen: boolean)
+	isDepositModalOpen = isOpen
+	if isOpen then
+		closeM3ModalsIfOpen()
+	end
+	refreshHudVisibility()
 	updateTouchControlsForDrawer()
 end
 
 function HUDController.setNameModalOpen(isOpen: boolean)
 	isNameModalOpen = isOpen
 	if isOpen then
-		if isShopModalOpen or isExchangeModalOpen then
+		if isShopModalOpen or isExchangeModalOpen or isDepositModalOpen then
 			isShopModalOpen = false
 			isExchangeModalOpen = false
+			isDepositModalOpen = false
 			if onForceCloseAuxiliaryModals then
 				onForceCloseAuxiliaryModals()
 			end
 		end
 		closeM3ModalsIfOpen()
 	end
-	refreshLeftDockVisibility()
+	refreshHudVisibility()
 	updateTouchControlsForDrawer()
 end
 
 function HUDController.setQuestModalOpen(isOpen: boolean)
 	isQuestModalOpen = isOpen
-	refreshLeftDockVisibility()
+	refreshHudVisibility()
 	updateTouchControlsForDrawer()
 end
 
 function HUDController.setRebirthModalOpen(isOpen: boolean)
 	isRebirthModalOpen = isOpen
-	refreshLeftDockVisibility()
+	refreshHudVisibility()
 	updateTouchControlsForDrawer()
-end
-
-local function triggerRenameModal()
-	if isTransactionDrawerOpen then
-		return
-	end
-	AudioController.play("sfx_ui_click")
-	if onRenameRequested then
-		onRenameRequested()
-	end
 end
 
 local function isUpgradeDef(entry: any): boolean
@@ -480,484 +307,31 @@ local function getDisplayLoketTitle(state: ClientState.SyncedState): string
 	return "Loket #" .. tostring(state.plotIndex or 1)
 end
 
-local function refreshDisruptionBanner()
-	if not disruptionBanner or not disruptionTextLabel or not disruptionFixBtn then
-		return
-	end
-	local activeList = ClientState.getActiveDisruptions()
-	local top = activeList[1]
-	activeTopDisruption = top
-
-	if top then
-		local extraCount = #activeList - 1
-		local suffix = if extraCount > 0 then string.format(" (+%d lainnya)", extraCount) else ""
-		local counterTag = if top.kind == "PC_STALLED" or top.kind == "PRINTER_JAMMED"
-			then string.format(" (Loket %d)", top.counterIndex)
-			else ""
-		local tapTag = if top.tapsRequired and top.tapsRequired > 1
-			then string.format(" [%d/%d]", top.tapsDone or 0, top.tapsRequired)
-			else ""
-		disruptionTextLabel.Text = string.format("⚠ %s%s%s!%s", string.upper(top.label), counterTag, tapTag, suffix)
-
-		if top.kind == "MCB_JEGLEK" then
-			disruptionFixBtn.Text = "NAIKKAN MCB!"
-		elseif top.kind == "ROUTER_DOWN" then
-			disruptionFixBtn.Text = "RESET ROUTER!"
-		elseif top.kind == "PRINTER_JAMMED" then
-			disruptionFixBtn.Text = if tapTag ~= "" then ("BERESKAN " .. tapTag) else "BERESKAN!"
-		else
-			disruptionFixBtn.Text = if tapTag ~= "" then ("PERBAIKI " .. tapTag) else "ATASI GANGGUAN!"
-		end
-
-		shouldShowDisruptionBanner = true
-	else
-		shouldShowDisruptionBanner = false
-	end
-	layoutTopCenterStack()
-end
-
-local function refreshObjective()
-	if not objectiveLabel or not objectiveFrame or not serveBtn then
-		return
-	end
-	local state = ClientState.getState()
-	local cust = ClientState.getMyCounterCustomer(1)
-	local gangLabel = getAssignedGangLabel(state)
-	local loketTitle = getDisplayLoketTitle(state)
-
-	local hasReady = cust ~= nil
-		and (
-			cust.state == "WAITING_INPUT"
-			or cust.state == "PC_STALLED"
-			or cust.state == "AWAITING_PAYMENT"
-			or cust.state == "CASH_HANDLING"
-			or cust.state == "QRIS_CONFIRM"
-			or cust.state == "READY_TO_PRINT"
-			or cust.state == "PRINTER_JAMMED"
-			or cust.state == "READY_HANDOVER"
-		)
-
-	if state.restMode == true then
-		serveBtn.BackgroundColor3 = Theme.Colors.DangerSoft
-		serveBtn.TextColor3 = Theme.Colors.Danger
-		serveBtn.Text = "LOKET\nTUTUP"
-	elseif hasReady and cust then
-		if isAtCashierZone then
-			serveBtn.BackgroundColor3 = Theme.Colors.Primary
-			serveBtn.TextColor3 = Theme.Colors.TextInverse
-			serveBtn.Text = "LAYANI\nLOKET 1"
-		else
-			serveBtn.BackgroundColor3 = Theme.Colors.GoldSoft
-			serveBtn.TextColor3 = Theme.Colors.GoldText
-			serveBtn.Text = "KE MEJA\nKASIR"
-		end
-	else
-		serveBtn.BackgroundColor3 = Theme.Colors.SurfaceWhite
-		serveBtn.TextColor3 = Theme.Colors.TextMuted
-		serveBtn.Text = "LOKET 1\n(Tunggu)"
-	end
-
-	if state.restMode == true then
-		objectiveLabel.Text = "Loket sedang TUTUP (bebas penalti reputasi) — bebas keliling kampung atau tap 'BUKA LOKET' kapan saja!"
-		objectiveFrame.BackgroundColor3 = Theme.Colors.DangerSoft
-		objectiveLabel.TextColor3 = Theme.Colors.Danger
-	elseif state.upgrades.sign_level == 0 and state.cash >= 4000 then
-		objectiveLabel.Text = "Saldo cukup! Tap 'TOKO & UPGRADE' untuk pasang Spanduk Baru (Rp4.000)!"
-		objectiveFrame.BackgroundColor3 = Theme.Colors.GoldSoft
-		objectiveLabel.TextColor3 = Theme.Colors.GoldText
-	elseif cust and (cust.state == "WAITING_INPUT" or cust.state == "PC_STALLED") then
-		if isAtCashierZone then
-			objectiveLabel.Text = string.format(
-				"%s menunggu di Loket 1 — tekan [E] atau tap 'LAYANI LOKET 1'!",
-				cust.displayName
-			)
-			objectiveFrame.BackgroundColor3 = Theme.Colors.PrimarySoft
-			objectiveLabel.TextColor3 = Theme.Colors.PrimaryDark
-		else
-			objectiveLabel.Text = string.format(
-				"%s menunggu! Jalan ke %s (%s) dan berdiri di belakang meja kasir.",
-				cust.displayName,
-				loketTitle,
-				gangLabel
-			)
-			objectiveFrame.BackgroundColor3 = Theme.Colors.GoldSoft
-			objectiveLabel.TextColor3 = Theme.Colors.GoldText
-		end
-	elseif cust and (cust.state == "CASH_HANDLING" or cust.state == "AWAITING_PAYMENT" or cust.state == "QRIS_CONFIRM") then
-		objectiveLabel.Text = "Selesaikan pembayaran Tunai / QRIS di drawer kasir bawah."
-		objectiveFrame.BackgroundColor3 = Theme.Colors.PrimarySoft
-		objectiveLabel.TextColor3 = Theme.Colors.PrimaryDark
-	elseif cust and (cust.state == "READY_TO_PRINT" or cust.state == "PRINTER_JAMMED" or cust.state == "READY_HANDOVER") then
-		objectiveLabel.Text = "Cetak struk Dot Matrix lalu serahkan ke pelanggan!"
-		objectiveFrame.BackgroundColor3 = Theme.Colors.PrimarySoft
-		objectiveLabel.TextColor3 = Theme.Colors.PrimaryDark
-	elseif isSmallChangeLow(state) then
-		objectiveLabel.Text = "Kembalian kecil menipis! Jalan ke Tukang Parkir / Minimarket untuk tukar uang."
-		objectiveFrame.BackgroundColor3 = Theme.Colors.WarnSoft
-		objectiveLabel.TextColor3 = Theme.Colors.GoldText
-	elseif state.tutorialsCompleted == 0 then
-		if isAtCashierZone then
-			objectiveLabel.Text = "Pelanggan pertama segera tiba di loketmu — siap di meja kasir!"
-		else
-			objectiveLabel.Text = string.format(
-				"Ikuti rambu arah menuju %s kamu di mulut %s!",
-				loketTitle,
-				gangLabel
-			)
-		end
-		objectiveFrame.BackgroundColor3 = Theme.Colors.Surface
-		objectiveLabel.TextColor3 = Theme.Colors.TextMain
-	else
-		objectiveLabel.Text = string.format(
-			"%s (%s) aktif • Layani warga & kumpulkan komisi!",
-			loketTitle,
-			gangLabel
-		)
-		objectiveFrame.BackgroundColor3 = Theme.Colors.Surface
-		objectiveLabel.TextColor3 = Theme.Colors.TextMain
-	end
-end
-
-local function formatMMSS(seconds: number): string
-	local clamped = math.max(0, math.floor(seconds))
-	local mins = math.floor(clamped / 60)
-	local secs = clamped % 60
-	return string.format("%02d:%02d", mins, secs)
-end
-
-local function resolveEventTheme(eventId: string): (Color3, Color3, Color3, string)
-	local lower = string.lower(eventId)
-	if lower == "mati_lampu_massal" then
-		return Theme.Colors.DangerSoft, Theme.Colors.Danger, Theme.Colors.Danger, "⚡ "
-	elseif lower == "awal_bulan" then
-		return Theme.Colors.PrimarySoft, Theme.Colors.Primary, Theme.Colors.PrimaryDark, "★ "
-	elseif lower == "tanggal_tua" then
-		return Theme.Colors.WarnSoft, Theme.Colors.Warn, Theme.Colors.GoldText, "● "
-	elseif lower == "jumat_berkah" then
-		return Theme.Colors.GoldSoft, Theme.Colors.Gold, Theme.Colors.GoldText, "★ "
-	end
-	return Theme.Colors.GoldSoft, Theme.Colors.Gold, Theme.Colors.GoldText, "★ "
-end
-
-local function refreshEventAndBoostStrip(allowCue: boolean?)
-	local activeEvent = ClientState.getActiveEvent()
-	local boostSec = ClientState.getBoostRemainingSec()
-
-	if seasonalEventPill and seasonalEventLabel then
-		if activeEvent then
-			local bgCol, strokeCol, txtCol, icon = resolveEventTheme(activeEvent.id)
-			seasonalEventPill.BackgroundColor3 = bgCol
-			if seasonalEventStroke then
-				seasonalEventStroke.Color = strokeCol
-			end
-			seasonalEventLabel.TextColor3 = txtCol
-			if activeEvent.remainingSec > 0 then
-				seasonalEventLabel.Text = string.format(
-					"%sEvent: %s (%s)",
-					icon,
-					activeEvent.displayName,
-					formatMMSS(activeEvent.remainingSec)
-				)
-			else
-				seasonalEventLabel.Text = string.format("%sEvent: %s", icon, activeEvent.displayName)
-			end
-			seasonalEventPill.Visible = true
-			if allowCue and lastAnnouncedEventId ~= activeEvent.id then
-				lastAnnouncedEventId = activeEvent.id
-				AudioController.play("seasonal_event")
-			end
-		else
-			seasonalEventPill.Visible = false
-			lastAnnouncedEventId = nil
-		end
-	end
-
-	if boostPill and boostLabel then
-		if boostSec > 0 then
-			boostLabel.Text = string.format("⚡ 2x Komisi Boost (%s)", formatMMSS(boostSec))
-			boostPill.Visible = true
-			if allowCue and not wasBoostActive then
-				wasBoostActive = true
-				AudioController.play("boost_start")
-			end
-		else
-			boostPill.Visible = false
-			wasBoostActive = false
-		end
-	end
-
-	layoutTopCenterStack()
-end
-
-local function refreshTopBarM2(state: ClientState.SyncedState)
-	-- 1. Pill Jam Kampung (hindari karakter bulan/senja yang rawan tofu box di beberapa font OS)
-	if clockLabel and clockPill then
-		local rawTime = state.dayTimeLabel or "08:00 • Pagi"
-		local lower = string.lower(rawTime)
-		local icon = "☀ "
-		if string.find(lower, "malam", 1, true) then
-			icon = "★ "
-			clockPill.BackgroundColor3 = Color3.fromRGB(36, 46, 62)
-			clockLabel.TextColor3 = Color3.fromRGB(246, 236, 198)
-		elseif string.find(lower, "sore", 1, true) or string.find(lower, "senja", 1, true) then
-			icon = "☀ "
-			clockPill.BackgroundColor3 = Theme.Colors.WarnSoft
-			clockLabel.TextColor3 = Theme.Colors.GoldText
-		else
-			clockPill.BackgroundColor3 = Theme.Colors.Surface
-			clockLabel.TextColor3 = Theme.Colors.TextMain
-		end
-		clockLabel.Text = icon .. rawTime
-	end
-
-	-- 2. Ticker Info Warga Hari Ini
-	if surgeLabel and surgePill then
-		local ticker = ClientState.getSurgeTickerText()
-		surgeLabel.Text = ticker
-		local rawSurge = state.surgeInfo
-		local multVal = if typeof(rawSurge) == "table"
-			then (tonumber((rawSurge :: any).commissionMult) or tonumber((rawSurge :: any).commissionMultiplier) or tonumber((rawSurge :: any).multiplier) or 1)
-			else 1
-		local hasSurge = multVal > 1.01
-		surgePill.BackgroundColor3 = if hasSurge then Theme.Colors.GoldSoft else Theme.Colors.SurfaceWhite
-		surgeLabel.TextColor3 = if hasSurge then Theme.Colors.GoldText else Theme.Colors.PrimaryDark
-	end
-
-	-- 3. Badge Status BUKA / TUTUP & Tombol Grid Toggle Loket
-	local resting = state.restMode == true
-	if restBadge then
-		if resting then
-			restBadge.BackgroundColor3 = Theme.Colors.Danger
-			restBadge.Text = "■ TUTUP"
-			restBadge.TextColor3 = Theme.Colors.TextInverse
-		else
-			restBadge.BackgroundColor3 = Theme.Colors.Primary
-			restBadge.Text = "● BUKA"
-			restBadge.TextColor3 = Theme.Colors.TextInverse
-		end
-	end
-	if toggleLoketBtn then
-		if resting then
-			toggleLoketBtn.BackgroundColor3 = Theme.Colors.Primary
-			toggleLoketBtn.TextColor3 = Theme.Colors.TextInverse
-			toggleLoketBtn.Text = "BUKA\nLOKET"
-			if toggleLoketStroke then
-				toggleLoketStroke.Color = Theme.Colors.PrimaryDark
-			end
-		else
-			toggleLoketBtn.BackgroundColor3 = Theme.Colors.WarnSoft
-			toggleLoketBtn.TextColor3 = Theme.Colors.Danger
-			toggleLoketBtn.Text = "TUTUP\nLOKET"
-			if toggleLoketStroke then
-				toggleLoketStroke.Color = Theme.Colors.Danger
-			end
-		end
-	end
-
-	-- 4. Sub-row Event Musiman & 2x Komisi Boost + Banner Gangguan Aktif
-	refreshEventAndBoostStrip(true)
-	refreshDisruptionBanner()
-end
-
-local function formatOfflineDuration(seconds: number): string
-	local sec = math.max(60, math.floor(seconds))
-	local hours = math.floor(sec / 3600)
-	local mins = math.floor((sec % 3600) / 60)
-	if hours > 0 and mins > 0 then
-		return string.format("%d jam %d mnt", hours, mins)
-	elseif hours > 0 then
-		return string.format("%d jam", hours)
-	end
-	return string.format("%d menit", math.max(1, mins))
-end
-
-local function getShortRebirthBadge(rebirthCount: number, rebirthTitle: string): string
-	if rebirthCount <= 0 then
-		return "Lv.0 Pemula"
-	end
-	local shortWord = string.gsub(rebirthTitle, "^Juragan%s+", "")
-	return string.format("Lv.%d %s", rebirthCount, shortWord)
-end
-
-function HUDController.showOfflineEarningsBanner(amount: number, offlineSeconds: number)
-	if not offlineBanner or not offlineSubLabel or amount <= 0 then
-		return
-	end
-	offlineDismissToken += 1
-	local myToken = offlineDismissToken
-
-	local durText = formatOfflineDuration(offlineSeconds)
-	offlineSubLabel.Text = string.format(
-		"Kasirmu setor +%s selama kamu offline (%s)!",
-		FormatUtil.formatRupiah(amount),
-		durText
-	)
-	shouldShowOfflineBanner = true
-	layoutTopCenterStack()
-	AudioController.play("sfx_coin_reward")
-
-	task.delay(9.5, function()
-		if offlineDismissToken == myToken and offlineBanner then
-			shouldShowOfflineBanner = false
-			layoutTopCenterStack()
-		end
-	end)
-end
-
-local function refreshHUD(state: ClientState.SyncedState)
-	if cashLabel then
-		cashLabel.Text = FormatUtil.formatRupiah(state.cash)
-	end
-	if repLabel then
-		local rCount = ClientState.getRebirthCount()
-		local rMult = ClientState.getRebirthMultiplier()
-		if rCount > 0 then
-			repLabel.Text = string.format("★ Rep %d • ×%.2f", state.reputation, rMult)
-		else
-			repLabel.Text = "★ Reputasi " .. tostring(state.reputation)
-		end
-	end
-	if plotNumberTag then
-		plotNumberTag.Text = "LOKET #" .. tostring(state.plotIndex or 1)
-	end
-	if plotBadgeLabel and plotBadgePill then
-		local gangUpper = string.upper(getAssignedGangLabel(state))
-		local customName = state.loketName
-		if typeof(customName) == "string" and customName ~= "" then
-			plotBadgeLabel.Text = string.upper(customName) .. " • " .. gangUpper
-			plotBadgePill.BackgroundColor3 = Theme.Colors.PrimarySoft
-			plotBadgeLabel.TextColor3 = Theme.Colors.PrimaryDark
-		else
-			plotBadgeLabel.Text = "PILIH NAMA • " .. gangUpper
-			plotBadgePill.BackgroundColor3 = Theme.Colors.GoldSoft
-			plotBadgeLabel.TextColor3 = Theme.Colors.GoldText
-		end
-	end
-	if sfxAudioBtn then
-		sfxAudioBtn.Text = if state.settings.sfxMuted then "SFX: OFF" else "SFX: ON"
-		sfxAudioBtn.BackgroundColor3 = if state.settings.sfxMuted then Theme.Colors.SurfaceSubtle else Theme.Colors.SurfaceWhite
-		sfxAudioBtn.TextColor3 = if state.settings.sfxMuted then Theme.Colors.TextMuted else Theme.Colors.TextMain
-	end
-	if bgmAudioBtn then
-		bgmAudioBtn.Text = if state.settings.musicMuted then "Musik: OFF" else "Musik: ON"
-		bgmAudioBtn.BackgroundColor3 = if state.settings.musicMuted then Theme.Colors.SurfaceSubtle else Theme.Colors.SurfaceWhite
-		bgmAudioBtn.TextColor3 = if state.settings.musicMuted then Theme.Colors.TextMuted else Theme.Colors.PrimaryDark
-	end
-	if upgradeDot then
-		upgradeDot.Visible = canAffordAnyUpgrade(state)
-	end
-	if questClaimableDot then
-		questClaimableDot.Visible = ClientState.hasAnyClaimableQuestOrDaily()
-	end
-	if rebirthBtn and rebirthReadyDot then
-		local rCount = ClientState.getRebirthCount()
-		local rTitle = ClientState.getRebirthTitle()
-		local ready = ClientState.canAffordRebirth()
-		rebirthBtn.Text = "REBIRTH\n" .. getShortRebirthBadge(rCount, rTitle)
-		rebirthReadyDot.Visible = ready
-		if ready then
-			rebirthBtn.BackgroundColor3 = Theme.Colors.GoldSoft
-			rebirthBtn.TextColor3 = Theme.Colors.GoldText
-		else
-			rebirthBtn.BackgroundColor3 = Theme.Colors.SurfaceWhite
-			rebirthBtn.TextColor3 = Theme.Colors.TextMain
-		end
-	end
-
-	-- Tampilkan Offline Earnings Welcome Banner non-intrusif sekali per payload login
-	local offInfo = ClientState.getOfflineEarningsInfo()
-	if offInfo and offInfo.amount > 0 then
-		local dedupKey = tostring(offInfo.amount) .. "_" .. tostring(offInfo.offlineSeconds)
-		if lastOfflineBannerKey ~= dedupKey then
-			lastOfflineBannerKey = dedupKey
-			HUDController.showOfflineEarningsBanner(offInfo.amount, offInfo.offlineSeconds)
-		end
-	end
-
-	-- Badge Ambil Komisi Pegawai bila employeeTrayCash > 0 & LeftDock terlihat
-	if collectTrayBtn then
-		local trayCash = ClientState.getEmployeeTrayCash()
-		local dockVisible = if leftDock then leftDock.Visible else true
-		collectTrayBtn.Visible = dockVisible and (trayCash > 0)
-		if trayCash > 0 then
-			collectTrayBtn.Text = "KOMISI PEGAWAI +" .. FormatUtil.formatShortRupiah(trayCash)
-		end
-	end
-
-	refreshTopBarM2(state)
-	refreshObjective()
+local function cleanHudCopy(raw: string): string
+	local s = string.gsub(raw, "—", "-")
+	s = string.gsub(s, "–", "-")
+	s = string.gsub(s, "%s*%(%+%d+%%[^%)]*%)", "")
+	s = string.gsub(s, "%s*%(%-%d+%s*Reputasi%)", "")
+	s = string.gsub(s, "%s*%(Rp0[^%)]*%)", "")
+	s = string.gsub(s, "%s%s+", " ")
+	return s
 end
 
 function HUDController.showToast(level: string, text: string)
-	if not toastContainer then
+	announce(level, cleanHudCopy(text), 3.4)
+end
+
+function HUDController.showOfflineEarningsBanner(amount: number, offlineSeconds: number)
+	if amount <= 0 then
 		return
 	end
-	local existing = {}
-	for _, child in ipairs(toastContainer:GetChildren()) do
-		if child:IsA("Frame") then
-			table.insert(existing, child)
-		end
-	end
-	if #existing >= 2 then
-		existing[1]:Destroy()
-	end
-
-	local accent = Theme.Colors.Primary
-	local bgColor = Theme.Colors.SurfaceWhite
-	if level == "error" then
-		accent = Theme.Colors.Danger
-		bgColor = Theme.Colors.DangerSoft
-	elseif level == "warn" then
-		accent = Theme.Colors.Warn
-		bgColor = Theme.Colors.WarnSoft
-	elseif level == "success" then
-		accent = Theme.Colors.Primary
-		bgColor = Theme.Colors.PrimarySoft
-	end
-
-	local pill = Instance.new("Frame")
-	pill.Name = "ToastPill"
-	pill.Size = UDim2.new(1, 0, 0, 38)
-	pill.BackgroundColor3 = bgColor
-	pill.BorderSizePixel = 0
-	pill.Parent = toastContainer
-	Theme.addCorner(pill, 10)
-	Theme.addStroke(pill, accent, 1.5)
-
-	local stripe = Instance.new("Frame")
-	stripe.Size = UDim2.new(0, 6, 1, -10)
-	stripe.Position = UDim2.new(0, 6, 0, 5)
-	stripe.BackgroundColor3 = accent
-	stripe.BorderSizePixel = 0
-	stripe.Parent = pill
-	Theme.addCorner(stripe, 3)
-
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(1, -24, 1, 0)
-	lbl.Position = UDim2.new(0, 18, 0, 0)
-	lbl.BackgroundTransparency = 1
-	lbl.AutoLocalize = false
-	lbl.RichText = false
-	lbl.Text = text
-	lbl.TextColor3 = Theme.Colors.TextMain
-	lbl.Font = Theme.Fonts.SemiBold
-	lbl.TextSize = 13
-	lbl.TextWrapped = true
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.Parent = pill
-
-	task.delay(3.4, function()
-		if not pill.Parent then
-			return
-		end
-		local fade = TweenService:Create(pill, TweenInfo.new(0.25), { BackgroundTransparency = 1 })
-		fade:Play()
-		task.delay(0.26, function()
-			if pill.Parent then
-				pill:Destroy()
-			end
-		end)
-	end)
+	local duration = math.max(1, math.floor(offlineSeconds / 60))
+	announce(
+		"success",
+		string.format("Setoran pegawai saat kamu pergi (%d menit)   +%s", duration, FormatUtil.formatRupiah(amount)),
+		7
+	)
+	AudioController.play("sfx_coin_reward")
 end
 
 function HUDController.setAtCashierZone(inZone: boolean)
@@ -968,814 +342,839 @@ function HUDController.setAtCashierZone(inZone: boolean)
 	refreshObjective()
 end
 
-function HUDController.init(): ScreenGui
-	local player = Players.LocalPlayer
-	local playerGui = player:WaitForChild("PlayerGui") :: PlayerGui
+local function block(parent: Instance, name: string, color: Color3?, radius: number?): Frame
+	local f = Instance.new("Frame")
+	f.Name = name
+	f.BackgroundTransparency = if color then 0 else 1
+	f.BackgroundColor3 = color or C.Surface
+	f.BorderSizePixel = 0
+	if radius then
+		Theme.addCorner(f, radius)
+	end
+	f.Parent = parent
+	return f
+end
 
-	-- Kunci lanskap di HP & matikan hotbar Backpack default agar tombol angka 1-9,0 bebas untuk kasir IDPEL
-	pcall(function()
-		StarterGui.ScreenOrientation = Enum.ScreenOrientation.LandscapeSensor
-		playerGui.ScreenOrientation = Enum.ScreenOrientation.LandscapeSensor
-		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, false)
+local function label(parent: Instance, name: string, font: Enum.Font, size: number, ink: Color3): TextLabel
+	local t = Instance.new("TextLabel")
+	t.Name = name
+	t.Text = ""
+	t.TextSize = size
+	t.Font = font
+	t.TextColor3 = ink
+	t.AutoLocalize = false
+	t.BackgroundTransparency = 1
+	t.TextXAlignment = Enum.TextXAlignment.Left
+	t.TextTruncate = Enum.TextTruncate.AtEnd
+	t.Parent = parent
+	return t
+end
+
+local function place(obj: GuiObject, x: number, y: number, width: number, height: number)
+	obj.Position = offset(x, y)
+	obj.Size = offset(width, height)
+end
+
+local function key(parent: Instance, name: string, title: string, color: Color3, ink: Color3, action: () -> ()): TextButton
+	local b = Theme.createButton({
+		Name = name,
+		Text = title,
+		TextSize = 16,
+		BgColor = color,
+		TextColor = ink,
+		Size = offset(100, 48),
+		Radius = 10,
+		Parent = parent,
+	})
+	Theme.addStroke(b, C.TextMain, 1.5)
+	b.Activated:Connect(action)
+	return b
+end
+
+local function badge(parent: GuiObject): Frame
+	local dot = block(parent, "Siap", C.Danger, 6)
+	dot.Visible = false
+	dot.Size = offset(11, 11)
+	dot.Position = UDim2.new(1, -10, 0, -2)
+	Theme.addStroke(dot, C.SurfaceWhite, 2)
+	return dot
+end
+
+-- Tween berhenti sendiri. StateSync lain tidak mengulang hitungan yang sama.
+local function counter(parent: GuiObject, money: TextLabel)
+	local n = Instance.new("NumberValue")
+	n.Name = "SaldoBerjalan"
+	n.Parent = parent
+	local last: number? = nil
+	local active: Tween?
+	local function draw()
+		local amount = math.round(n.Value)
+		money.Text = if amount >= 1000000 and money.AbsoluteSize.X < 160
+			then FormatUtil.formatShortRupiah(amount)
+			else FormatUtil.formatRupiah(amount)
+	end
+	n.Changed:Connect(draw)
+	money:GetPropertyChangedSignal("AbsoluteSize"):Connect(draw)
+	return function(amount: number)
+		if amount == last then
+			return
+		end
+		if active then
+			active:Cancel()
+		end
+		if last == nil or GuiService.ReducedMotionEnabled then
+			n.Value = amount
+			draw()
+		else
+			money.TextColor3 = if amount > last then C.Gold else C.DangerSoft
+			TweenService:Create(money, TweenInfo.new(0.65), { TextColor3 = C.TextInverse }):Play()
+			local tw = TweenService:Create(n, TweenInfo.new(0.48, Enum.EasingStyle.Cubic), { Value = amount })
+			active = tw
+			tw:Play()
+		end
+		last = amount
+	end
+end
+
+local function makeMenu(root: Frame, close: () -> ())
+	local pane = block(root, "Pengaturan", C.Surface, 13)
+	pane.Size = offset(446, 260)
+	pane.AnchorPoint = Vector2.new(0.5, 0.5)
+	pane.Active = true
+	pane.Visible = false
+	pane.ZIndex = 25
+	Theme.attachModalScale(pane, { baseWidth = 446, baseHeight = 260 })
+	Theme.addStroke(pane, C.TextMain, 2)
+	local title = label(pane, "MenuTitle", F.Heading, 19, C.PrimaryDark)
+	place(title, 15, 6, 370, 24)
+	title.Text = "KELOLA LOKET"
+	local summary = label(pane, "MenuSaldo", F.SemiBold, 14, C.TextMain)
+	place(summary, 15, 29, 370, 22)
+	local exit = key(pane, "CloseSettingsBtn", "X", C.PrimaryDark, C.TextInverse, close)
+	place(exit, 392, 7, 44, 44)
+
+	local toggles: { [string]: TextButton } = {}
+	local function toggle(column: number, row: number, name: string, field: string, caption: string)
+		local b = key(pane, name, "", C.SurfaceWhite, C.PrimaryDark, function()
+			if field == "musicMuted" or field == "sfxMuted" then
+				local settings = ClientState.getState().settings
+				local nextMuted = if field == "musicMuted" then not settings.musicMuted else not settings.sfxMuted
+				AudioController.applySettings({
+					musicMuted = if field == "musicMuted" then nextMuted else settings.musicMuted,
+					sfxMuted = if field == "sfxMuted" then nextMuted else settings.sfxMuted,
+				})
+				ClientState.fireServer(RemotesContract.ClientToServer.RequestUpdateSettings, field, nextMuted)
+			else
+				player:SetAttribute(field, player:GetAttribute(field) ~= true)
+			end
+		end)
+		place(b, 12 + column * 216, 56 + row * 50, 205, 44)
+		b:SetAttribute("Caption", caption)
+		b.TextSize = 15
+		toggles[field] = b
+	end
+	toggle(0, 0, "MusicToggleBtn", "musicMuted", "Musik")
+	toggle(1, 0, "AudioToggleBtn", "sfxMuted", "Tombol & kasir")
+	toggle(0, 1, "AmbienceToggleBtn", "KampungAmbienceMuted", "Suara kampung")
+	toggle(1, 1, "WeatherToggleBtn", "KampungEffectsOff", "Efek cuaca")
+	toggle(0, 2, "CameraToggleBtn", "KasirTanpaGerak", "Gerakan kamera kasir")
+	place(toggles.KasirTanpaGerak,12,156,421,44)
+	local rename = key(pane, "RenameLoketBtn", "Ubah nama", C.Gold, C.TextMain, function()
+		close()
+		if onRenameRequested then
+			onRenameRequested()
+		end
 	end)
+	place(rename, 12, 206, 205, 44)
+	local prestige = key(pane, "RebirthMenuBtn", "", C.PrimaryDark, C.TextInverse, function()
+		close()
+		if onRebirthRequested then
+			onRebirthRequested()
+		end
+	end)
+	place(prestige, 228, 206, 205, 44)
+	local ready = badge(prestige)
 
+	local function refresh()
+		local state = ClientState.getState()
+		summary.Text = getDisplayLoketTitle(state)
+			.. "  /  "
+			.. getAssignedGangLabel(state)
+			.. "  /  "
+			.. FormatUtil.formatRupiah(state.cash)
+		prestige.Text = if state.rebirthCount > 0
+			then ("Buka Cabang (" .. tostring(state.rebirthCount) .. "x)")
+			else "Buka Cabang"
+		ready.Visible = ClientState.canAffordRebirth()
+		for field, b in toggles do
+			local off = if field == "musicMuted"
+				then state.settings.musicMuted
+				elseif field == "sfxMuted" then state.settings.sfxMuted
+				else player:GetAttribute(field) == true
+			b.Text = tostring(b:GetAttribute("Caption")) .. (if off then "   MATI" else "   NYALA")
+			b.BackgroundColor3 = if off then C.SurfaceSubtle else C.PrimarySoft
+			b.TextColor3 = if off then C.TextMuted else C.PrimaryDark
+		end
+	end
+	player:GetAttributeChangedSignal("KampungAmbienceMuted"):Connect(refresh)
+	player:GetAttributeChangedSignal("KampungEffectsOff"):Connect(refresh)
+	player:GetAttributeChangedSignal("KasirTanpaGerak"):Connect(refresh)
+	return pane, refresh
+end
+
+function HUDController.init(): ScreenGui
+	if screenGui then
+		return screenGui
+	end
+	local playerGui = player:WaitForChild("PlayerGui") :: PlayerGui
+	playerGui.ScreenOrientation = Enum.ScreenOrientation.LandscapeSensor
+	StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, false)
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "PPOB_MainHUD"
 	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = false
 	gui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
 	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	gui.Parent = playerGui
 	screenGui = gui
 
-	local root = Instance.new("Frame")
-	root.Name = "HUDRoot"
+	local root = block(gui, "HUDRoot")
 	root.Size = UDim2.fromScale(1, 1)
-	root.BackgroundTransparency = 1
-	root.Parent = gui
-	hudRootRef = root
-	Theme.attachResponsiveScale(root)
+	local surface = block(root, "PapanLoket")
+	surface.Size = UDim2.fromScale(1, 1)
+	local shade = block(root, "LatarMenu", C.OverlayBackdrop)
+	shade.Size = UDim2.fromScale(1, 1)
+	shade.BackgroundTransparency = 0.54
+	shade.Active = true
+	shade.Visible = false
+	shade.ZIndex = 10
+	local compact = false
 
-	-- =========================================================================
-	-- 1. Top-Left Card: Identitas Loket, Saldo Komisi & Reputasi (264x98)
-	-- =========================================================================
-	local statsCard = Instance.new("Frame")
-	statsCard.Name = "StatsCard"
-	statsCard.Size = UDim2.fromOffset(264, 98)
-	statsCard.Position = UDim2.new(0.014, 0, 0, 10)
-	statsCard.BackgroundColor3 = Theme.Colors.Surface
-	statsCard.BorderSizePixel = 0
-	statsCard.Parent = root
-	Theme.addCorner(statsCard, 14)
-	Theme.addStroke(statsCard, Theme.Colors.Border, 1.5)
-	Theme.addPadding(statsCard, 8, 8, 11, 11)
+	-- Papan saldo dengan dompet kuning dan label nama yang bisa disentuh.
+	local wallet = key(surface, "StatsCard", "", C.PrimaryDark, C.TextInverse, function()
+		if onRenameRequested then
+			onRenameRequested()
+		end
+	end)
+	local purse = Ink.draw(wallet, "saldo", 33, offset(26, 40))
+	local pencil = Ink.draw(wallet, "tulis", 15, offset(220, 17))
+	local name = label(wallet, "PlotBadge", F.Heading, 13, C.Gold)
+	local cash = label(wallet, "CashValue", F.Heading, 26, C.TextInverse)
+	local countCash = counter(wallet, cash)
+	local rep = label(wallet, "ReputationValue", F.SemiBold, 14, C.PrimarySoft)
 
-	local badgePill = Instance.new("TextButton")
-	badgePill.Name = "PlotBadgePill"
-	badgePill.Size = UDim2.new(1, 0, 0, 26)
-	badgePill.BackgroundColor3 = Theme.Colors.GoldSoft
-	badgePill.Text = ""
-	badgePill.AutoButtonColor = true
-	badgePill.BorderSizePixel = 0
-	badgePill.Parent = statsCard
-	Theme.addCorner(badgePill, 6)
-	Theme.addPadding(badgePill, 0, 0, 8, 8)
-	badgePill.MouseButton1Click:Connect(triggerRenameModal)
-	plotBadgePill = badgePill
+	-- Pita Saldo Deposit PPOB & Pita Kasir Ngantuk di kolom kiri bawah StatsCard
+	local depositChip = label(surface, "DepositChip", F.Heading, 14, C.PrimaryDark)
+	depositChip.BackgroundColor3 = C.SurfaceWhite
+	depositChip.BackgroundTransparency = 0
+	depositChip.TextXAlignment = Enum.TextXAlignment.Center
+	Theme.addCorner(depositChip, 7)
+	local depositChipStroke = Theme.addStroke(depositChip, C.PrimaryDark, 1.4)
 
-	local badgeLbl = Instance.new("TextLabel")
-	badgeLbl.Name = "PlotBadge"
-	badgeLbl.Size = UDim2.fromScale(1, 1)
-	badgeLbl.BackgroundTransparency = 1
-	badgeLbl.AutoLocalize = false
-	badgeLbl.RichText = false
-	badgeLbl.Text = "PILIH NAMA • KAMPUNG"
-	badgeLbl.TextColor3 = Theme.Colors.GoldText
-	badgeLbl.Font = Theme.Fonts.Heading
-	badgeLbl.TextSize = 12
-	badgeLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	badgeLbl.TextXAlignment = Enum.TextXAlignment.Left
-	badgeLbl.Parent = badgePill
-	plotBadgeLabel = badgeLbl
+	local tiredBadge = label(surface, "TiredBadge", F.Heading, 14, C.TextMain)
+	tiredBadge.BackgroundColor3 = C.WarnSoft
+	tiredBadge.BackgroundTransparency = 0
+	tiredBadge.TextXAlignment = Enum.TextXAlignment.Center
+	tiredBadge.Visible = false
+	Theme.addCorner(tiredBadge, 7)
+	local tiredBadgeStroke = Theme.addStroke(tiredBadge, C.Danger, 1.4)
 
-	local topRow = Instance.new("Frame")
-	topRow.Size = UDim2.new(1, 0, 0, 16)
-	topRow.Position = UDim2.new(0, 0, 0, 28)
-	topRow.BackgroundTransparency = 1
-	topRow.Parent = statsCard
+	local function refreshStatusPills()
+		local lowDep = curDepositBalance < 50000
+		local critDep = curDepositBalance < 15000
+		depositChip.BackgroundColor3 = if critDep then C.DangerSoft elseif lowDep then C.WarnSoft else C.SurfaceWhite
+		depositChip.TextColor3 = if lowDep then C.Danger else C.PrimaryDark
+		depositChipStroke.Color = if lowDep then C.Danger else C.PrimaryDark
+		if compact then
+			local prefix = if lowDep then "! Dep " else "Dep "
+			depositChip.Text = prefix .. FormatUtil.formatShortRupiah(curDepositBalance)
+		else
+			local prefix = if lowDep then "! Deposit: " else "Deposit: "
+			depositChip.Text = prefix
+				.. (if curDepositBalance >= 1000000
+					then FormatUtil.formatShortRupiah(curDepositBalance)
+					else FormatUtil.formatRupiah(curDepositBalance))
+		end
 
-	local titleLbl = Instance.new("TextLabel")
-	titleLbl.Size = UDim2.new(0.56, 0, 1, 0)
-	titleLbl.BackgroundTransparency = 1
-	titleLbl.Text = "SALDO KOMISI"
-	titleLbl.TextColor3 = Theme.Colors.TextMuted
-	titleLbl.Font = Theme.Fonts.Heading
-	titleLbl.TextSize = 11
-	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-	titleLbl.Parent = topRow
+		local showTired = (not isTransactionDrawerOpen and chatClose == nil) and curTiredLevel > 0
+		tiredBadge.Visible = showTired
+		tiredBadge.BackgroundColor3 = if curTiredLevel >= 2 then C.DangerSoft else C.WarnSoft
+		tiredBadge.TextColor3 = if curTiredLevel >= 2 then C.Danger else C.TextMain
+		tiredBadgeStroke.Color = if curTiredLevel >= 2 then C.Danger else C.Warn
+		local tightW = gui.AbsoluteSize.X > 0 and gui.AbsoluteSize.X < 625
+		tiredBadge.Text = if tightW
+			then "Mata Berat!"
+			elseif compact then "Ngantuk, Tidur"
+			else "Mata Berat, Istirahat Dulu"
+	end
 
-	local numTag = Instance.new("TextLabel")
-	numTag.Name = "PlotNumberTag"
-	numTag.Size = UDim2.new(0.44, 0, 1, 0)
-	numTag.Position = UDim2.new(0.56, 0, 0, 0)
-	numTag.BackgroundTransparency = 1
-	numTag.Text = "LOKET #1"
-	numTag.TextColor3 = Theme.Colors.TextMuted
-	numTag.Font = Theme.Fonts.Heading
-	numTag.TextSize = 13
-	numTag.TextXAlignment = Enum.TextXAlignment.Right
-	numTag.Parent = topRow
-	plotNumberTag = numTag
+	-- Sobekan nomor antrean. Garis putus dan lubang kertas dipakai sebagai
+	-- pemisah tutup loket, nomor langkah, serta arah tujuan.
+	local ticket = block(surface, "ObjectivePill", C.ReceiptPaper, 10)
+	Theme.shadow(ticket, 4, 3, 0.45)
+	Theme.addStroke(ticket, C.TextMain, 1.5)
+	local tab = block(ticket, "Nomor", C.Gold, 9)
+	local tabCorner = tab:FindFirstChildOfClass("UICorner")
+	if tabCorner then
+		tabCorner.TopRightRadius = UDim.new(0, 0)
+		tabCorner.BottomRightRadius = UDim.new(0, 0)
+	end
+	local pin = Ink.draw(tab, "arah", 25, UDim2.fromScale(0.5, 0.35))
+	local arrow = Ink.draw(tab, "panah", 25, pin.Position)
+	arrow.Visible = false
+	local step = label(tab, "Urutan", F.Heading, 15, C.TextMain)
+	step.TextXAlignment = Enum.TextXAlignment.Center
+	step.Size = UDim2.new(1, 0, 0, 19)
+	step.Position = UDim2.new(0, 0, 1, -23)
+	for i = 1, 6 do
+		local hole = block(tab, "Perforasi", C.ReceiptPaper, 3)
+		hole.Size = offset(5, 5)
+		hole.Position = UDim2.new(1, -2, i / 7, -2)
+	end
+	local eyebrow = label(ticket, "Keterangan", F.Heading, 13, C.Primary)
+	local target = label(ticket, "Jarak", F.SemiBold, 14, C.GoldText)
+	target.TextXAlignment = Enum.TextXAlignment.Right
+	local goal = label(ticket, "ObjectiveText", F.Heading, 18, C.TextMain)
+	goal.TextWrapped = true
+	local news = label(surface, "SeasonalEventText", F.SemiBold, 14, C.TextMain)
+	news.BackgroundColor3 = C.Gold
+	news.BackgroundTransparency = 0
+	news.TextXAlignment = Enum.TextXAlignment.Center
+	Theme.addCorner(news, 7)
+	Theme.addStroke(news, C.TextMain, 1.4)
 
-	local cashLbl = Instance.new("TextLabel")
-	cashLbl.Name = "CashValue"
-	cashLbl.Size = UDim2.new(1, 0, 0, 24)
-	cashLbl.Position = UDim2.new(0, 0, 0, 42)
-	cashLbl.BackgroundTransparency = 1
-	cashLbl.Text = "Rp0"
-	cashLbl.TextColor3 = Theme.Colors.PrimaryDark
-	cashLbl.Font = Theme.Fonts.Heading
-	cashLbl.TextSize = 22
-	cashLbl.TextXAlignment = Enum.TextXAlignment.Left
-	cashLbl.Parent = statsCard
-	cashLabel = cashLbl
-
-	local repLbl = Instance.new("TextLabel")
-	repLbl.Name = "ReputationValue"
-	repLbl.Size = UDim2.new(1, 0, 0, 16)
-	repLbl.Position = UDim2.new(0, 0, 0, 66)
-	repLbl.BackgroundTransparency = 1
-	repLbl.Text = "★ Reputasi 0"
-	repLbl.TextColor3 = Theme.Colors.GoldText
-	repLbl.Font = Theme.Fonts.SemiBold
-	repLbl.TextSize = 12
-	repLbl.TextXAlignment = Enum.TextXAlignment.Left
-	repLbl.Parent = statsCard
-	repLabel = repLbl
-
-	-- =========================================================================
-	-- 2. Top-Center Stack (576px: Clock 156 + Surge 340 + Rest 70 + gaps 10,
-	--    ditambah sub-row Event Musiman & 2x Komisi Boost menyatu tanpa overlap)
-	-- =========================================================================
-
-	-- Baris 2A: Container TopInfoStrip (tinggi dinamis 30px -> 61px saat event/boost aktif)
-	local infoStrip = Instance.new("Frame")
-	infoStrip.Name = "TopInfoStrip"
-	infoStrip.Size = UDim2.fromOffset(TOP_STRIP_BASE_WIDTH, 30)
-	infoStrip.Position = UDim2.new(0.5, 0, 0, 10)
-	infoStrip.AnchorPoint = Vector2.new(0.5, 0)
-	infoStrip.BackgroundTransparency = 1
-	infoStrip.Parent = root
-	topInfoStripRef = infoStrip
-
-	local topInfoRow = Instance.new("Frame")
-	topInfoRow.Name = "TopInfoRow"
-	topInfoRow.Size = UDim2.new(1, 0, 0, 30)
-	topInfoRow.BackgroundTransparency = 1
-	topInfoRow.Parent = infoStrip
-
-	local infoLayout = Instance.new("UIListLayout")
-	infoLayout.FillDirection = Enum.FillDirection.Horizontal
-	infoLayout.Padding = UDim.new(0, ROW_GAP_PX)
-	infoLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	infoLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	infoLayout.Parent = topInfoRow
-
-	local cPill = Instance.new("Frame")
-	cPill.Name = "ClockPill"
-	cPill.Size = UDim2.fromOffset(CLOCK_PILL_WIDTH, 30)
-	cPill.BackgroundColor3 = Theme.Colors.Surface
-	cPill.BorderSizePixel = 0
-	cPill.LayoutOrder = 1
-	cPill.Parent = topInfoRow
-	Theme.addCorner(cPill, 9)
-	Theme.addStroke(cPill, Theme.Colors.Border, 1.3)
-	Theme.addPadding(cPill, 0, 0, 7, 7)
-	clockPill = cPill
-
-	local cLbl = Instance.new("TextLabel")
-	cLbl.Name = "ClockLabel"
-	cLbl.Size = UDim2.fromScale(1, 1)
-	cLbl.BackgroundTransparency = 1
-	cLbl.AutoLocalize = false
-	cLbl.RichText = false
-	cLbl.Text = "☀ Senin • 09:24 (Pagi)"
-	cLbl.TextColor3 = Theme.Colors.TextMain
-	cLbl.Font = Theme.Fonts.Heading
-	cLbl.TextSize = 12
-	cLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	cLbl.Parent = cPill
-	clockLabel = cLbl
-
-	local sPill = Instance.new("Frame")
-	sPill.Name = "SurgeTickerPill"
-	sPill.Size = UDim2.fromOffset(TOP_STRIP_BASE_WIDTH - CLOCK_PILL_WIDTH - REST_BADGE_WIDTH - ROW_GAP_PX * 2, 30)
-	sPill.BackgroundColor3 = Theme.Colors.SurfaceWhite
-	sPill.BorderSizePixel = 0
-	sPill.LayoutOrder = 2
-	sPill.Parent = topInfoRow
-	Theme.addCorner(sPill, 9)
-	Theme.addStroke(sPill, Theme.Colors.Border, 1.3)
-	Theme.addPadding(sPill, 0, 0, 8, 8)
-	surgePill = sPill
-
-	local sLbl = Instance.new("TextLabel")
-	sLbl.Name = "SurgeTickerText"
-	sLbl.Size = UDim2.fromScale(1, 1)
-	sLbl.BackgroundTransparency = 1
-	sLbl.AutoLocalize = false
-	sLbl.RichText = false
-	sLbl.Text = "Info Warga: Suasana kampung ramai lancar"
-	sLbl.TextColor3 = Theme.Colors.PrimaryDark
-	sLbl.Font = Theme.Fonts.SemiBold
-	sLbl.TextSize = 12
-	sLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	sLbl.TextXAlignment = Enum.TextXAlignment.Left
-	sLbl.Parent = sPill
-	surgeLabel = sLbl
-
-	local rBadge = Instance.new("TextButton")
-	rBadge.Name = "RestModeBadge"
-	rBadge.Size = UDim2.fromOffset(REST_BADGE_WIDTH, 30)
-	rBadge.BackgroundColor3 = Theme.Colors.Primary
-	rBadge.AutoButtonColor = true
-	rBadge.AutoLocalize = false
-	rBadge.RichText = false
-	rBadge.Text = "● BUKA"
-	rBadge.TextColor3 = Theme.Colors.TextInverse
-	rBadge.Font = Theme.Fonts.Heading
-	rBadge.TextSize = 12
-	rBadge.TextTruncate = Enum.TextTruncate.AtEnd
-	rBadge.BorderSizePixel = 0
-	rBadge.LayoutOrder = 3
-	rBadge.Parent = topInfoRow
-	Theme.addCorner(rBadge, 9)
-	Theme.addPadding(rBadge, 0, 0, 6, 6)
-	rBadge.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
+	local clock = key(surface, "ToggleLoketOpenBtn", "", C.PrimaryDark, C.TextInverse, function()
 		if onToggleLoketOpenRequested then
 			onToggleLoketOpenRequested()
 		end
 	end)
-	restBadge = rBadge
-
-	-- Sub-baris 2A-2 (Kondisional di dalam TopInfoStrip): Event Musiman + Countdown 2x Komisi Boost (MM:SS)
-	local subRow = Instance.new("Frame")
-	subRow.Name = "EventBoostRow"
-	subRow.Size = UDim2.new(1, 0, 0, 26)
-	subRow.Position = UDim2.fromOffset(0, 35)
-	subRow.BackgroundTransparency = 1
-	subRow.Visible = false
-	subRow.Parent = infoStrip
-	eventBoostRow = subRow
-
-	local subLayout = Instance.new("UIListLayout")
-	subLayout.FillDirection = Enum.FillDirection.Horizontal
-	subLayout.Padding = UDim.new(0, 6)
-	subLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	subLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	subLayout.Parent = subRow
-
-	local evPill = Instance.new("Frame")
-	evPill.Name = "SeasonalEventPill"
-	evPill.Size = UDim2.fromOffset(354, 26)
-	evPill.BackgroundColor3 = Theme.Colors.GoldSoft
-	evPill.BorderSizePixel = 0
-	evPill.LayoutOrder = 1
-	evPill.Visible = false
-	evPill.Parent = subRow
-	Theme.addCorner(evPill, 8)
-	seasonalEventStroke = Theme.addStroke(evPill, Theme.Colors.Gold, 1.4)
-	Theme.addPadding(evPill, 0, 0, 10, 10)
-	seasonalEventPill = evPill
-
-	local evLbl = Instance.new("TextLabel")
-	evLbl.Name = "SeasonalEventText"
-	evLbl.Size = UDim2.fromScale(1, 1)
-	evLbl.BackgroundTransparency = 1
-	evLbl.AutoLocalize = false
-	evLbl.RichText = false
-	evLbl.Text = "★ Event: Awal Bulan"
-	evLbl.TextColor3 = Theme.Colors.GoldText
-	evLbl.Font = Theme.Fonts.Heading
-	evLbl.TextSize = 11
-	evLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	evLbl.Parent = evPill
-	seasonalEventLabel = evLbl
-
-	local bPill = Instance.new("Frame")
-	bPill.Name = "BoostCountdownPill"
-	bPill.Size = UDim2.fromOffset(216, 26)
-	bPill.BackgroundColor3 = Theme.Colors.Gold
-	bPill.BorderSizePixel = 0
-	bPill.LayoutOrder = 2
-	bPill.Visible = false
-	bPill.Parent = subRow
-	Theme.addCorner(bPill, 8)
-	Theme.addStroke(bPill, Theme.Colors.PrimaryDark, 1.3)
-	Theme.addPadding(bPill, 0, 0, 9, 9)
-	boostPill = bPill
-
-	local bLbl = Instance.new("TextLabel")
-	bLbl.Name = "BoostCountdownText"
-	bLbl.Size = UDim2.fromScale(1, 1)
-	bLbl.BackgroundTransparency = 1
-	bLbl.AutoLocalize = false
-	bLbl.RichText = false
-	bLbl.Text = "⚡ 2x Komisi Boost (30:00)"
-	bLbl.TextColor3 = Theme.Colors.TextMain
-	bLbl.Font = Theme.Fonts.Heading
-	bLbl.TextSize = 11
-	bLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	bLbl.Parent = bPill
-	boostLabel = bLbl
-
-	-- Baris 2B: Objective Guide Pill (Y dinamis tepat di bawah TopInfoStrip, selaras lebar 576px)
-	local objFrame = Instance.new("Frame")
-	objFrame.Name = "ObjectivePill"
-	objFrame.Size = UDim2.fromOffset(TOP_STRIP_BASE_WIDTH, 38)
-	objFrame.Position = UDim2.new(0.5, 0, 0, 46)
-	objFrame.AnchorPoint = Vector2.new(0.5, 0)
-	objFrame.BackgroundColor3 = Theme.Colors.Surface
-	objFrame.BorderSizePixel = 0
-	objFrame.Parent = root
-	Theme.addCorner(objFrame, 11)
-	Theme.addStroke(objFrame, Theme.Colors.Border, 1.4)
-	Theme.addPadding(objFrame, 4, 4, 12, 12)
-	objectiveFrame = objFrame
-
-	local objLbl = Instance.new("TextLabel")
-	objLbl.Name = "ObjectiveText"
-	objLbl.Size = UDim2.fromScale(1, 1)
-	objLbl.BackgroundTransparency = 1
-	objLbl.AutoLocalize = false
-	objLbl.RichText = false
-	objLbl.Text = "Menunggu pelanggan pertama di Loket 1..."
-	objLbl.TextColor3 = Theme.Colors.TextMain
-	objLbl.Font = Theme.Fonts.SemiBold
-	objLbl.TextSize = 12
-	objLbl.TextWrapped = true
-	objLbl.Parent = objFrame
-	objectiveLabel = objLbl
-
-	-- Baris 2C (Kondisional): Disruption Alert Banner + Tombol Cepat "ATASI GANGGUAN!"
-	local dBanner = Instance.new("Frame")
-	dBanner.Name = "DisruptionBanner"
-	dBanner.Size = UDim2.fromOffset(TOP_STRIP_BASE_WIDTH, 40)
-	dBanner.Position = UDim2.new(0.5, 0, 0, 90)
-	dBanner.AnchorPoint = Vector2.new(0.5, 0)
-	dBanner.BackgroundColor3 = Theme.Colors.DangerSoft
-	dBanner.BorderSizePixel = 0
-	dBanner.Visible = false
-	dBanner.Parent = root
-	Theme.addCorner(dBanner, 11)
-	Theme.addStroke(dBanner, Theme.Colors.Danger, 1.8)
-	Theme.addPadding(dBanner, 2, 2, 12, 6)
-	disruptionBanner = dBanner
-
-	local dText = Instance.new("TextLabel")
-	dText.Name = "DisruptionText"
-	dText.Size = UDim2.new(1, -158, 1, 0)
-	dText.BackgroundTransparency = 1
-	dText.AutoLocalize = false
-	dText.Text = "⚠ GANGGUAN OPERASIONAL AKTIF!"
-	dText.TextColor3 = Theme.Colors.Danger
-	dText.Font = Theme.Fonts.Heading
-	dText.TextSize = 12
-	dText.TextTruncate = Enum.TextTruncate.AtEnd
-	dText.TextXAlignment = Enum.TextXAlignment.Left
-	dText.Parent = dBanner
-	disruptionTextLabel = dText
-
-	local fixBtn = Theme.createButton({
-		Name = "FixDisruptionBtn",
-		Text = "ATASI GANGGUAN!",
-		Size = UDim2.fromOffset(148, 36),
-		Position = UDim2.new(1, 0, 0.5, 0),
-		AnchorPoint = Vector2.new(1, 0.5),
-		BgColor = Theme.Colors.Danger,
-		TextColor = Theme.Colors.TextInverse,
-		Font = Theme.Fonts.Heading,
-		TextSize = 12,
-		Radius = 8,
-		Parent = dBanner,
-	})
-	fixBtn.MouseButton1Click:Connect(function()
-		local top = activeTopDisruption
-		if not top then
-			return
-		end
-		AudioController.play("sfx_ui_click")
-		if onFixDisruptionRequested then
-			onFixDisruptionRequested(top.kind, top.counterIndex)
-		else
-			ClientState.requestFixMachine(top.kind, top.counterIndex)
-		end
-	end)
-	disruptionFixBtn = fixBtn
-
-	-- =========================================================================
-	-- 3. Top-Right Audio Controls (SFX & Musik, masing-masing 96x44 ramah sentuh)
-	-- =========================================================================
-	local topRight = Instance.new("Frame")
-	topRight.Name = "TopRightAudio"
-	topRight.Size = UDim2.fromOffset(198, 44)
-	topRight.Position = UDim2.new(0.986, 0, 0, 10)
-	topRight.AnchorPoint = Vector2.new(1, 0)
-	topRight.BackgroundTransparency = 1
-	topRight.Parent = root
-
-	local trLayout = Instance.new("UIListLayout")
-	trLayout.FillDirection = Enum.FillDirection.Horizontal
-	trLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-	trLayout.Padding = UDim.new(0, 6)
-	trLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	trLayout.Parent = topRight
-
-	local bgmBtn = Theme.createButton({
-		Name = "MusicToggleBtn",
-		Text = "Musik: ON",
-		Size = UDim2.fromOffset(96, 44),
-		BgColor = Theme.Colors.SurfaceWhite,
-		TextColor = Theme.Colors.PrimaryDark,
-		Font = Theme.Fonts.SemiBold,
-		TextSize = 12,
-		Radius = 11,
-		LayoutOrder = 1,
-		Parent = topRight,
-	})
-	Theme.addStroke(bgmBtn, Theme.Colors.Border, 1.5)
-	bgmBtn.MouseButton1Click:Connect(function()
-		local st = ClientState.getState()
-		local nextMuted = not st.settings.musicMuted
-		AudioController.applySettings({ sfxMuted = st.settings.sfxMuted, musicMuted = nextMuted })
-		ClientState.fireServer(RemotesContract.ClientToServer.RequestUpdateSettings, "musicMuted", nextMuted)
-	end)
-	bgmAudioBtn = bgmBtn
-
-	local muteBtn = Theme.createButton({
-		Name = "AudioToggleBtn",
-		Text = "SFX: ON",
-		Size = UDim2.fromOffset(96, 44),
-		BgColor = Theme.Colors.SurfaceWhite,
-		TextColor = Theme.Colors.TextMain,
-		Font = Theme.Fonts.SemiBold,
-		TextSize = 12,
-		Radius = 11,
-		LayoutOrder = 2,
-		Parent = topRight,
-	})
-	Theme.addStroke(muteBtn, Theme.Colors.Border, 1.5)
-	muteBtn.MouseButton1Click:Connect(function()
-		local st = ClientState.getState()
-		local nextMuted = not st.settings.sfxMuted
-		AudioController.applySettings({ sfxMuted = nextMuted, musicMuted = st.settings.musicMuted })
-		ClientState.fireServer(RemotesContract.ClientToServer.RequestUpdateSettings, "sfxMuted", nextMuted)
-	end)
-	sfxAudioBtn = muteBtn
-
-	-- Safeguard posisi & lebar TopInfoStrip / ObjectivePill + ToastStack saat viewport berubah (568x320 s.d. 1080p)
-	local camViewportConn: RBXScriptConnection? = nil
-	local function bindHudCamera(cam: Camera?)
-		if camViewportConn then
-			camViewportConn:Disconnect()
-			camViewportConn = nil
-		end
-		if cam then
-			camViewportConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(layoutTopCenterStack)
-		end
+	local dial = Ink.draw(clock, "jam", 28, offset(23, 29))
+	local hour = label(clock, "ClockLabel", F.Heading, 19, C.TextInverse)
+	local status = label(clock, "RestModeBadge", F.Heading, 13, C.Gold)
+	hour.TextXAlignment = Enum.TextXAlignment.Center
+	status.TextXAlignment = Enum.TextXAlignment.Center
+	local function toggleMenu()
+		menuOpen = not menuOpen
+		refreshVisibility()
+		updateTouchControlsForDrawer()
 	end
-	bindHudCamera(Workspace.CurrentCamera)
-	Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-		bindHudCamera(Workspace.CurrentCamera)
-		layoutTopCenterStack()
-	end)
-	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutTopCenterStack)
-	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutTopCenterStack)
-	local rootScaleInst = root:FindFirstChild("ResponsiveScale")
-	if rootScaleInst and rootScaleInst:IsA("UIScale") then
-		rootScaleInst:GetPropertyChangedSignal("Scale"):Connect(layoutTopCenterStack)
-	end
-	UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(updateTouchControlsForDrawer)
-	layoutTopCenterStack()
+	local settings = key(surface, "SettingsBtn", "", C.SurfaceWhite, C.TextMain, toggleMenu)
+	local settingsIcon = Ink.draw(settings, "atur", 24, UDim2.fromScale(0.5, 0.36))
+	local options = label(settings, "Label", F.Heading, 13, C.TextMain)
+	options.Text = "Atur"
+	options.TextXAlignment = Enum.TextXAlignment.Center
+	options.Size = UDim2.new(1, 0, 0, 16)
+	options.Position = UDim2.new(0, 0, 1, -20)
+	local canRebirth = badge(settings)
 
-	-- =========================================================================
-	-- 4. Left Dock: Grid 2 kolom kompak (264x138, Y = 112..250 aman di atas thumbstick HP!)
-	-- =========================================================================
-	local dock = Instance.new("Frame")
-	dock.Name = "LeftDock"
-	dock.Size = UDim2.fromOffset(264, 138)
-	dock.Position = UDim2.new(0.014, 0, 0, 112)
-	dock.AnchorPoint = Vector2.new(0, 0)
-	dock.BackgroundTransparency = 1
-	dock.Parent = root
-	leftDock = dock
-
-	local dockLayout = Instance.new("UIGridLayout")
-	dockLayout.CellSize = UDim2.fromOffset(129, 42)
-	dockLayout.CellPadding = UDim2.fromOffset(6, 6)
+	local menu, refreshMenu = makeMenu(root, toggleMenu)
+	local dock = block(surface, "LeftDock")
+	dock.AnchorPoint = Vector2.new(0.5, 1)
+	dock.Position = UDim2.new(0.5, 0, 1, -14)
+	local dockLayout = Instance.new("UIListLayout")
 	dockLayout.FillDirection = Enum.FillDirection.Horizontal
-	dockLayout.FillDirectionMaxCells = 2
+	dockLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 	dockLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	dockLayout.Padding = UDim.new(0, 10)
 	dockLayout.Parent = dock
 
-	local serveButton = Theme.createButton({
-		Name = "QuickServeBtn",
-		Text = "LOKET 1\n(Tunggu)",
-		Size = UDim2.fromOffset(129, 42),
-		BgColor = Theme.Colors.SurfaceWhite,
-		TextColor = Theme.Colors.TextMuted,
-		Font = Theme.Fonts.Heading,
-		TextSize = 12,
-		Radius = 11,
-		LayoutOrder = 1,
-		Parent = dock,
-	})
-	Theme.addStroke(serveButton, Theme.Colors.Border, 1.5)
-	serveButton.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
-		if onServeRequested then
-			onServeRequested()
-		end
-	end)
-	serveBtn = serveButton
-
-	local toggleLoketButton = Theme.createButton({
-		Name = "ToggleLoketOpenBtn",
-		Text = "TUTUP\nLOKET",
-		Size = UDim2.fromOffset(129, 42),
-		BgColor = Theme.Colors.WarnSoft,
-		TextColor = Theme.Colors.Danger,
-		Font = Theme.Fonts.Heading,
-		TextSize = 12,
-		Radius = 11,
-		LayoutOrder = 2,
-		Parent = dock,
-	})
-	toggleLoketButton.AutoLocalize = false
-	toggleLoketButton.RichText = false
-	toggleLoketStroke = Theme.addStroke(toggleLoketButton, Theme.Colors.Danger, 1.5)
-	toggleLoketButton.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
-		if onToggleLoketOpenRequested then
-			onToggleLoketOpenRequested()
-		end
-	end)
-	toggleLoketBtn = toggleLoketButton
-
-	-- Tetap gunakan nama "UpgradeMenuBtn" agar tombol "Toko & Upgrade" kompatibel penuh dengan QA
-	local shopButton = Theme.createButton({
-		Name = "UpgradeMenuBtn",
-		Text = "TOKO &\nUPGRADE",
-		Size = UDim2.fromOffset(129, 42),
-		BgColor = Theme.Colors.Gold,
-		TextColor = Theme.Colors.TextMain,
-		Font = Theme.Fonts.Heading,
-		TextSize = 12,
-		Radius = 11,
-		LayoutOrder = 3,
-		Parent = dock,
-	})
-	Theme.addStroke(shopButton, Color3.fromRGB(186, 128, 0), 1.5)
-	shopButton.MouseButton1Click:Connect(function()
-		if isTransactionDrawerOpen or isNameModalOpen then
-			return
-		end
-		AudioController.play("sfx_ui_click")
+	local function shortcut(id: string, title: string, icon: string, order: number, bg: Color3, fn: () -> ())
+		local btn = key(dock, id, "", bg, C.TextMain, fn)
+		btn.LayoutOrder = order
+		local art = Ink.draw(btn, icon, 29, UDim2.new(0, 24, 0.5, 0))
+		local text = label(btn, "Label", F.Heading, 17, C.TextMain)
+		text.Text = title
+		text.TextXAlignment = Enum.TextXAlignment.Center
+		return btn, text, art
+	end
+	local shop, shopTitle, shopIcon = shortcut("UpgradeMenuBtn", "Toko", "toko", 1, C.SurfaceWhite, function()
 		if onShopRequested then
 			onShopRequested()
 		end
 	end)
-
-	local dot = Instance.new("Frame")
-	dot.Name = "AffordableDot"
-	dot.Size = UDim2.fromOffset(15, 15)
-	dot.Position = UDim2.new(1, -4, 0, -4)
-	dot.AnchorPoint = Vector2.new(0.5, 0.5)
-	dot.BackgroundColor3 = Theme.Colors.Primary
-	dot.Visible = false
-	dot.Parent = shopButton
-	Theme.addCorner(dot, 8)
-	Theme.addStroke(dot, Theme.Colors.SurfaceWhite, 2)
-	upgradeDot = dot
-
-	-- Tombol M3: MISI & WARGA (dengan QuestClaimableDot hijau/emas)
-	local misiButton = Theme.createButton({
-		Name = "MisiWargaBtn",
-		Text = "MISI &\nWARGA",
-		Size = UDim2.fromOffset(129, 42),
-		BgColor = Theme.Colors.PrimarySoft,
-		TextColor = Theme.Colors.PrimaryDark,
-		Font = Theme.Fonts.Heading,
-		TextSize = 12,
-		Radius = 11,
-		LayoutOrder = 4,
-		Parent = dock,
-	})
-	misiButton.AutoLocalize = false
-	misiButton.RichText = false
-	Theme.addStroke(misiButton, Theme.Colors.Primary, 1.5)
-	misiButton.MouseButton1Click:Connect(function()
-		if isTransactionDrawerOpen or isNameModalOpen then
-			return
-		end
-		AudioController.play("sfx_ui_click")
+	local misi, misiTitle, misiIcon = shortcut("MisiWargaBtn", "Misi", "misi", 3, C.SurfaceWhite, function()
 		if onQuestRequested then
 			onQuestRequested()
 		end
 	end)
-	questBtn = misiButton
-
-	local qDot = Instance.new("Frame")
-	qDot.Name = "QuestClaimableDot"
-	qDot.Size = UDim2.fromOffset(15, 15)
-	qDot.Position = UDim2.new(1, -4, 0, -4)
-	qDot.AnchorPoint = Vector2.new(0.5, 0.5)
-	qDot.BackgroundColor3 = Theme.Colors.Gold
-	qDot.Visible = false
-	qDot.Parent = misiButton
-	Theme.addCorner(qDot, 8)
-	Theme.addStroke(qDot, Theme.Colors.SurfaceWhite, 2)
-	questClaimableDot = qDot
-
-	-- Tombol M3: REBIRTH (dengan badge gelar singkat & titik nyala bila saldo >= nextRebirthCost)
-	local rebirthButton = Theme.createButton({
-		Name = "RebirthMenuBtn",
-		Text = "REBIRTH\nLv.0 Pemula",
-		Size = UDim2.fromOffset(129, 42),
-		BgColor = Theme.Colors.SurfaceWhite,
-		TextColor = Theme.Colors.TextMain,
-		Font = Theme.Fonts.Heading,
-		TextSize = 12,
-		Radius = 11,
-		LayoutOrder = 5,
-		Parent = dock,
-	})
-	rebirthButton.AutoLocalize = false
-	rebirthButton.RichText = false
-	Theme.addStroke(rebirthButton, Theme.Colors.Gold, 1.6)
-	rebirthButton.MouseButton1Click:Connect(function()
-		if isTransactionDrawerOpen or isNameModalOpen then
-			return
-		end
-		AudioController.play("sfx_ui_click")
-		if onRebirthRequested then
-			onRebirthRequested()
+	local serve, serveTitle, serveIcon = shortcut("QuickServeBtn", "Layani", "kasir", 2, C.Gold, function()
+		if onServeRequested then
+			onServeRequested()
 		end
 	end)
-	rebirthBtn = rebirthButton
-
-	local rDot = Instance.new("Frame")
-	rDot.Name = "RebirthReadyDot"
-	rDot.Size = UDim2.fromOffset(15, 15)
-	rDot.Position = UDim2.new(1, -4, 0, -4)
-	rDot.AnchorPoint = Vector2.new(0.5, 0.5)
-	rDot.BackgroundColor3 = Theme.Colors.Primary
-	rDot.Visible = false
-	rDot.Parent = rebirthButton
-	Theme.addCorner(rDot, 8)
-	Theme.addStroke(rDot, Theme.Colors.Gold, 2)
-	rebirthReadyDot = rDot
-
-	local renameDockBtn = Theme.createButton({
-		Name = "RenameLoketBtn",
-		Text = "NAMA\nLOKET",
-		Size = UDim2.fromOffset(129, 42),
-		BgColor = Theme.Colors.SurfaceWhite,
-		TextColor = Theme.Colors.PrimaryDark,
-		Font = Theme.Fonts.Heading,
-		TextSize = 12,
-		Radius = 11,
-		LayoutOrder = 6,
-		Parent = dock,
-	})
-	Theme.addStroke(renameDockBtn, Theme.Colors.Primary, 1.4)
-	renameDockBtn.MouseButton1Click:Connect(triggerRenameModal)
-
-	-- Badge Ambil Komisi Pegawai di luar UIGridLayout, tepat di bawah LeftDock (Y=256)
-	local trayBtn = Theme.createButton({
-		Name = "CollectTrayBtn",
-		Text = "KOMISI PEGAWAI +Rp0",
-		Size = UDim2.fromOffset(264, 40),
-		Position = UDim2.new(0.014, 0, 0, 256),
-		AnchorPoint = Vector2.new(0, 0),
-		BgColor = Theme.Colors.Primary,
-		TextColor = Theme.Colors.TextInverse,
-		Font = Theme.Fonts.Heading,
-		TextSize = 12,
-		Radius = 11,
-		Parent = root,
-	})
-	trayBtn.Visible = false
-	Theme.addStroke(trayBtn, Theme.Colors.Gold, 2)
-	trayBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_coin_reward")
+	local upgradeDot = badge(shop)
+	local rewardDot = badge(misi)
+	local tray = key(surface, "CollectTrayBtn", "", C.Primary, C.TextInverse, function()
 		if onCollectTrayRequested then
 			onCollectTrayRequested()
-		else
-			ClientState.requestCollectTray()
 		end
 	end)
-	collectTrayBtn = trayBtn
-
-	-- =========================================================================
-	-- 4B. Offline Earnings Welcome Banner (non-intrusif, muncul saat offlineEarningsInfo.amount > 0)
-	-- =========================================================================
-	local offBanner = Instance.new("Frame")
-	offBanner.Name = "OfflineEarningsBanner"
-	offBanner.Size = UDim2.fromOffset(468, 66)
-	offBanner.Position = UDim2.new(0.5, 0, 0, 96)
-	offBanner.AnchorPoint = Vector2.new(0.5, 0)
-	offBanner.BackgroundColor3 = Theme.Colors.GoldSoft
-	offBanner.BorderSizePixel = 0
-	offBanner.Visible = false
-	offBanner.ZIndex = 18
-	offBanner.Parent = root
-	Theme.addCorner(offBanner, 12)
-	Theme.addStroke(offBanner, Theme.Colors.Gold, 2)
-	offlineBanner = offBanner
-
-	local offStripe = Instance.new("Frame")
-	offStripe.Size = UDim2.new(0, 7, 1, -14)
-	offStripe.Position = UDim2.new(0, 7, 0, 7)
-	offStripe.BackgroundColor3 = Theme.Colors.Primary
-	offStripe.BorderSizePixel = 0
-	offStripe.Parent = offBanner
-	Theme.addCorner(offStripe, 4)
-
-	local offTitle = Instance.new("TextLabel")
-	offTitle.Size = UDim2.new(1, -94, 0, 20)
-	offTitle.Position = UDim2.new(0, 22, 0, 10)
-	offTitle.BackgroundTransparency = 1
-	offTitle.AutoLocalize = false
-	offTitle.RichText = false
-	offTitle.Text = "★ SELAMAT DATANG KEMBALI, JURAGAN!"
-	offTitle.TextColor3 = Theme.Colors.PrimaryDark
-	offTitle.Font = Theme.Fonts.Heading
-	offTitle.TextSize = 13
-	offTitle.TextTruncate = Enum.TextTruncate.AtEnd
-	offTitle.TextXAlignment = Enum.TextXAlignment.Left
-	offTitle.Parent = offBanner
-
-	local offSub = Instance.new("TextLabel")
-	offSub.Name = "OfflineSubText"
-	offSub.Size = UDim2.new(1, -94, 0, 24)
-	offSub.Position = UDim2.new(0, 22, 0, 32)
-	offSub.BackgroundTransparency = 1
-	offSub.AutoLocalize = false
-	offSub.RichText = false
-	offSub.Text = "Kasirmu setor komisi selama kamu offline!"
-	offSub.TextColor3 = Theme.Colors.GoldText
-	offSub.Font = Theme.Fonts.SemiBold
-	offSub.TextSize = 12
-	offSub.TextWrapped = true
-	offSub.TextXAlignment = Enum.TextXAlignment.Left
-	offSub.Parent = offBanner
-	offlineSubLabel = offSub
-
-	local offDismissBtn = Theme.createButton({
-		Name = "DismissOfflineBannerBtn",
-		Text = "SIP!",
-		Size = UDim2.fromOffset(60, 42),
-		Position = UDim2.new(1, -10, 0.5, 0),
-		AnchorPoint = Vector2.new(1, 0.5),
-		BgColor = Theme.Colors.Primary,
-		TextColor = Theme.Colors.TextInverse,
-		Font = Theme.Fonts.Heading,
-		TextSize = 13,
-		Radius = 9,
-		Parent = offBanner,
-	})
-	offDismissBtn.MouseButton1Click:Connect(function()
-		AudioController.play("sfx_ui_click")
-		offlineDismissToken += 1
-		shouldShowOfflineBanner = false
-		layoutTopCenterStack()
+	local fix = key(surface, "FixDisruptionBtn", "", C.Danger, C.TextInverse, function()
+		local first = ClientState.getActiveDisruptions()[1]
+		if first and onFixDisruptionRequested then
+			onFixDisruptionRequested(first.kind, first.counterIndex)
+		end
 	end)
+	local toast = label(root, "ToastStack", F.SemiBold, 15, C.TextMain)
+	toast.BackgroundTransparency = 0
+	toast.ZIndex = 40
+	toast.Visible = false
+	toast.TextWrapped = true
+	toast.TextXAlignment = Enum.TextXAlignment.Center
+	toast.AnchorPoint = Vector2.new(0.5, 0)
+	Theme.addCorner(toast, 9)
+	local outline = Theme.addStroke(toast, C.PrimaryDark, 2)
+	Theme.addPadding(toast, 3, 3, 9, 9)
+	Theme.shadow(toast, 3, 4, 0.35)
 
-	-- =========================================================================
-	-- 5. Toast Stack (di bawah Objective Pill / Disruption Banner, geser ke kanan-atas saat modal tengah aktif)
-	-- =========================================================================
-	local toasts = Instance.new("Frame")
-	toasts.Name = "ToastStack"
-	toasts.Size = UDim2.fromOffset(486, 86)
-	toasts.Position = UDim2.new(0.5, 0, 0, 96)
-	toasts.AnchorPoint = Vector2.new(0.5, 0)
-	toasts.BackgroundTransparency = 1
-	toasts.ZIndex = 35
-	toasts.Parent = root
-	toastContainer = toasts
+	local function arrange()
+		local w, h = gui.AbsoluteSize.X, gui.AbsoluteSize.Y
+		if w < 250 or h < 140 then
+			return
+		end
+		compact = w < 970 or h < 510
+		local pad = if compact then 4 else 16
+		local left = if not compact then 242 elseif w < 625 then 124 else 154
+		local right = if not compact then 218 elseif w < 625 then 116 else 142
+		local th = if compact then 46 else 74
+		local maxTicketW = if compact then 280 else 460
+		local availMid = math.max(1, w - left - right - pad * 4)
+		local slot = math.max(1, math.min(maxTicketW, availMid))
+		local cx = math.max(left + 2 * pad + slot / 2, math.min(w * 0.5, w - right - 2 * pad - slot / 2))
+		local tx = math.floor(cx - slot / 2)
+		local inset = if not compact then 51 elseif w < 625 then 8 else 33
+		place(wallet, pad, pad, left, if compact then th else 86)
+		name.Visible = not compact
+		purse.Visible = w >= 625
+		purse.Size = if compact then offset(21, 21) else offset(33, 33)
+		purse.Position = if compact then offset(17, 23) else offset(26, 40)
+		pencil.Visible = not compact
+		place(name, 13, 5, left - 40, 20)
+		place(cash, inset, if compact then 3 else 22, left - inset - 5, if compact then 22 else 33)
+		cash.TextSize = if compact then 17 else 27
+		place(rep, inset, if compact then 25 else 54, left - inset - 4, if compact then 19 else 22)
+		rep.TextSize = if compact then 14 else 15
 
-	local toastLayout = Instance.new("UIListLayout")
-	toastLayout.FillDirection = Enum.FillDirection.Vertical
-	toastLayout.Padding = UDim.new(0, 6)
-	toastLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	toastLayout.Parent = toasts
+		local pillGap = if compact then 3 else 6
+		local pillH = if compact then 24 else 28
+		local walletBottom = pad + (if compact then th else 86)
+		local nextLeftY = walletBottom + pillGap
+		place(depositChip, pad, nextLeftY, left, pillH)
+		depositChip.TextSize = if compact then 14 else 15
+		nextLeftY += pillH + pillGap
+		if tiredBadge.Visible then
+			place(tiredBadge, pad, nextLeftY, left, pillH)
+			tiredBadge.TextSize = if compact then 14 else 15
+			nextLeftY += pillH + pillGap
+		end
+		place(tray, pad, nextLeftY, left, if compact then 44 else 46)
+		tray.TextSize = if compact then 14 else 16
 
-	ClientState.onStateChanged(function(st)
-		AudioController.applySettings(st.settings)
-		refreshHUD(st)
+		local tw = if compact then 38 else 62
+		place(ticket, tx, pad, slot, th)
+		ticket.BackgroundTransparency = if compact then 0.05 else 0
+		place(tab, 0, 0, tw, th)
+		pin.Size = if compact then offset(17, 17) else offset(28, 28)
+		pin.Position = UDim2.fromScale(0.5, if compact then 0.30 else 0.35)
+		arrow.Size = pin.Size
+		arrow.Position = pin.Position
+		step.TextSize = if compact then 14 else 15
+		step.Size = UDim2.new(1, 0, 0, if compact then 17 else 19)
+		step.Position = UDim2.new(0, 0, 1, if compact then -19 else -23)
+		local l = tw + (if compact then 8 else 14)
+		place(eyebrow, l, if compact then 2 else 7, slot - l - 56, if compact then 14 else 18)
+		eyebrow.TextSize = if compact then 12 else 14
+		place(target, slot - 56, if compact then 2 else 7, 50, if compact then 15 else 18)
+		target.TextSize = 14
+		place(goal, l, if compact then 16 else 25, slot - l - 6, if compact then 29 else 46)
+		goal.TextSize = if compact then 14 else 18
+		if isTransactionDrawerOpen or chatClose then
+			place(news, w - pad - right, pad, right, th)
+		else
+			local newsLen = #news.Text
+			local newsW = if compact
+				then math.clamp(newsLen * 8 + 24, 152, slot)
+				else slot
+			local newsH = if compact
+				then (if newsLen > 28 then 34 else 24)
+				else (if slot < 375 then 36 else 28)
+			place(news, math.floor(cx - newsW * 0.5), pad + th + (if compact then 3 else 6), newsW, newsH)
+		end
+		news.TextWrapped = true
+		news.TextSize = if compact then 14 else 15
+		place(fix, tx, pad + th + (if compact then 3 else 6), slot, if compact then 44 else 46)
+		fix.TextWrapped = true
+		fix.TextSize = if compact then 14 else 16
+		local controlW = if compact then 46 else 62
+		place(settings, w - pad - controlW, pad, controlW, th)
+		settingsIcon.Size = if compact then offset(19, 19) else offset(24, 24)
+		settingsIcon.Position = UDim2.fromScale(0.5, if compact then 0.33 else 0.36)
+		options.TextSize = if compact then 12 else 13
+		options.Size = UDim2.new(1, 0, 0, if compact then 15 else 16)
+		options.Position = UDim2.new(0, 0, 1, if compact then -17 else -20)
+		place(clock, w - pad - right, pad, right - controlW - (if compact then 6 else 8), th)
+		dial.Visible = not compact
+		dial.Position = offset(23, th / 2)
+		local dx = if compact then 0 else 39
+		local clockW = right - controlW - (if compact then 6 else 8) - dx
+		place(hour, dx, if compact then 4 else 11, clockW, if compact then 21 else 24)
+		hour.TextSize = if compact then 17 else 19
+		place(status, dx, if compact then 25 else 37, clockW, if compact then 17 else 21)
+		status.TextSize = if compact then 12 else 14
+		local tight = w < 625
+		dock.Position = UDim2.new(0.5, 0, 1, if compact then -6 else -14)
+		dock.Size = offset(w, if compact then 44 else 60)
+		local function align(button: TextButton, title: TextLabel, art: Frame, width: number)
+			local side = if tight then 0 elseif compact then 28 else 43
+			button.Size = UDim2.new(0, width, 1, 0)
+			title.Position = offset(side, 0)
+			title.Size = UDim2.new(1, -side - (if tight then 0 else 5), 1, 0)
+			title.TextSize = if compact then 15 else 18
+			art.Size = if compact then offset(20, 20) else offset(32, 32)
+			art.Position = UDim2.new(0, side / 2 + 2, 0.5, 0)
+			art.Visible = not tight
+		end
+		local width = if tight then 70 elseif compact then 86 else 128
+		align(shop, shopTitle, shopIcon, width)
+		align(misi, misiTitle, misiIcon, width)
+		align(serve, serveTitle, serveIcon, width + (if compact then 20 else 24))
+		toast.Size = offset(math.min(w - 24, if compact then 340 else 488), if compact then 40 else 48)
+		toast.TextSize = if compact then 14 else 15
+		toast.Position = UDim2.new(0.5, 0, 0, if surface.Visible then pad + th + (if compact then 4 else 10) else 4)
+	end
+
+	local toastSeq = 0
+	announce = function(level, text, seconds)
+		toastSeq += 1
+		local id = toastSeq
+		toast.Text = text
+		toast.Visible = true
+		news.Visible = false
+		outline.Color = if level == "error" then C.Danger elseif level == "warn" then C.Warn else C.Primary
+		toast.BackgroundColor3 = if level == "error"
+			then C.DangerSoft
+			elseif level == "warn" then C.WarnSoft
+			else C.ReceiptPaper
+		local pos = UDim2.new(0.5, 0, 0, if surface.Visible then (if compact then 54 else 100) else 4)
+		toast.Position = pos
+		if not GuiService.ReducedMotionEnabled then
+			toast.Position = pos + offset(0, -12)
+			TweenService:Create(toast, TweenInfo.new(0.2), { Position = pos }):Play()
+		end
+		task.delay(seconds, function()
+			if id == toastSeq then
+				toast.Visible = false
+				news.Visible = news.Text ~= "" and not fix.Visible
+			end
+		end)
+	end
+
+	local function distance()
+		local pos = player:GetAttribute("OpeningTarget")
+		local character = player.Character
+		local part = if character then character:FindFirstChild("HumanoidRootPart") else nil
+		local nextText = ""
+		local pointing = false
+		if
+			typeof(pos) == "Vector3"
+			and part
+			and part:IsA("BasePart")
+			and (tonumber(player:GetAttribute("OpeningStep")) or 0) > 0
+			and not isTransactionDrawerOpen
+			and chatClose == nil
+			and not ClientState.getState().restMode
+		then
+			local delta = pos - part.Position
+			nextText = tostring(math.round(delta.Magnitude * 0.3)) .. " m"
+			local camera = Workspace.CurrentCamera
+			if camera and delta.Magnitude > 8 then
+				local side = camera.CFrame.RightVector
+				local ahead = Vector3.yAxis:Cross(side)
+				arrow.Rotation = math.deg(math.atan2(delta:Dot(side), delta:Dot(ahead)))
+				pointing = true
+			end
+		end
+		arrow.Visible = pointing
+		pin.Visible = not pointing
+		if target.Text ~= nextText then
+			target.Text = nextText
+		end
+	end
+
+	local announced: string? = nil
+	local boosted = false
+	local function refreshNews()
+		local event = ClientState.getActiveEvent()
+		local boost = ClientState.getBoostRemainingSec()
+		if event and event.id ~= announced then
+			AudioController.play("seasonal_event")
+		end
+		announced = if event then event.id else nil
+		if boost > 0 and not boosted then
+			AudioController.play("boost_start")
+		end
+		boosted = boost > 0
+		local items = {}
+		if event then
+			local suffix = if event.remainingSec > 0 then "  " .. FormatUtil.formatTimer(event.remainingSec) else ""
+			table.insert(items, cleanHudCopy(event.displayName) .. suffix)
+		end
+		if boosted then
+			table.insert(items, "Ramai Pelanggan  " .. FormatUtil.formatTimer(boost))
+		end
+		news.Text = table.concat(items, "   /   ")
+		news.Visible = news.Text ~= "" and not fix.Visible and not toast.Visible
+		arrange()
+	end
+
+	refreshObjective = function()
+		local state = ClientState.getState()
+		local customer = ClientState.getMyCounterCustomer(1)
+		local n = tonumber(player:GetAttribute("OpeningStep")) or 0
+		local hint = player:GetAttribute("OpeningHint")
+		local resting = state.restMode == true
+		local disruption = ClientState.getActiveDisruptions()[1]
+		fix.Visible = disruption ~= nil and not isTransactionDrawerOpen and chatClose == nil
+		if disruption then
+			local taps = if disruption.tapsRequired and disruption.tapsRequired > 1
+				then string.format("   %d/%d", disruption.tapsDone or 0, disruption.tapsRequired)
+				else ""
+			fix.Text = disruption.label .. "   /   Perbaiki" .. taps
+		end
+		local waiting = customer
+			and (
+				customer.state == "WAITING_INPUT"
+				or customer.state == "PC_STALLED"
+				or customer.state == "PROCESSING_PC"
+				or customer.state == "AWAITING_PAYMENT"
+				or customer.state == "CASH_HANDLING"
+				or customer.state == "QRIS_CONFIRM"
+				or customer.state == "READY_TO_PRINT"
+				or customer.state == "PRINTING_RECEIPT"
+				or customer.state == "PRINTER_JAMMED"
+				or customer.state == "READY_HANDOVER"
+			)
+		serve.Visible = not resting and waiting == true and isAtCashierZone
+		step.Text = if n > 0 then tostring(n) .. "/4" else string.format("#%02d", state.plotIndex or 1)
+		local title = getAssignedGangLabel(state)
+		local text = cleanHudCopy(ClientState.getSurgeTickerText())
+		if resting then
+			title = "Istirahat"
+			text = "Ketuk jam di kanan untuk buka lagi."
+		elseif isTransactionDrawerOpen then
+			title = if customer then customer.displayName else "Loket"
+			text = if customer and customer.state == "WAITING_INPUT"
+				then "Cek berkas warga di meja lalu proses."
+				elseif customer and customer.state == "PC_STALLED" then "Komputer macet. Ketuk Perbaiki."
+				elseif customer and customer.state == "PROCESSING_PC" then "Sedang mengecek tagihan..."
+				elseif customer and customer.state == "PRINTER_JAMMED" then "Tarik kertas yang tersangkut."
+				elseif customer and customer.state == "PRINTING_RECEIPT" then "Tunggu struk selesai dicetak."
+				elseif customer and customer.state == "READY_TO_PRINT" then "Cetak bukti pembayaran."
+				elseif customer and customer.state == "READY_HANDOVER" then "Serahkan struk ke pelanggan."
+				elseif customer and customer.state == "QRIS_CONFIRM" then "Cek pembayaran QRIS."
+				elseif customer and customer.order.expectedChange > 0 then "Kembalikan " .. FormatUtil.formatRupiah(
+					customer.order.expectedChange
+				) .. "."
+				else "Periksa uang dan kembalian."
+		elseif n == 4 and customer and waiting and isAtCashierZone then
+			title = "Pembeli pertama"
+			text = "Ketuk Layani untuk mulai."
+		elseif n > 0 and typeof(hint) == "string" and hint ~= "" then
+			title = "Buka loket"
+			text = hint
+		elseif customer and waiting then
+			title = customer.displayName
+			text = if isAtCashierZone then "Ketuk Layani untuk mulai." else "Ke belakang meja kasir, yuk!"
+		elseif customer and customer.state == "APPROACHING_COUNTER" then
+			text = "Pelanggan sedang menuju loketmu."
+		elseif curDepositBalance < 25000 then
+			title = "Deposit tipis"
+			text = "Setor tunai ke ATM atau Teller Bank Kampung."
+		elseif curTiredLevel >= 2 then
+			title = "Badan lelah"
+			text = "Rebahan dulu di kasur belakang loket."
+		elseif isSmallChangeLow(state) then
+			title = "Receh menipis"
+			text = "Tukar uang di minimarket atau tukang parkir."
+		end
+		eyebrow.Text = string.upper(title)
+		goal.Text = text
+		distance()
+		refreshNews()
+	end
+
+	refreshVisibility = function()
+		local center = isAnyCenterModalOpen() or menuOpen
+		if menuOpen then
+			refreshMenu()
+			Theme.present(menu)
+		else
+			Theme.dismiss(menu)
+		end
+		shade.Visible = center
+		surface.Visible = not center and not isTransactionDrawerOpen
+		local free = not isTransactionDrawerOpen and chatClose == nil
+		dock.Visible = free
+		settings.Visible = free
+		clock.Visible = free
+		wallet.Interactable = free
+		depositChip.Visible = free
+		refreshStatusPills()
+		tray.Visible = free and ClientState.getEmployeeTrayCash() > 0
+		arrange()
+		refreshObjective()
+	end
+
+	local function clockUpdate()
+		local raw = Workspace:GetAttribute("DayTimeLabel") or ClientState.getState().dayTimeLabel or ""
+		hour.Text = string.match(tostring(raw), "%d%d:%d%d") or "08:00"
+	end
+
+	local lastOffline: string?
+	local function update(state: ClientState.SyncedState)
+		if
+			AudioController.isSfxMuted() ~= state.settings.sfxMuted
+			or AudioController.isMusicMuted() ~= state.settings.musicMuted
+		then
+			AudioController.applySettings(state.settings)
+		end
+		countCash(state.cash)
+		name.Text = if state.loketName and state.loketName ~= "" then string.upper(state.loketName) else "BERI NAMA LOKET"
+		rep.Text = (if compact then "Warga " else "Nama Baik ") .. tostring(state.reputation)
+		clock.BackgroundColor3 = if state.restMode then C.Danger else C.PrimaryDark
+		status.Text = if state.restMode then "TUTUP" else "BUKA"
+		clockUpdate()
+		canRebirth.Visible = ClientState.canAffordRebirth()
+		upgradeDot.Visible = canAffordAnyUpgrade(state)
+		rewardDot.Visible = ClientState.hasAnyClaimableQuestOrDaily()
+		local stAny = state :: any
+		if typeof(stAny.depositBalance) == "number" then
+			curDepositBalance = math.max(0, math.floor(stAny.depositBalance))
+		end
+		if typeof(stAny.tiredLevel) == "number" then
+			curTiredLevel = math.max(0, math.floor(stAny.tiredLevel))
+		elseif typeof(stAny.nightState) == "table" and typeof(stAny.nightState.tiredLevel) == "number" then
+			curTiredLevel = math.max(0, math.floor(stAny.nightState.tiredLevel))
+		end
+		refreshStatusPills()
+		local trayCash = ClientState.getEmployeeTrayCash()
+		tray.Visible = not isTransactionDrawerOpen and chatClose == nil and trayCash > 0
+		tray.Text = "Ambil " .. FormatUtil.formatShortRupiah(trayCash)
+		arrange()
+		local earnings = ClientState.getOfflineEarningsInfo()
+		if earnings and earnings.amount > 0 then
+			local sig = tostring(earnings.amount) .. "_" .. tostring(earnings.offlineSeconds)
+			if sig ~= lastOffline then
+				lastOffline = sig
+				HUDController.showOfflineEarningsBanner(earnings.amount, earnings.offlineSeconds)
+			end
+		end
+		if menuOpen then
+			refreshMenu()
+		end
+		refreshObjective()
+	end
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		arrange()
+		update(ClientState.getState())
 	end)
+	UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(updateTouchControlsForDrawer)
+	UserInputService.InputBegan:Connect(function(input)
+		if menuOpen and input.KeyCode == Enum.KeyCode.ButtonB then
+			toggleMenu()
+		end
+	end)
+	Workspace:GetAttributeChangedSignal("DayTimeLabel"):Connect(clockUpdate)
+	for _, field in { "OpeningStep", "OpeningHint", "OpeningTarget" } do
+		player:GetAttributeChangedSignal(field):Connect(refreshObjective)
+	end
+	player:GetAttributeChangedSignal("TiredLevel"):Connect(function()
+		local attrLv = tonumber(player:GetAttribute("TiredLevel"))
+		if attrLv ~= nil then
+			curTiredLevel = math.max(0, math.floor(attrLv))
+			refreshStatusPills()
+			arrange()
+			refreshObjective()
+		end
+	end)
+	player:GetAttributeChangedSignal("DepositBalance"):Connect(function()
+		local attrDep = tonumber(player:GetAttribute("DepositBalance"))
+		if attrDep ~= nil then
+			curDepositBalance = math.max(0, math.floor(attrDep))
+			refreshStatusPills()
+			refreshObjective()
+		end
+	end)
+	task.spawn(function()
+		local folder = ReplicatedStorage:WaitForChild(RemotesContract.FolderName, 15)
+		if not folder then
+			return
+		end
+		local ppobSync = folder:FindFirstChild(RemotesContract.ServerToClient.PPOBStateSync)
+		if ppobSync and ppobSync:IsA("RemoteEvent") then
+			ppobSync.OnClientEvent:Connect(function(payload: any)
+				if typeof(payload) ~= "table" then
+					return
+				end
+				local changed = false
+				if typeof(payload.depositBalance) == "number" then
+					curDepositBalance = math.max(0, math.floor(payload.depositBalance))
+					changed = true
+				end
+				if typeof(payload.tiredLevel) == "number" then
+					curTiredLevel = math.max(0, math.floor(payload.tiredLevel))
+					changed = true
+				end
+				if changed then
+					refreshStatusPills()
+					arrange()
+					refreshObjective()
+				end
+			end)
+		end
+		local depEv = folder:FindFirstChild(RemotesContract.ServerToClient.DepositEvent)
+		if depEv and depEv:IsA("RemoteEvent") then
+			depEv.OnClientEvent:Connect(function(ev: any)
+				if typeof(ev) == "table" and typeof(ev.newDepositBalance) == "number" then
+					curDepositBalance = math.max(0, math.floor(ev.newDepositBalance))
+					refreshStatusPills()
+					refreshObjective()
+				end
+			end)
+		end
+		local nightSync = folder:FindFirstChild(RemotesContract.ServerToClient.NightStateSync)
+		if nightSync and nightSync:IsA("RemoteEvent") then
+			nightSync.OnClientEvent:Connect(function(ns: any)
+				if typeof(ns) == "table" and typeof(ns.tiredLevel) == "number" then
+					curTiredLevel = math.max(0, math.floor(ns.tiredLevel))
+					refreshStatusPills()
+					arrange()
+					refreshObjective()
+				end
+			end)
+		end
+	end)
+	ClientState.onStateChanged(update)
 	ClientState.onCustomerChanged(function()
 		refreshObjective()
 	end)
-	ClientState.onToast(function(toast)
-		HUDController.showToast(toast.level, toast.text)
+	ClientState.onToast(function(t)
+		HUDController.showToast(t.level, t.text)
 	end)
-
-	refreshHUD(ClientState.getState())
-	layoutTopCenterStack()
-
-	-- Timer 1 detik ringan untuk countdown live 2x Komisi Boost (MM:SS) & Event Musiman (MM:SS)
+	refreshVisibility()
+	update(ClientState.getState())
 	task.spawn(function()
 		while gui.Parent do
-			if (seasonalEventPill and seasonalEventPill.Visible) or (boostPill and boostPill.Visible) or ClientState.getBoostRemainingSec() > 0 or ClientState.getActiveEvent() ~= nil then
-				refreshEventAndBoostStrip(false)
+			for _ = 1, 4 do
+				task.wait(0.25)
+				if surface.Visible and (tonumber(player:GetAttribute("OpeningStep")) or 0) > 0 then
+					distance()
+				end
 			end
-			task.wait(1)
+			if boosted or announced then
+				refreshNews()
+			end
 		end
 	end)
-
 	return gui
 end
 

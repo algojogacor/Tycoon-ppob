@@ -1,0 +1,218 @@
+{
+  "pc": {
+    "camera": "Scriptable",
+    "buttons": {
+      "Key_0": {
+        "y": 288,
+        "x": 546,
+        "height": 55,
+        "width": 54
+      },
+      "Key_3": {
+        "y": 228,
+        "x": 604,
+        "height": 55,
+        "width": 54
+      },
+      "BillMinusBtn": {
+        "y": 237,
+        "x": 308,
+        "height": 52,
+        "width": 51
+      },
+      "BillPlusBtn": {
+        "y": 237,
+        "x": 415,
+        "height": 52,
+        "width": 51
+      },
+      "Key_6": {
+        "y": 167,
+        "x": 604,
+        "height": 55,
+        "width": 54
+      },
+      "Key_9": {
+        "y": 107,
+        "x": 604,
+        "height": 55,
+        "width": 54
+      },
+      "Key_Del": {
+        "y": 288,
+        "x": 604,
+        "height": 55,
+        "width": 54
+      },
+      "SubmitIdpelBtn": {
+        "y": 295,
+        "x": 362,
+        "height": 52,
+        "width": 158
+      },
+      "QuickCopyBtn": {
+        "y": 163,
+        "x": 362,
+        "height": 52,
+        "width": 158
+      },
+      "Key_4": {
+        "y": 167,
+        "x": 487,
+        "height": 55,
+        "width": 54
+      },
+      "Key_7": {
+        "y": 107,
+        "x": 487,
+        "height": 55,
+        "width": 54
+      },
+      "Key_Clr": {
+        "y": 288,
+        "x": 487,
+        "height": 55,
+        "width": 54
+      },
+      "Key_8": {
+        "y": 107,
+        "x": 546,
+        "height": 55,
+        "width": 54
+      },
+      "Key_1": {
+        "y": 228,
+        "x": 487,
+        "height": 55,
+        "width": 54
+      },
+      "Key_5": {
+        "y": 167,
+        "x": 546,
+        "height": 55,
+        "width": 54
+      },
+      "Key_2": {
+        "y": 228,
+        "x": 546,
+        "height": 55,
+        "width": 54
+      }
+    },
+    "phase": "pc",
+    "viewport": "685, 338",
+    "sit": true
+  },
+  "laci": {
+    "camera": "Scriptable",
+    "buttons": {
+      "Denom_50000": {
+        "y": 175,
+        "x": 449,
+        "height": 147,
+        "width": 72
+      },
+      "Denom_1000": {
+        "y": 175,
+        "x": 93,
+        "height": 147,
+        "width": 59
+      },
+      "PermenDaruratBtn": {
+        "y": 175,
+        "x": 592,
+        "height": 147,
+        "width": 78
+      },
+      "ResetChangeBtn": {
+        "y": 289,
+        "x": 326,
+        "height": 56,
+        "width": 66
+      },
+      "AutoSuggestChangeBtn": {
+        "y": 289,
+        "x": 253,
+        "height": 56,
+        "width": 67
+      },
+      "ConfirmChangeBtn": {
+        "y": 289,
+        "x": 540,
+        "height": 56,
+        "width": 191
+      },
+      "PayModeQrisBtn": {
+        "y": 72,
+        "x": 560,
+        "height": 48,
+        "width": 118
+      },
+      "Denom_100000": {
+        "y": 175,
+        "x": 521,
+        "height": 147,
+        "width": 75
+      },
+      "Denom_20000": {
+        "y": 175,
+        "x": 378,
+        "height": 147,
+        "width": 70
+      },
+      "Denom_5000": {
+        "y": 175,
+        "x": 236,
+        "height": 147,
+        "width": 64
+      },
+      "Denom_10000": {
+        "y": 175,
+        "x": 307,
+        "height": 147,
+        "width": 67
+      },
+      "Denom_2000": {
+        "y": 175,
+        "x": 164,
+        "height": 147,
+        "width": 62
+      },
+      "PostponeExchangeBtn": {
+        "y": 289,
+        "x": 172,
+        "height": 56,
+        "width": 79
+      },
+      "UbahModePecahan": {
+        "y": 289,
+        "x": 401,
+        "height": 56,
+        "width": 73
+      },
+      "AskExactCashBtn": {
+        "y": 289,
+        "x": 88,
+        "height": 56,
+        "width": 72
+      }
+    },
+    "phase": "laci",
+    "viewport": "685, 338",
+    "sit": true
+  },
+  "struk": {
+    "camera": "Scriptable",
+    "buttons": {
+      "ReceiptPrimaryBtn": {
+        "y": 297,
+        "x": 401,
+        "height": 68,
+        "width": 133
+      }
+    },
+    "phase": "struk",
+    "viewport": "685, 338",
+    "sit": true
+  }
+}

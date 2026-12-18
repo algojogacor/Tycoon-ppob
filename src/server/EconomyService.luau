@@ -8,6 +8,7 @@
 -- 5. Gaji periodik karyawan R15, nampan kas pegawai (`employeeTrayCash`), dan `syncState` dengan metadata dinamis M2.
 
 local BadgeService = game:GetService("BadgeService")
+local HttpService = game:GetService("HttpService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TextService = game:GetService("TextService")
@@ -17,6 +18,7 @@ local Types = require(ReplicatedStorage.Shared.Types)
 local CustomersConfig = require(ReplicatedStorage.Shared.Config.CustomersConfig)
 local DenominationsConfig = require(ReplicatedStorage.Shared.Config.DenominationsConfig)
 local EmployeesConfig = require(ReplicatedStorage.Shared.Config.EmployeesConfig)
+local PPOBConfig = require(ReplicatedStorage.Shared.Config.PPOBConfig)
 local QuestsConfig = require(ReplicatedStorage.Shared.Config.QuestsConfig)
 local TransactionsConfig = require(ReplicatedStorage.Shared.Config.TransactionsConfig)
 local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
@@ -108,6 +110,7 @@ local globalWorldMeta: { [string]: any } = {
 local metaProviders: { (Player, number?) -> { [string]: any }? } = {}
 local rebirthResetCallbacks: { (Player, number?, number) -> () } = {}
 local goldenReceiptBonusProvider: ((Player) -> number)? = nil
+local toastSentObservers: { (Player, string, string) -> () } = {}
 
 local lastCustomNameAt: { [Player]: number } = {}
 local lastPresetNameAt: { [Player]: number } = {}
@@ -620,6 +623,14 @@ function EconomyService.handleRebirth(player: Player): (boolean, string?, number
 	local spentCashOnRebirth = math.max(1, math.floor(data.cash))
 	data.rebirthCount = nextRebirth
 	data.cash = 0
+	data.depositBalance = PPOBConfig.InitialDepositBalance
+	data.kasSetor = 0
+	data.dailyRecap = DataTemplate.createDefaultDailyRecap("Hari_1") :: Types.DailyRecapData
+	if typeof(data.nightState) == "table" then
+		data.nightState.tiredLevel = 0
+		data.nightState.rollingDoorClosed = false
+	end
+	-- Pertahankan QoL Fase 3 lintas Rebirth: adminFeeSettings & hasPhoneWA tetap utuh!
 	data.pendingTrayCash = {
 		["1"] = 0,
 		["2"] = 0,
@@ -667,7 +678,7 @@ function EconomyService.handleRebirth(player: Player): (boolean, string?, number
 	EconomyService.awardBadgeSafe(player, "juragan_kampung")
 
 	if nextRebirth == 1 then
-		AnalyticsService.logOnboardingStep(player, 7, "FirstRebirth", {
+		AnalyticsService.logOnboardingStep(player, 9, "FirstRebirth", {
 			rebirthCount = nextRebirth,
 		})
 	end
@@ -694,12 +705,9 @@ function EconomyService.handleRebirth(player: Player): (boolean, string?, number
 	end
 
 	local newTitle = EconomyService.getRebirthTitle(nextRebirth)
-	local newMult = EconomyService.getRebirthMultiplier(nextRebirth)
 	return true, string.format(
-		"REBIRTH Lv.%d BERHASIL! Gelar baru: %s (Multiplier %.2fx Komisi Permanen)!",
-		nextRebirth,
-		newTitle,
-		newMult
+		"Buka cabang baru berhasil! Gelar barumu di kampung: %s.",
+		newTitle
 	), nextRebirth
 end
 
@@ -744,6 +752,7 @@ function EconomyService.initPlayer(player: Player): Types.PlayerData
 	DataService.bindPlayerData(player, data)
 	MonetizationService.initPlayer(player)
 	EconomyService.refreshLeaderstats(player)
+	EconomyService.syncLearningAttributes(player)
 
 	if offlineInfo.amount > 0 then
 		task.spawn(function()
@@ -1057,12 +1066,28 @@ function EconomyService.syncState(player: any, plotIndex: number?, extraMeta: { 
 		then mergedMeta.activeEvent
 		else EventService.getActiveEvent()
 
+	local resolvedDepositBalance = EconomyService.getDepositBalance(player)
+	local resolvedKasSetor = EconomyService.getKasSetor(player)
+	local resolvedAdminFees = EconomyService.getAdminFeeSettings(player)
+	local resolvedDailyRecap = EconomyService.getDailyRecap(player)
+	local resolvedNightState = EconomyService.getNightState(player)
+	local resolvedLearningState = EconomyService.getLearningState(player)
+
 	EconomyService.refreshLeaderstats(player)
+	EconomyService.syncLearningAttributes(player)
 
 	stateSync:FireClient(player :: Player, {
 		loketName = data.loketName,
 		gangName = gangName,
 		cash = data.cash,
+		depositBalance = resolvedDepositBalance,
+		kasSetor = resolvedKasSetor,
+		maxDepositable = resolvedKasSetor + math.max(0, math.floor(data.cash or 0)),
+		adminFeeSettings = resolvedAdminFees,
+		dailyRecap = resolvedDailyRecap,
+		hasPhoneWA = data.hasPhoneWA == true,
+		nightState = resolvedNightState,
+		learningState = resolvedLearningState,
 		lifetimeCommission = data.lifetimeCommission,
 		reputation = data.reputation,
 		rebirthCount = rebirthCount,
@@ -1117,6 +1142,10 @@ function EconomyService.syncState(player: any, plotIndex: number?, extraMeta: { 
 	})
 end
 
+function EconomyService.onToastSent(cb: (Player, string, string) -> ())
+	table.insert(toastSentObservers, cb)
+end
+
 function EconomyService.sendToast(player: any, level: "info" | "warn" | "error" | "success", text: string)
 	if not isRealPlayer(player) or not remotesFolder then
 		return
@@ -1127,6 +1156,9 @@ function EconomyService.sendToast(player: any, level: "info" | "warn" | "error" 
 			level = level,
 			text = text,
 		})
+	end
+	for _, obs in ipairs(toastSentObservers) do
+		pcall(obs, player :: Player, level, text)
 	end
 end
 
@@ -1830,9 +1862,8 @@ local function validatePlayerDistanceToExchangePoint(
 
 	if bestDist > maxRadius then
 		return false, string.format(
-			"Terlalu jauh dari %s! Jalan mendekat ke petugasnya dulu (maks %d studs).",
-			pointCfg.displayName,
-			maxRadius
+			"Terlalu jauh dari %s! Jalan mendekat ke petugasnya dulu ya.",
+			pointCfg.displayName
 		)
 	end
 
@@ -1892,9 +1923,8 @@ function EconomyService.handleExchangeCash(
 
 	if data.upgrades.plot_expand < (pointCfg.minPlotExpand or 0) then
 		return false, string.format(
-			"%s baru melayani penukaran setelah perluasan loket Lv.%d!",
-			pointCfg.displayName,
-			pointCfg.minPlotExpand
+			"%s baru melayani penukaran uang setelah bangunan loketmu diperluas!",
+			pointCfg.displayName
 		), nil
 	end
 
@@ -1913,8 +1943,7 @@ function EconomyService.handleExchangeCash(
 	local lastAt = cdBucket[pointId] or 0
 	local cdSec = math.max(0.4, pointCfg.cooldownSec or 1.5)
 	if now - lastAt < cdSec then
-		local waitSec = math.max(1, math.ceil(cdSec - (now - lastAt)))
-		return false, string.format("Petugas %s sedang menghitung uang, tunggu %d dtk ya!", pointCfg.displayName, waitSec), nil
+		return false, string.format("Petugas %s masih menghitung uang, tunggu sebentar ya!", pointCfg.displayName), nil
 	end
 
 	local desiredNum = if typeof(desiredDenomRaw) == "string" then tonumber(desiredDenomRaw) else desiredDenomRaw
@@ -2000,7 +2029,7 @@ function EconomyService.handleExchangeCash(
 		local receiveNotes = math.floor(totalValue / desiredDenom)
 		if currentTargetStock + receiveNotes > maxCapForTarget then
 			return false, string.format(
-				"Sekat pecahan %s di laci penuh (maks %d lembar, upgrade Laci Kas untuk perbesar!).",
+				"Sekat pecahan %s di laci penuh (maksimal %d lembar, beli laci kas yang lebih besar di toko!).",
 				FormatUtil.formatRupiah(desiredDenom),
 				maxCapForTarget
 			), nil
@@ -2013,7 +2042,7 @@ function EconomyService.handleExchangeCash(
 			AnalyticsService.logEconomy(player, "Sink", "Rupiah", adminFee, data.cash, "CashExchangeFee", pointId)
 		end
 		cdBucket[pointId] = now
-		AnalyticsService.logOnboardingStep(player, 4, "FirstCashExchange", { pointId = pointId })
+		AnalyticsService.logOnboardingStep(player, 6, "FirstCashExchange", { pointId = pointId })
 		AnalyticsService.logCustom(player, "economy_exchange_completed", totalValue, {
 			pointId = pointId,
 			denom = desiredKey,
@@ -2097,7 +2126,7 @@ function EconomyService.handleExchangeCash(
 		local roomLeft = math.max(0, maxCapForTarget - currentTargetStock)
 		if roomLeft <= 0 then
 			return false, string.format(
-				"Sekat laci untuk pecahan %s sudah penuh (%d/%d lembar)! Upgrade Laci Kas untuk menambah kapasitas.",
+				"Sekat laci untuk pecahan %s sudah penuh (%d/%d lembar)! Beli laci kas yang lebih besar di toko.",
 				FormatUtil.formatRupiah(desiredDenom),
 				currentTargetStock,
 				maxCapForTarget
@@ -2138,7 +2167,7 @@ function EconomyService.handleExchangeCash(
 	end
 	cdBucket[pointId] = now
 
-	AnalyticsService.logOnboardingStep(player, 4, "FirstCashExchange", { pointId = pointId })
+	AnalyticsService.logOnboardingStep(player, 6, "FirstCashExchange", { pointId = pointId })
 	AnalyticsService.logCustom(player, "economy_exchange_completed", actualTargetValue, {
 		pointId = pointId,
 		denom = desiredKey,
@@ -2189,7 +2218,7 @@ function EconomyService.buyUpgrade(player: Player, upgradeId: any): (boolean, st
 		return false, "Level upgrade tidak valid.", nil
 	end
 	if currentLevel >= upgradeDef.maxLevel then
-		return false, upgradeDef.displayName .. " sudah mencapai level maksimal!", nil
+		return false, upgradeDef.displayName .. " sudah memakai perlengkapan terbaik!", nil
 	end
 
 	local nextLevel = currentLevel + 1
@@ -2218,11 +2247,11 @@ function EconomyService.buyUpgrade(player: Player, upgradeId: any): (boolean, st
 	normalizeUpgrades(data.upgrades)
 	EconomyService.refreshLeaderstats(player)
 
-	AnalyticsService.logOnboardingStep(player, 3, "FirstUpgradeBought", { upgradeId = upgradeId })
+	AnalyticsService.logOnboardingStep(player, 5, "BeliUpgradePertama", { upgradeId = upgradeId })
 	if upgradeId == "qris_unlock" and nextLevel >= 1 then
-		AnalyticsService.logOnboardingStep(player, 5, "FirstQRISUnlocked", { upgradeId = upgradeId })
+		AnalyticsService.logOnboardingStep(player, 7, "FirstQRISUnlocked", { upgradeId = upgradeId })
 	elseif upgradeId == "hire_kasir" and nextLevel >= 1 then
-		AnalyticsService.logOnboardingStep(player, 6, "FirstKasirHired", { level = nextLevel })
+		AnalyticsService.logOnboardingStep(player, 8, "FirstKasirHired", { level = nextLevel })
 	end
 	if cost > 0 then
 		AnalyticsService.logEconomy(
@@ -2242,7 +2271,7 @@ function EconomyService.buyUpgrade(player: Player, upgradeId: any): (boolean, st
 		cost = cost,
 	})
 
-	return true, string.format("Berhasil upgrade %s ke %s!", upgradeDef.displayName, nextTier.name), nextLevel
+	return true, string.format("Perlengkapan diperbarui: %s Level %d (%s)!", upgradeDef.displayName, nextLevel, nextTier.name), nextLevel
 end
 
 -- Alias untuk kontrak lintas service (`m2-gameplay` & `TransactionService`)
@@ -2300,11 +2329,7 @@ function EconomyService.setLoketName(player: Player, rawInput: any): (boolean, s
 		local now = os.clock()
 		local lastCustom = lastCustomNameAt[player]
 		if lastCustom and (now - lastCustom) < CUSTOM_NAME_COOLDOWN_SEC then
-			local waitSec = math.max(1, math.ceil(CUSTOM_NAME_COOLDOWN_SEC - (now - lastCustom)))
-			return false, string.format(
-				"Tunggu %d detik lagi untuk ketik nama baru, atau pilih nama preset instan!",
-				waitSec
-			)
+			return false, "Tunggu sebentar sebelum mengganti tulisan papan nama lagi, atau pilih nama siap pakai!"
 		end
 
 		nameFilterInFlight[player] = true
@@ -2326,7 +2351,7 @@ function EconomyService.setLoketName(player: Player, rawInput: any): (boolean, s
 		end
 
 		if not filterOk or typeof(filteredOrErr) ~= "string" then
-			return false, "Filter teks sedang sibuk. Coba lagi sebentar atau pilih nama preset ya!"
+			return false, "Pengecekan nama sedang sibuk. Coba sebentar lagi atau pilih nama siap pakai ya!"
 		end
 
 		local filtered = string.gsub(filteredOrErr, "%c", "")
@@ -2335,7 +2360,7 @@ function EconomyService.setLoketName(player: Player, rawInput: any): (boolean, s
 
 		local strippedCheck = string.gsub(filtered, "[#%s%p]", "")
 		if filtered == "" or strippedCheck == "" or string.find(filtered, "⏱", 1, true) ~= nil then
-			return false, "Nama loket tersebut disensor sistem. Yuk pakai nama lain yang sopan atau pilih preset!"
+			return false, "Nama loket tersebut belum bisa dipasang di papan. Yuk pakai nama lain yang sopan!"
 		end
 
 		local filteredLen = utf8.len(filtered)
@@ -2382,6 +2407,762 @@ function EconomyService.updateSetting(player: Player, key: any, value: any): boo
 		return true
 	end
 	return false
+end
+
+-- =====================================================================
+-- FASE 3: SALDO DEPOSIT NUSABAYAR, BIAYA ADMIN, REKAP HARIAN, HP & MALAM
+-- =====================================================================
+
+local function ensurePPOBStateOnData(data: Types.PlayerData)
+	if not isFiniteNumber(data.depositBalance) then
+		data.depositBalance = PPOBConfig.InitialDepositBalance
+	else
+		data.depositBalance = math.max(0, math.floor(data.depositBalance :: number))
+	end
+	if not isFiniteNumber(data.kasSetor) then
+		data.kasSetor = 0
+	else
+		data.kasSetor = math.max(0, math.floor(data.kasSetor :: number))
+	end
+	if typeof(data.adminFeeSettings) ~= "table" then
+		data.adminFeeSettings = PPOBConfig.getDefaultAdminFeeSettings()
+	else
+		local fees = data.adminFeeSettings :: { [string]: number }
+		for _, prodId in ipairs(PPOBConfig.ProductOrder) do
+			local prod = PPOBConfig.Products[prodId]
+			if prod then
+				local cur = fees[prodId]
+				if not isFiniteNumber(cur) then
+					fees[prodId] = prod.defaultAdmin
+				else
+					fees[prodId] = PPOBConfig.clampAdminFee(prodId, cur :: number)
+				end
+			end
+		end
+	end
+	if typeof(data.dailyRecap) ~= "table" then
+		data.dailyRecap = DataTemplate.createDefaultDailyRecap("Hari_1") :: Types.DailyRecapData
+	elseif typeof((data.dailyRecap :: any).entries) ~= "table" then
+		(data.dailyRecap :: any).entries = {}
+	end
+	if typeof(data.hasPhoneWA) ~= "boolean" then
+		data.hasPhoneWA = false
+	end
+	if typeof(data.nightState) ~= "table" then
+		data.nightState = DataTemplate.createDefaultNightState() :: Types.NightStateData
+	end
+	if typeof(data.learningState) ~= "table" then
+		data.learningState = DataTemplate.createDefaultLearningState() :: Types.LearningStateData
+	else
+		local lsAny: any = data.learningState
+		local defLs = DataTemplate.createDefaultLearningState()
+		if typeof(lsAny.mastered) ~= "table" then
+			lsAny.mastered = defLs.mastered
+		else
+			for k, v in pairs(defLs.mastered) do
+				if typeof(lsAny.mastered[k]) ~= "boolean" then
+					lsAny.mastered[k] = v
+				end
+			end
+		end
+		if typeof(lsAny.forgiven) ~= "table" then
+			lsAny.forgiven = defLs.forgiven
+		else
+			lsAny.forgiven.wrongIdpel = lsAny.forgiven.wrongIdpel == true
+			lsAny.forgiven.wrongChange = lsAny.forgiven.wrongChange == true
+		end
+		if not isFiniteNumber(lsAny.adaptiveSkill) then
+			lsAny.adaptiveSkill = 0
+		else
+			lsAny.adaptiveSkill = math.floor(math.clamp(lsAny.adaptiveSkill, -1.0, 1.0) * 1000 + 0.5) / 1000
+		end
+	end
+end
+
+function EconomyService.getDepositBalance(player: any): number
+	local data = playerStore[player]
+	if not data then
+		return 0
+	end
+	ensurePPOBStateOnData(data)
+	return data.depositBalance :: number
+end
+
+function EconomyService.getKasSetor(player: any): number
+	local data = playerStore[player]
+	if not data then
+		return 0
+	end
+	ensurePPOBStateOnData(data)
+	return data.kasSetor :: number
+end
+
+function EconomyService.getMaxDepositable(player: any): number
+	local data = playerStore[player]
+	if not data then
+		return 0
+	end
+	ensurePPOBStateOnData(data)
+	return (data.kasSetor :: number) + math.max(0, math.floor(data.cash or 0))
+end
+
+function EconomyService.deductDeposit(player: any, amount: number, reasonProductId: string?): (boolean, string?, number)
+	local data = playerStore[player]
+	if not data then
+		return false, "Data pemain tidak ditemukan.", 0
+	end
+	ensurePPOBStateOnData(data)
+	if not isFiniteWholeNumber(amount) or amount <= 0 then
+		return false, "Nominal potong deposit tidak valid.", data.depositBalance :: number
+	end
+	local cur = data.depositBalance :: number
+	if cur < amount then
+		return false, string.format(
+			"Saldo Deposit Tidak Cukup! Butuh %s, saldo %s. Isi deposit di Bank Kampung / ATM.",
+			FormatUtil.formatRupiah(amount),
+			FormatUtil.formatRupiah(cur)
+		), cur
+	end
+	local nextBal = cur - amount
+	data.depositBalance = nextBal
+	if isRealPlayer(player) then
+		AnalyticsService.logEconomy(
+			player :: Player,
+			"Sink",
+			"Deposit",
+			amount,
+			nextBal,
+			"PPOBPayment",
+			reasonProductId or "ppob"
+		)
+	end
+	return true, nil, nextBal
+end
+
+function EconomyService.addKasSetor(player: any, amount: number): number
+	local data = playerStore[player]
+	if not data or not isFiniteNumber(amount) then
+		return 0
+	end
+	ensurePPOBStateOnData(data)
+	local addAmt = math.max(0, math.floor(amount))
+	if addAmt > 0 then
+		data.kasSetor = (data.kasSetor :: number) + addAmt
+	end
+	return data.kasSetor :: number
+end
+
+function EconomyService.deductFromLoketFunds(player: any, amount: number): number
+	local data = playerStore[player]
+	if not data or not isFiniteNumber(amount) then
+		return 0
+	end
+	ensurePPOBStateOnData(data)
+	local need = math.max(0, math.floor(amount))
+	if need == 0 then
+		return 0
+	end
+	local curSetor = data.kasSetor :: number
+	local fromSetor = math.min(curSetor, need)
+	data.kasSetor = curSetor - fromSetor
+	local rem = need - fromSetor
+	local fromCash = math.min(math.max(0, math.floor(data.cash or 0)), rem)
+	data.cash = math.max(0, math.floor(data.cash or 0) - fromCash)
+	EconomyService.refreshLeaderstats(player)
+	return fromSetor + fromCash
+end
+
+function EconomyService.depositToNusaBayar(
+	player: any,
+	amount: number,
+	source: string?
+): (boolean, string?, { fromKasSetor: number, fromCash: number, newDepositBalance: number, newKasSetor: number, newCash: number }?)
+	local data = playerStore[player]
+	if not data then
+		return false, "Data pemain tidak ditemukan.", nil
+	end
+	ensurePPOBStateOnData(data)
+	if not isFiniteWholeNumber(amount) then
+		return false, "Nominal setor harus bilangan bulat.", nil
+	end
+	local cfg = PPOBConfig.Deposit
+	if amount < cfg.MinAmount or amount > cfg.MaxAmount or amount % cfg.StepAmount ~= 0 then
+		return false, string.format(
+			"Nominal setor harus kelipatan Rp1.000 antara %s s/d %s.",
+			FormatUtil.formatRupiah(cfg.MinAmount),
+			FormatUtil.formatRupiah(cfg.MaxAmount)
+		), nil
+	end
+
+	local curSetor = data.kasSetor :: number
+	local curCash = math.max(0, math.floor(data.cash or 0))
+	local srcMode = if typeof(source) == "string" then string.lower(source) else "auto"
+
+	local fromSetor = 0
+	local fromCash = 0
+	if srcMode == "setor" then
+		if curSetor < amount then
+			return false, string.format("Uang setoran tagihan kurang (tersedia %s).", FormatUtil.formatRupiah(curSetor)), nil
+		end
+		fromSetor = amount
+	elseif srcMode == "cash" then
+		if curCash < amount then
+			return false, string.format("Saldo kas komisi kurang (tersedia %s).", FormatUtil.formatRupiah(curCash)), nil
+		end
+		fromCash = amount
+	else
+		local totalAvail = curSetor + curCash
+		if totalAvail < amount then
+			return false, string.format(
+				"Uang kas/setoran tidak cukup! Tersedia %s (Setoran %s + Kas %s).",
+				FormatUtil.formatRupiah(totalAvail),
+				FormatUtil.formatRupiah(curSetor),
+				FormatUtil.formatRupiah(curCash)
+			), nil
+		end
+		fromSetor = math.min(curSetor, amount)
+		fromCash = amount - fromSetor
+	end
+
+	-- Commit atomik 1:1 tanpa biaya admin (bank mitra loket)
+	data.kasSetor = curSetor - fromSetor
+	data.cash = curCash - fromCash
+	data.depositBalance = (data.depositBalance :: number) + amount
+	EconomyService.refreshLeaderstats(player)
+
+	if isRealPlayer(player) then
+		AnalyticsService.logEconomy(
+			player :: Player,
+			"Source",
+			"Deposit",
+			amount,
+			data.depositBalance :: number,
+			"BankDeposit",
+			srcMode
+		)
+	end
+
+	return true, nil, {
+		fromKasSetor = fromSetor,
+		fromCash = fromCash,
+		newDepositBalance = data.depositBalance :: number,
+		newKasSetor = data.kasSetor :: number,
+		newCash = data.cash,
+	}
+end
+
+function EconomyService.getAdminFeeSettings(player: any): { [string]: number }
+	local data = playerStore[player]
+	if not data then
+		return PPOBConfig.getDefaultAdminFeeSettings()
+	end
+	ensurePPOBStateOnData(data)
+	return table.clone(data.adminFeeSettings :: { [string]: number })
+end
+
+function EconomyService.getProductAdminFee(player: any, productId: string): (number, number, PPOBConfig.AdminTierEval)
+	local prod = PPOBConfig.getProduct(productId) or PPOBConfig.Products.pln_prepaid
+	local data = playerStore[player]
+	local configured = prod.defaultAdmin
+	if data then
+		ensurePPOBStateOnData(data)
+		local raw = (data.adminFeeSettings :: { [string]: number })[prod.id]
+		if isFiniteNumber(raw) then
+			configured = PPOBConfig.clampAdminFee(prod.id, raw)
+		end
+	end
+	local evalInfo = PPOBConfig.evaluateAdminFee(prod.id, configured)
+	return evalInfo.loketAdmin, prod.baseAdmin, evalInfo
+end
+
+function EconomyService.setProductAdminFee(
+	player: any,
+	rawProductId: any,
+	rawFee: any
+): (boolean, string?, number?, PPOBConfig.AdminTierEval?)
+	local data = playerStore[player]
+	if not data then
+		return false, "Data pemain tidak ditemukan.", nil, nil
+	end
+	ensurePPOBStateOnData(data)
+	local prod = PPOBConfig.getProduct(rawProductId)
+	if not prod then
+		return false, "Produk PPOB tidak dikenali.", nil, nil
+	end
+	if not isFiniteNumber(rawFee) then
+		return false, "Nominal biaya admin harus berupa angka valid.", nil, nil
+	end
+	local clamped = PPOBConfig.clampAdminFee(prod.id, rawFee :: number)
+	local fees = data.adminFeeSettings :: { [string]: number }
+	fees[prod.id] = clamped
+	local evalInfo = PPOBConfig.evaluateAdminFee(prod.id, clamped)
+	return true, string.format(
+		"Biaya admin %s dipasang %s (untung bersih %s per lembar).",
+		prod.shortLabel,
+		FormatUtil.formatRupiah(clamped),
+		FormatUtil.formatRupiah(evalInfo.margin)
+	), clamped, evalInfo
+end
+
+-- Accounting kembalian manual fleksibel (Item 12: menerima nominal pas, kelebihan, atau kekurangan selama stok laci cukup).
+function EconomyService.applyFlexibleCashChange(
+	player: Player,
+	tenderedNotes: any,
+	changeNotes: any,
+	applyTender: boolean
+): (boolean, string?, number, Types.DrawerStock?)
+	local data = playerStore[player]
+	if not data then
+		return false, "Data pemain tidak ditemukan.", 0, nil
+	end
+	local okTender, cleanTender, _tenderTotal, tenderErr = sanitizeNotesMap(tenderedNotes, true)
+	if not okTender or not cleanTender then
+		return false, tenderErr or "Uang bayaran pelanggan tidak valid.", 0, nil
+	end
+	local okChange, cleanChange, givenTotal, changeErr = sanitizeNotesMap(changeNotes, true)
+	if not okChange or not cleanChange then
+		return false, changeErr or "Format pecahan kembalian tidak valid.", 0, nil
+	end
+
+	-- Cek ketersediaan stok laci SEBELUM mutasi
+	for denomKey, qty in pairs(cleanChange) do
+		if qty > 0 then
+			local available = data.drawerStock[denomKey] or 0
+			if qty > available then
+				local denomVal = validDenomMap[denomKey] or 1000
+				return false, string.format(
+					"Stok pecahan %s di laci kurang (tersedia %d lembar).",
+					FormatUtil.formatRupiah(denomVal),
+					available
+				), 0, nil
+			end
+		end
+	end
+
+	for denomKey, qty in pairs(cleanChange) do
+		if qty > 0 then
+			data.drawerStock[denomKey] = math.max(0, (data.drawerStock[denomKey] or 0) - qty)
+		end
+	end
+	if applyTender then
+		for denomKey, qty in pairs(cleanTender) do
+			if qty > 0 then
+				data.drawerStock[denomKey] = (data.drawerStock[denomKey] or 0) + qty
+			end
+		end
+	end
+
+	return true, nil, givenTotal, cleanChange
+end
+
+function EconomyService.returnNotesToDrawer(player: Player, amount: number)
+	local data = playerStore[player]
+	if not data or not isFiniteNumber(amount) or amount <= 0 then
+		return
+	end
+	local notes = EconomyService.decomposeAmountToNotes(math.floor(amount))
+	for denomKey, qty in pairs(notes) do
+		if qty > 0 then
+			data.drawerStock[denomKey] = (data.drawerStock[denomKey] or 0) + qty
+		end
+	end
+end
+
+function EconomyService.applyReputationDelta(player: any, delta: number): number
+	local data = playerStore[player]
+	if not data or not isFiniteNumber(delta) then
+		return 0
+	end
+	data.reputation = math.max(0, math.floor((data.reputation or 0) + math.floor(delta)))
+	return data.reputation
+end
+
+function EconomyService.getDailyRecap(player: any): Types.DailyRecapData
+	local data = playerStore[player]
+	if not data then
+		return DataTemplate.createDefaultDailyRecap("Hari_1") :: Types.DailyRecapData
+	end
+	ensurePPOBStateOnData(data)
+	local rec = data.dailyRecap :: Types.DailyRecapData
+	local entriesCopy: { Types.DailyRecapEntry } = {}
+	for i, item in ipairs(rec.entries) do
+		entriesCopy[i] = table.clone(item)
+	end
+	return {
+		dayKey = rec.dayKey,
+		txCount = rec.txCount,
+		totalNominal = rec.totalNominal,
+		totalDepositCut = rec.totalDepositCut,
+		totalAdminRevenue = rec.totalAdminRevenue,
+		totalNetProfit = rec.totalNetProfit,
+		wrongIdpelCount = rec.wrongIdpelCount,
+		wrongIdpelLoss = rec.wrongIdpelLoss,
+		wrongChangeCount = rec.wrongChangeCount,
+		wrongChangeLoss = rec.wrongChangeLoss,
+		entries = entriesCopy,
+	}
+end
+
+function EconomyService.recordDailyRecapEntry(player: any, entry: Types.DailyRecapEntry)
+	local data = playerStore[player]
+	if not data then
+		return
+	end
+	ensurePPOBStateOnData(data)
+	local rec = data.dailyRecap :: Types.DailyRecapData
+	local cleanEntry = table.clone(entry)
+
+	if cleanEntry.status == "SALAH_IDPEL" then
+		rec.wrongIdpelCount += 1
+		rec.wrongIdpelLoss += math.max(0, math.floor(cleanEntry.nominalPokok + cleanEntry.baseAdmin))
+		rec.totalDepositCut += math.max(0, math.floor(cleanEntry.nominalPokok + cleanEntry.baseAdmin))
+	else
+		rec.txCount += 1
+		rec.totalNominal += math.max(0, math.floor(cleanEntry.nominalPokok))
+		rec.totalDepositCut += math.max(0, math.floor(cleanEntry.nominalPokok + cleanEntry.baseAdmin))
+		rec.totalAdminRevenue += math.max(0, math.floor(cleanEntry.loketAdmin))
+		rec.totalNetProfit += math.max(0, math.floor(cleanEntry.netProfit))
+	end
+
+	table.insert(rec.entries, cleanEntry)
+	while #rec.entries > 40 do
+		table.remove(rec.entries, 1)
+	end
+end
+
+function EconomyService.recordWrongChangeLoss(player: any, lossAmount: number)
+	local data = playerStore[player]
+	if not data or not isFiniteNumber(lossAmount) or lossAmount <= 0 then
+		return
+	end
+	ensurePPOBStateOnData(data)
+	local rec = data.dailyRecap :: Types.DailyRecapData
+	rec.wrongChangeCount += 1
+	rec.wrongChangeLoss += math.floor(lossAmount)
+end
+
+function EconomyService.resetDailyRecap(player: any, newDayKey: string?)
+	local data = playerStore[player]
+	if not data then
+		return
+	end
+	ensurePPOBStateOnData(data)
+	data.dailyRecap = DataTemplate.createDefaultDailyRecap(newDayKey) :: Types.DailyRecapData
+end
+
+-- API lintas worker untuk `cerita` (`PhoneOrderService`): HP WargaChat & settlement transfer
+function EconomyService.hasPhoneWA(player: any): boolean
+	local data = playerStore[player]
+	if not data then
+		return false
+	end
+	ensurePPOBStateOnData(data)
+	return data.hasPhoneWA == true
+end
+
+function EconomyService.unlockPhoneWA(player: any): boolean
+	local data = playerStore[player]
+	if not data then
+		return false
+	end
+	ensurePPOBStateOnData(data)
+	if data.hasPhoneWA == true then
+		return false
+	end
+	data.hasPhoneWA = true
+	EconomyService.syncState(player)
+	return true
+end
+
+function EconomyService.creditPhoneOrderTransfer(
+	player: Player,
+	totalCustomerPay: number,
+	commissionNet: number,
+	productId: string?
+): (boolean, { cashAdded: number, kasSetorAdded: number, newCash: number, newKasSetor: number }?)
+	local data = playerStore[player]
+	if not data then
+		return false, nil
+	end
+	ensurePPOBStateOnData(data)
+	if not isFiniteNumber(totalCustomerPay) or not isFiniteNumber(commissionNet) then
+		return false, nil
+	end
+
+	local cleanTotal = math.max(0, math.floor(totalCustomerPay))
+	local cleanNet = math.clamp(math.floor(commissionNet), 0, cleanTotal)
+	local modalBack = math.max(0, cleanTotal - cleanNet)
+
+	normalizeUpgrades(data.upgrades)
+	local expandTier = UpgradesConfig.plot_expand.tiers[data.upgrades.plot_expand] or UpgradesConfig.plot_expand.tiers[0]
+	local branchMult = expandTier.commissionMult or 1.0
+	local rebirthMult = EconomyService.getRebirthMultiplier(data.rebirthCount or 0)
+	local goldenMult = EconomyService.getGoldenReceiptBonusMult(player)
+	local boostMult, _ = EconomyService.getActiveBoostMultiplier(player)
+	local passKomisiMult = EconomyService.getPassCommissionMultiplier(player)
+	local eventCommMult = EventService.getCommissionMult()
+
+	-- Pengali hanya diterapkan pada margin komisi (tidak mencetak uang pokok gaib!)
+	local scaledProfit = math.floor(cleanNet * branchMult * rebirthMult * goldenMult * boostMult * passKomisiMult * eventCommMult)
+
+	data.kasSetor = (data.kasSetor :: number) + modalBack
+	data.cash = math.max(0, (data.cash or 0) + scaledProfit)
+	data.lifetimeCommission = (data.lifetimeCommission or 0) + scaledProfit
+	data.tutorialsCompleted = (data.tutorialsCompleted or 0) + 1
+	data.totalCustomersServed = (data.totalCustomersServed or 0) + 1
+	EconomyService.refreshLeaderstats(player)
+
+	if isRealPlayer(player) and scaledProfit > 0 then
+		AnalyticsService.logEconomy(
+			player,
+			"Source",
+			"Rupiah",
+			scaledProfit,
+			data.cash,
+			"PhoneOrderPayout",
+			productId or "wargachat"
+		)
+	end
+
+	if productId ~= "kolektif" then
+		EconomyService.markLearningMastered(player, "phone_order")
+	end
+	EconomyService.syncState(player)
+	return true, {
+		cashAdded = scaledProfit,
+		kasSetorAdded = modalBack,
+		newCash = data.cash,
+		newKasSetor = data.kasSetor :: number,
+	}
+end
+
+-- API lintas worker untuk `malam` (`NightSecurityService`): status malam & kerugian kemalingan 15%-25%
+function EconomyService.getNightState(player: any): Types.NightStateData
+	local data = playerStore[player]
+	if not data then
+		return DataTemplate.createDefaultNightState() :: Types.NightStateData
+	end
+	ensurePPOBStateOnData(data)
+	return table.clone(data.nightState :: Types.NightStateData)
+end
+
+function EconomyService.setNightState(player: any, partial: { [string]: any })
+	local data = playerStore[player]
+	if not data or typeof(partial) ~= "table" then
+		return
+	end
+	ensurePPOBStateOnData(data)
+	local ns = data.nightState :: Types.NightStateData
+	if isFiniteNumber(partial.lastSleptDay) then
+		ns.lastSleptDay = math.max(0, math.floor(partial.lastSleptDay))
+	end
+	if isFiniteNumber(partial.tiredLevel) then
+		ns.tiredLevel = math.clamp(math.floor(partial.tiredLevel), 0, 2)
+	end
+	if typeof(partial.rollingDoorClosed) == "boolean" then
+		ns.rollingDoorClosed = partial.rollingDoorClosed
+	end
+	if isFiniteNumber(partial.lastBurglaryLoss) then
+		ns.lastBurglaryLoss = math.max(0, math.floor(partial.lastBurglaryLoss))
+	end
+	if isFiniteNumber(partial.totalNightsSlept) then
+		ns.totalNightsSlept = math.max(0, math.floor(partial.totalNightsSlept))
+	end
+end
+
+function EconomyService.applyNightBurglaryLoss(player: any, lossRate: number): (number, number)
+	local data = playerStore[player]
+	if not data then
+		return 0, 0
+	end
+	ensurePPOBStateOnData(data)
+	local rate = if isFiniteNumber(lossRate) then math.clamp(lossRate, 0, 0.5) else 0.20
+
+	local curCash = math.max(0, math.floor(data.cash or 0))
+	local cashLost = math.floor(curCash * rate)
+	data.cash = math.max(0, curCash - cashLost)
+
+	local curSetor = data.kasSetor :: number
+	local setorLost = math.floor(curSetor * rate)
+	data.kasSetor = math.max(0, curSetor - setorLost)
+
+	-- Potong juga sebagian lembar di laci tunai secara proporsional (sisakan minimal 2 lembar receh kecil agar anti-softlock)
+	local drawerNotesLostValue = 0
+	for _, denom in ipairs(sortedDenomsDesc) do
+		local key = tostring(denom)
+		local qty = math.max(0, math.floor(data.drawerStock[key] or 0))
+		local floorKeep = if denom <= 5000 then 2 else 0
+		local stealable = math.max(0, qty - floorKeep)
+		if stealable > 0 then
+			local take = math.floor(stealable * rate)
+			if take > 0 then
+				data.drawerStock[key] = qty - take
+				drawerNotesLostValue += take * denom
+			end
+		end
+	end
+
+	local drawerLost = setorLost + drawerNotesLostValue
+	local totalLost = cashLost + drawerLost
+	local ns = data.nightState :: Types.NightStateData
+	ns.lastBurglaryLoss = totalLost
+
+	EconomyService.refreshLeaderstats(player)
+	if isRealPlayer(player) and totalLost > 0 then
+		AnalyticsService.logEconomy(
+			player :: Player,
+			"Sink",
+			"Rupiah",
+			totalLost,
+			data.cash,
+			"NightBurglary",
+			"rolling_door_open"
+		)
+	end
+	EconomyService.syncState(player)
+	return cashLost, drawerLost
+end
+
+function EconomyService.syncLearningAttributes(player: any)
+	if not isRealPlayer(player) then
+		return
+	end
+	local ls = EconomyService.getLearningState(player)
+	local pl = player :: Player
+	pcall(function()
+		pl:SetAttribute("LearnMasteredJson", HttpService:JSONEncode(ls.mastered))
+		pl:SetAttribute("LearnForgivenJson", HttpService:JSONEncode(ls.forgiven))
+	end)
+end
+
+function EconomyService.getLearningState(player: any): Types.LearningStateData
+	local data = playerStore[player]
+	if not data then
+		return DataTemplate.createDefaultLearningState() :: Types.LearningStateData
+	end
+	ensurePPOBStateOnData(data)
+	local ls = data.learningState :: Types.LearningStateData
+	return {
+		mastered = table.clone(ls.mastered) :: any,
+		forgiven = table.clone(ls.forgiven) :: any,
+	}
+end
+
+function EconomyService.markLearningMastered(player: any, stepKey: string): boolean
+	local data = playerStore[player]
+	if not data or typeof(stepKey) ~= "string" then
+		return false
+	end
+	ensurePPOBStateOnData(data)
+	local ls = data.learningState :: Types.LearningStateData
+	local mAny: any = ls.mastered
+	if typeof(mAny[stepKey]) ~= "boolean" then
+		return false
+	end
+	if mAny[stepKey] == true then
+		return false
+	end
+	mAny[stepKey] = true
+	EconomyService.syncLearningAttributes(player)
+	return true
+end
+
+function EconomyService.isLearningForgivenUsed(player: any, kind: "wrongIdpel" | "wrongChange"): boolean
+	local data = playerStore[player]
+	if not data then
+		return true
+	end
+	ensurePPOBStateOnData(data)
+	local ls = data.learningState :: Types.LearningStateData
+	local fAny: any = ls.forgiven
+	return fAny[kind] == true
+end
+
+function EconomyService.consumeLearningForgiveness(player: any, kind: "wrongIdpel" | "wrongChange"): boolean
+	local data = playerStore[player]
+	if not data then
+		return false
+	end
+	ensurePPOBStateOnData(data)
+	local ls = data.learningState :: Types.LearningStateData
+	local fAny: any = ls.forgiven
+	if fAny[kind] ~= false then
+		return false
+	end
+	fAny[kind] = true
+	EconomyService.syncLearningAttributes(player)
+	return true
+end
+
+function EconomyService.getAdaptiveSkill(player: any): number
+	local data = playerStore[player]
+	if not data then
+		return 0
+	end
+	ensurePPOBStateOnData(data)
+	local lsAny: any = data.learningState
+	return if isFiniteNumber(lsAny.adaptiveSkill) then math.clamp(lsAny.adaptiveSkill, -1.0, 1.0) else 0
+end
+
+function EconomyService.recordAdaptiveOutcome(
+	player: any,
+	outcome: "fast_success" | "normal_success" | "failure"
+): number
+	local data = playerStore[player]
+	if not data then
+		return 0
+	end
+	ensurePPOBStateOnData(data)
+	local lsAny: any = data.learningState
+	local nextSkill = CustomersConfig.updateAdaptiveSkill(lsAny.adaptiveSkill, outcome)
+	lsAny.adaptiveSkill = nextSkill
+	return nextSkill
+end
+
+function EconomyService.setAdaptiveSkillForTest(player: any, skill: number): number
+	if not RunService:IsStudio() then
+		return 0
+	end
+	local data = playerStore[player]
+	if not data then
+		return 0
+	end
+	ensurePPOBStateOnData(data)
+	local clean = if isFiniteNumber(skill)
+		then math.floor(math.clamp(skill, -1.0, 1.0) * 1000 + 0.5) / 1000
+		else 0
+	(data.learningState :: any).adaptiveSkill = clean
+	return clean
+end
+
+function EconomyService.resetLearningStateForTest(player: any, markForgivenUsed: boolean?)
+	if not RunService:IsStudio() then
+		return
+	end
+	local data = playerStore[player]
+	if not data then
+		return
+	end
+	data.learningState = DataTemplate.createDefaultLearningState() :: Types.LearningStateData
+	if markForgivenUsed == true then
+		(data.learningState :: any).forgiven.wrongIdpel = true;
+		(data.learningState :: any).forgiven.wrongChange = true
+	end
+	EconomyService.syncLearningAttributes(player)
+end
+
+function EconomyService.setDepositBalanceForTest(player: any, amount: number): (boolean, number)
+	if not RunService:IsStudio() then
+		return false, 0
+	end
+	local data = playerStore[player]
+	if not data or not isFiniteNumber(amount) then
+		return false, 0
+	end
+	ensurePPOBStateOnData(data)
+	data.depositBalance = math.max(0, math.floor(amount))
+	EconomyService.syncState(player)
+	return true, data.depositBalance :: number
 end
 
 return EconomyService

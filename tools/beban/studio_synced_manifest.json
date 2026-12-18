@@ -1,0 +1,577 @@
+{
+  "seededFrom": "studio_verified_disk",
+  "seededAt": "2026-12-18T15:39:46.916708+00:00",
+  "moduleCount": 95,
+  "modules": {
+    "src/client/AudioController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/AudioController",
+      "className": "ModuleScript",
+      "bytes": 13217,
+      "fnv32": 100174746
+    },
+    "src/client/BangkuController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/BangkuController",
+      "className": "ModuleScript",
+      "bytes": 28848,
+      "fnv32": 3289356627
+    },
+    "src/client/CashierView.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/CashierView",
+      "className": "ModuleScript",
+      "bytes": 25113,
+      "fnv32": 3030356309
+    },
+    "src/client/ClientState.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/ClientState",
+      "className": "ModuleScript",
+      "bytes": 41002,
+      "fnv32": 2522369650
+    },
+    "src/client/CustomerVisualController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/CustomerVisualController",
+      "className": "ModuleScript",
+      "bytes": 112157,
+      "fnv32": 2575536107
+    },
+    "src/client/InteractionController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/InteractionController",
+      "className": "ModuleScript",
+      "bytes": 23909,
+      "fnv32": 1830082226
+    },
+    "src/client/InteriorLoket.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/InteriorLoket",
+      "className": "ModuleScript",
+      "bytes": 6952,
+      "fnv32": 1249440449
+    },
+    "src/client/KampungAudio.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/KampungAudio",
+      "className": "ModuleScript",
+      "bytes": 3872,
+      "fnv32": 3624111911
+    },
+    "src/client/KampungController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/KampungController",
+      "className": "ModuleScript",
+      "bytes": 12878,
+      "fnv32": 1607304619
+    },
+    "src/client/KampungKitten.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/KampungKitten",
+      "className": "ModuleScript",
+      "bytes": 6496,
+      "fnv32": 3115829120
+    },
+    "src/client/KampungWeather.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/KampungWeather",
+      "className": "ModuleScript",
+      "bytes": 34630,
+      "fnv32": 2303048358
+    },
+    "src/client/LoketCalendar.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/LoketCalendar",
+      "className": "ModuleScript",
+      "bytes": 5566,
+      "fnv32": 2818858056
+    },
+    "src/client/NeighbourController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/NeighbourController",
+      "className": "ModuleScript",
+      "bytes": 5891,
+      "fnv32": 3046379605
+    },
+    "src/client/NightSecurityController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/NightSecurityController",
+      "className": "ModuleScript",
+      "bytes": 43445,
+      "fnv32": 1128132256
+    },
+    "src/client/NpcStride.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/NpcStride",
+      "className": "ModuleScript",
+      "bytes": 10703,
+      "fnv32": 186502422
+    },
+    "src/client/OpeningController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/OpeningController",
+      "className": "ModuleScript",
+      "bytes": 6159,
+      "fnv32": 532524169
+    },
+    "src/client/PanduanDuniaController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/PanduanDuniaController",
+      "className": "ModuleScript",
+      "bytes": 15964,
+      "fnv32": 2002844811
+    },
+    "src/client/Payung.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/Payung",
+      "className": "ModuleScript",
+      "bytes": 6794,
+      "fnv32": 2904185154
+    },
+    "src/client/PhoneOrderController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/PhoneOrderController",
+      "className": "ModuleScript",
+      "bytes": 6541,
+      "fnv32": 2641334613
+    },
+    "src/client/PrinterFXController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/PrinterFXController",
+      "className": "ModuleScript",
+      "bytes": 28727,
+      "fnv32": 302317862
+    },
+    "src/client/StoryController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/StoryController",
+      "className": "ModuleScript",
+      "bytes": 51267,
+      "fnv32": 2845674522
+    },
+    "src/client/TanganKasir.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/TanganKasir",
+      "className": "ModuleScript",
+      "bytes": 52837,
+      "fnv32": 100757237
+    },
+    "src/client/UI/BerkasMeja.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/BerkasMeja",
+      "className": "ModuleScript",
+      "bytes": 44720,
+      "fnv32": 1178398355
+    },
+    "src/client/UI/BugReportUI.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/BugReportUI",
+      "className": "ModuleScript",
+      "bytes": 38921,
+      "fnv32": 4240094034
+    },
+    "src/client/UI/BukuManualUI.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/BukuManualUI",
+      "className": "ModuleScript",
+      "bytes": 31091,
+      "fnv32": 270064419
+    },
+    "src/client/UI/CounterPCModal.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/CounterPCModal",
+      "className": "ModuleScript",
+      "bytes": 12852,
+      "fnv32": 66865022
+    },
+    "src/client/UI/DepositBankModal.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/DepositBankModal",
+      "className": "ModuleScript",
+      "bytes": 29965,
+      "fnv32": 2749608473
+    },
+    "src/client/UI/ExchangeModal.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/ExchangeModal",
+      "className": "ModuleScript",
+      "bytes": 28399,
+      "fnv32": 1022020022
+    },
+    "src/client/UI/HUDController.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/HUDController",
+      "className": "ModuleScript",
+      "bytes": 42209,
+      "fnv32": 2334235266
+    },
+    "src/client/UI/LaciTunai.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/LaciTunai",
+      "className": "ModuleScript",
+      "bytes": 26863,
+      "fnv32": 3274205404
+    },
+    "src/client/UI/LoketIcons.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/LoketIcons",
+      "className": "ModuleScript",
+      "bytes": 3567,
+      "fnv32": 1456033360
+    },
+    "src/client/UI/LoketNameModal.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/LoketNameModal",
+      "className": "ModuleScript",
+      "bytes": 20525,
+      "fnv32": 1161333918
+    },
+    "src/client/UI/MejaPC.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/MejaPC",
+      "className": "ModuleScript",
+      "bytes": 25485,
+      "fnv32": 1864701997
+    },
+    "src/client/UI/NusaDesktopArt.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/NusaDesktopArt",
+      "className": "ModuleScript",
+      "bytes": 35760,
+      "fnv32": 4210507327
+    },
+    "src/client/UI/PPOBAppUI.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/PPOBAppUI",
+      "className": "ModuleScript",
+      "bytes": 128266,
+      "fnv32": 952862275
+    },
+    "src/client/UI/PaymentModal.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/PaymentModal",
+      "className": "ModuleScript",
+      "bytes": 10504,
+      "fnv32": 2344958420
+    },
+    "src/client/UI/PhoneChatUI.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/PhoneChatUI",
+      "className": "ModuleScript",
+      "bytes": 35760,
+      "fnv32": 3630217615
+    },
+    "src/client/UI/PrinterLoket.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/PrinterLoket",
+      "className": "ModuleScript",
+      "bytes": 28234,
+      "fnv32": 4288708309
+    },
+    "src/client/UI/QuestModal.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/QuestModal",
+      "className": "ModuleScript",
+      "bytes": 65771,
+      "fnv32": 1037243099
+    },
+    "src/client/UI/RebirthModal.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/RebirthModal",
+      "className": "ModuleScript",
+      "bytes": 21190,
+      "fnv32": 3489389484
+    },
+    "src/client/UI/ReceiptModal.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/ReceiptModal",
+      "className": "ModuleScript",
+      "bytes": 20316,
+      "fnv32": 513820517
+    },
+    "src/client/UI/SapaWarga.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/SapaWarga",
+      "className": "ModuleScript",
+      "bytes": 5148,
+      "fnv32": 2325907885
+    },
+    "src/client/UI/ShopModal.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/ShopModal",
+      "className": "ModuleScript",
+      "bytes": 38165,
+      "fnv32": 2400524983
+    },
+    "src/client/UI/StoryUI.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/StoryUI",
+      "className": "ModuleScript",
+      "bytes": 42549,
+      "fnv32": 1828918685
+    },
+    "src/client/UI/Theme.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/UI/Theme",
+      "className": "ModuleScript",
+      "bytes": 14498,
+      "fnv32": 1556544652
+    },
+    "src/client/WargaOutfit.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client/WargaOutfit",
+      "className": "ModuleScript",
+      "bytes": 44062,
+      "fnv32": 3212013648
+    },
+    "src/client/init.client.luau": {
+      "rbxPath": "StarterPlayer/StarterPlayerScripts/Client",
+      "className": "LocalScript",
+      "bytes": 16263,
+      "fnv32": 3907764479
+    },
+    "src/server/AnalyticsService.luau": {
+      "rbxPath": "ServerScriptService/Server/AnalyticsService",
+      "className": "ModuleScript",
+      "bytes": 8748,
+      "fnv32": 514180
+    },
+    "src/server/BugReportService.luau": {
+      "rbxPath": "ServerScriptService/Server/BugReportService",
+      "className": "ModuleScript",
+      "bytes": 25772,
+      "fnv32": 2910511845
+    },
+    "src/server/CustomerService.luau": {
+      "rbxPath": "ServerScriptService/Server/CustomerService",
+      "className": "ModuleScript",
+      "bytes": 117817,
+      "fnv32": 2629717185
+    },
+    "src/server/DataService.luau": {
+      "rbxPath": "ServerScriptService/Server/DataService",
+      "className": "ModuleScript",
+      "bytes": 15585,
+      "fnv32": 2513128372
+    },
+    "src/server/DataTemplate.luau": {
+      "rbxPath": "ServerScriptService/Server/DataTemplate",
+      "className": "ModuleScript",
+      "bytes": 21865,
+      "fnv32": 2757795721
+    },
+    "src/server/DevFallbackBuilder.luau": {
+      "rbxPath": "ServerScriptService/Server/DevFallbackBuilder",
+      "className": "ModuleScript",
+      "bytes": 75275,
+      "fnv32": 696529682
+    },
+    "src/server/DisruptionService.luau": {
+      "rbxPath": "ServerScriptService/Server/DisruptionService",
+      "className": "ModuleScript",
+      "bytes": 31826,
+      "fnv32": 2928106138
+    },
+    "src/server/EconomyService.luau": {
+      "rbxPath": "ServerScriptService/Server/EconomyService",
+      "className": "ModuleScript",
+      "bytes": 109104,
+      "fnv32": 4016999984
+    },
+    "src/server/EmployeeService.luau": {
+      "rbxPath": "ServerScriptService/Server/EmployeeService",
+      "className": "ModuleScript",
+      "bytes": 31111,
+      "fnv32": 1651864215
+    },
+    "src/server/EventService.luau": {
+      "rbxPath": "ServerScriptService/Server/EventService",
+      "className": "ModuleScript",
+      "bytes": 15095,
+      "fnv32": 1080771407
+    },
+    "src/server/InvitationService.luau": {
+      "rbxPath": "ServerScriptService/Server/InvitationService",
+      "className": "ModuleScript",
+      "bytes": 6639,
+      "fnv32": 1715449169
+    },
+    "src/server/MonetizationService.luau": {
+      "rbxPath": "ServerScriptService/Server/MonetizationService",
+      "className": "ModuleScript",
+      "bytes": 21389,
+      "fnv32": 2166094825
+    },
+    "src/server/NightSecurityService.luau": {
+      "rbxPath": "ServerScriptService/Server/NightSecurityService",
+      "className": "ModuleScript",
+      "bytes": 100455,
+      "fnv32": 1678691917
+    },
+    "src/server/OpeningService.luau": {
+      "rbxPath": "ServerScriptService/Server/OpeningService",
+      "className": "ModuleScript",
+      "bytes": 5554,
+      "fnv32": 1458316413
+    },
+    "src/server/PhoneOrderService.luau": {
+      "rbxPath": "ServerScriptService/Server/PhoneOrderService",
+      "className": "ModuleScript",
+      "bytes": 30302,
+      "fnv32": 1280413735
+    },
+    "src/server/PlotService.luau": {
+      "rbxPath": "ServerScriptService/Server/PlotService",
+      "className": "ModuleScript",
+      "bytes": 71722,
+      "fnv32": 1796101183
+    },
+    "src/server/QuestService.luau": {
+      "rbxPath": "ServerScriptService/Server/QuestService",
+      "className": "ModuleScript",
+      "bytes": 31616,
+      "fnv32": 1292205727
+    },
+    "src/server/SeatService.luau": {
+      "rbxPath": "ServerScriptService/Server/SeatService",
+      "className": "ModuleScript",
+      "bytes": 57810,
+      "fnv32": 3107188867
+    },
+    "src/server/StoryService.luau": {
+      "rbxPath": "ServerScriptService/Server/StoryService",
+      "className": "ModuleScript",
+      "bytes": 34508,
+      "fnv32": 2320763213
+    },
+    "src/server/TransactionService.luau": {
+      "rbxPath": "ServerScriptService/Server/TransactionService",
+      "className": "ModuleScript",
+      "bytes": 162101,
+      "fnv32": 3707871678
+    },
+    "src/server/WorldCycleService.luau": {
+      "rbxPath": "ServerScriptService/Server/WorldCycleService",
+      "className": "ModuleScript",
+      "bytes": 19901,
+      "fnv32": 146255819
+    },
+    "src/server/init.server.luau": {
+      "rbxPath": "ServerScriptService/Server",
+      "className": "Script",
+      "bytes": 65875,
+      "fnv32": 4264283788
+    },
+    "src/shared/Calendar.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Calendar",
+      "className": "ModuleScript",
+      "bytes": 1496,
+      "fnv32": 648338579
+    },
+    "src/shared/Config/AmbienceBank.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/AmbienceBank",
+      "className": "ModuleScript",
+      "bytes": 1515,
+      "fnv32": 41430538
+    },
+    "src/shared/Config/BugReportConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/BugReportConfig",
+      "className": "ModuleScript",
+      "bytes": 13034,
+      "fnv32": 3563565967
+    },
+    "src/shared/Config/CustomersConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/CustomersConfig",
+      "className": "ModuleScript",
+      "bytes": 30212,
+      "fnv32": 161315823
+    },
+    "src/shared/Config/DenominationsConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/DenominationsConfig",
+      "className": "ModuleScript",
+      "bytes": 5185,
+      "fnv32": 1274911870
+    },
+    "src/shared/Config/DisruptionsConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/DisruptionsConfig",
+      "className": "ModuleScript",
+      "bytes": 7038,
+      "fnv32": 510174725
+    },
+    "src/shared/Config/EmployeesConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/EmployeesConfig",
+      "className": "ModuleScript",
+      "bytes": 3905,
+      "fnv32": 826773430
+    },
+    "src/shared/Config/EventsConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/EventsConfig",
+      "className": "ModuleScript",
+      "bytes": 5039,
+      "fnv32": 2713624287
+    },
+    "src/shared/Config/ManualBookConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/ManualBookConfig",
+      "className": "ModuleScript",
+      "bytes": 14535,
+      "fnv32": 2746136744
+    },
+    "src/shared/Config/MonetizationConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/MonetizationConfig",
+      "className": "ModuleScript",
+      "bytes": 2084,
+      "fnv32": 1477779556
+    },
+    "src/shared/Config/Neighbourhood.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/Neighbourhood",
+      "className": "ModuleScript",
+      "bytes": 8610,
+      "fnv32": 1162239089
+    },
+    "src/shared/Config/NightConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/NightConfig",
+      "className": "ModuleScript",
+      "bytes": 6897,
+      "fnv32": 1839151988
+    },
+    "src/shared/Config/OpeningConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/OpeningConfig",
+      "className": "ModuleScript",
+      "bytes": 1230,
+      "fnv32": 2667194801
+    },
+    "src/shared/Config/PPOBConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/PPOBConfig",
+      "className": "ModuleScript",
+      "bytes": 22650,
+      "fnv32": 2002596826
+    },
+    "src/shared/Config/PhoneOrderConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/PhoneOrderConfig",
+      "className": "ModuleScript",
+      "bytes": 8417,
+      "fnv32": 559602740
+    },
+    "src/shared/Config/QuestsConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/QuestsConfig",
+      "className": "ModuleScript",
+      "bytes": 10244,
+      "fnv32": 1102988471
+    },
+    "src/shared/Config/RedeemCodesConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/RedeemCodesConfig",
+      "className": "ModuleScript",
+      "bytes": 2240,
+      "fnv32": 3858543677
+    },
+    "src/shared/Config/Seats.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/Seats",
+      "className": "ModuleScript",
+      "bytes": 3064,
+      "fnv32": 102769721
+    },
+    "src/shared/Config/SoundBank.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/SoundBank",
+      "className": "ModuleScript",
+      "bytes": 9137,
+      "fnv32": 2520881348
+    },
+    "src/shared/Config/StoryConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/StoryConfig",
+      "className": "ModuleScript",
+      "bytes": 70798,
+      "fnv32": 547287678
+    },
+    "src/shared/Config/TransactionsConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/TransactionsConfig",
+      "className": "ModuleScript",
+      "bytes": 4819,
+      "fnv32": 3474040006
+    },
+    "src/shared/Config/UpgradesConfig.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Config/UpgradesConfig",
+      "className": "ModuleScript",
+      "bytes": 15465,
+      "fnv32": 2704807773
+    },
+    "src/shared/CustomerRoute.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/CustomerRoute",
+      "className": "ModuleScript",
+      "bytes": 17813,
+      "fnv32": 635642355
+    },
+    "src/shared/FormatUtil.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/FormatUtil",
+      "className": "ModuleScript",
+      "bytes": 2340,
+      "fnv32": 3488244547
+    },
+    "src/shared/RemotesContract.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/RemotesContract",
+      "className": "ModuleScript",
+      "bytes": 2041,
+      "fnv32": 4115046242
+    },
+    "src/shared/Types.luau": {
+      "rbxPath": "ReplicatedStorage/Shared/Types",
+      "className": "ModuleScript",
+      "bytes": 10786,
+      "fnv32": 3662114920
+    }
+  }
+}
