@@ -32,6 +32,7 @@ local StoryService = {}
 local initialized = false
 local remotesFolder: Folder? = nil
 local lastActionAt: { [Player]: number } = {}
+local lastRecoverAt: { [Player]: number } = {}
 local lastStoryCustomerQueuedAt: { [Player]: number } = {}
 
 local function isSafeShortString(v: any, maxLen: number): boolean
@@ -245,6 +246,32 @@ end
 
 -- Antrekan pelanggan khusus cerita (mis. Bang Modusan Misi 1.3) MENGGANTIKAN satu kedatangan reguler.
 -- Memakai cooldown anti-farming sehingga abandon/restart tidak bisa memproduksi pelanggan penipu ekstra.
+local function hasActiveStoryCustomerAtPlot(plotIndex: number?): boolean
+	if not plotIndex then
+		return false
+	end
+	local csAny: any = CustomerService
+	if typeof(csAny.getCounterCustomer) ~= "function" then
+		return false
+	end
+	for cIdx = 1, 3 do
+		local ok, rec, rt = pcall(csAny.getCounterCustomer, plotIndex, cIdx)
+		if ok and rec then
+			local st = rec.state
+			if st ~= "LEAVING_HAPPY" and st ~= "LEAVING_ANGRY" then
+				local isStoryFraud = (rt and rt.isFraud == true)
+					or (rec.order and rec.order.isFraud == true)
+					or rec.archetypeId == "penipu_kasbon"
+					or (rt and typeof(rt.missionId) == "string" and rt.missionId ~= "")
+				if isStoryFraud then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
 local function tryQueueStoryCustomerForStep(player: Player, mission: StoryConfig.MissionDef, step: StoryConfig.MissionStep)
 	if step.kind ~= "reject_fraud" or not step.storyCustomer then
 		return
@@ -574,6 +601,76 @@ local function handleStoryRemote(player: Player, rawAction: any, rawArg: any)
 			pushStorySync(player, sp, nil, nil)
 		end
 		return
+	elseif action == "recover_stuck_step" then
+		local now = os.clock()
+		local prevRec = lastRecoverAt[player] or -10
+		if now - prevRec < 5.0 then
+			EconomyService.sendToast(player, "warn", "Tunggu sebentar sebelum mengulang langkah misi lagi.")
+			return
+		end
+		lastRecoverAt[player] = now
+
+		-- Tidak pernah menghapus completedMissions, unlockedTitles, unlockedCosmetics, atau progres bab sebelumnya!
+		local plotIndex = PlotService.getPlayerPlotIndex(player)
+		local openingStep: number? = if plotIndex then OpeningService.step(plotIndex) else nil
+		local recoveredMsg = ""
+
+		if (not sp.prologueDone) and ((openingStep ~= nil and openingStep == 0) or (data.totalCustomersServed or 0) >= 1) then
+			sp.prologueDone = true
+			sp.introSeen = true
+			recoveredMsg = "Status prolog sudah dipulihkan! Misi warga siap dilanjutkan."
+		end
+
+		if sp.activeMissionId ~= "" then
+			local m = StoryConfig.getMission(sp.activeMissionId)
+			if not m or sp.completedMissions[sp.activeMissionId] == true then
+				sp.activeMissionId = ""
+				sp.activeStepIndex = 0
+				sp.stepProgress = 0
+				local avail = StoryConfig.getAvailableMissionIds(sp.prologueDone, "", sp.completedMissions)
+				sp.trackedMissionId = avail[1] or ""
+				recoveredMsg = "Penanda misi lama yang tidak sinkron sudah dibersihkan. Silakan lanjut dari misi tersedia."
+			else
+				sp.activeStepIndex = math.clamp(math.floor(sp.activeStepIndex or 1), 1, #m.steps)
+				sp.stepProgress = 0
+				local st = m.steps[sp.activeStepIndex]
+				if st and st.kind == "reject_fraud" then
+					if plotIndex and not hasActiveStoryCustomerAtPlot(plotIndex) then
+						-- Bersihkan antrean pelanggan cerita lama & antrekan ulang dengan aman
+						lastStoryCustomerQueuedAt[player] = nil
+						local csAny: any = CustomerService
+						if typeof(csAny.clearStoryCustomerQueue) == "function" then
+							pcall(csAny.clearStoryCustomerQueue, plotIndex)
+						end
+						tryQueueStoryCustomerForStep(player, m, st)
+					end
+				end
+				recoveredMsg = string.format(
+					"Langkah '%s' pada misi %s sudah diulang dengan aman. Progres bab sebelumnya tetap utuh!",
+					if st then st.shortObjective else "aktif",
+					m.code
+				)
+			end
+		elseif recoveredMsg == "" then
+			local avail = StoryConfig.getAvailableMissionIds(sp.prologueDone, "", sp.completedMissions)
+			sp.trackedMissionId = avail[1] or ""
+			recoveredMsg = if #avail > 0
+				then "Penanda misi aktif disegarkan. Ikuti penanda warga yang menyala!"
+				else "Tidak ada misi nyangkut saat ini. Semua progres ceritamu tersimpan aman."
+		end
+
+		AnalyticsService.logCustom(player, "story_step_recovered", sp.chapter, {
+			missionId = sp.activeMissionId,
+			stepIndex = sp.activeStepIndex,
+		})
+		pushStorySync(player, sp, "step_recovered", {
+			missionId = sp.activeMissionId,
+			stepIndex = sp.activeStepIndex,
+			message = recoveredMsg,
+		})
+		EconomyService.sendToast(player, "info", recoveredMsg)
+		savePlayerAsync(player)
+		return
 	end
 end
 
@@ -700,8 +797,46 @@ function StoryService.initPlayer(player: Player)
 	end)
 end
 
+function StoryService.getDebugSnapshot(player: Player): { [string]: any }
+	local data = EconomyService.getPlayerData(player)
+	if not data then
+		return {
+			chapter = 1,
+			prologueDone = false,
+			activeMissionId = "",
+			activeMissionTitle = "-",
+			activeStepIndex = 0,
+			activeStepId = "-",
+			activeStepKind = "-",
+			objectiveText = "-",
+			targetNpcId = "-",
+			stepProgress = 0,
+			targetCount = 0,
+			completedCount = 0,
+		}
+	end
+	local sp = ensureStoryProgress(data)
+	local m = if sp.activeMissionId ~= "" then StoryConfig.getMission(sp.activeMissionId) else nil
+	local st = if m then m.steps[sp.activeStepIndex] else nil
+	return {
+		chapter = sp.chapter,
+		prologueDone = sp.prologueDone == true,
+		activeMissionId = sp.activeMissionId,
+		activeMissionTitle = if m then m.title else "-",
+		activeStepIndex = sp.activeStepIndex,
+		activeStepId = if st then st.id else "-",
+		activeStepKind = if st then st.kind else "-",
+		objectiveText = if st then st.objectiveText else "-",
+		targetNpcId = if st and st.targetNpcId then st.targetNpcId else "-",
+		stepProgress = sp.stepProgress,
+		targetCount = if st then (st.targetCount or 1) else 0,
+		completedCount = countMapKeys(sp.completedMissions),
+	}
+end
+
 function StoryService.cleanupPlayer(player: Player)
 	lastActionAt[player] = nil
+	lastRecoverAt[player] = nil
 	lastStoryCustomerQueuedAt[player] = nil
 end
 

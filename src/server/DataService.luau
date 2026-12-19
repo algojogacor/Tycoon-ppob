@@ -2,7 +2,7 @@
 -- DataService.luau
 -- Persistensi PlayerData server-authoritative untuk Tycoon Loket PPOB (Milestone 3):
 -- 1. Session locking via DataStoreService:UpdateAsync memakai game.JobId & lockTimestamp (timeout 180 detik).
--- 2. Studio Store Guard: memakai DataStore terisolasi (`PPOB_StudioSandbox_v2`) di Studio, dan fallback mulus
+-- 2. Studio Store Guard: memakai DataStore terisolasi (`PPOB_StudioSandbox_v3`) di Studio, dan fallback mulus
 --    ke in-memory JSON mock table tanpa error merah (`warn` ringan maksimal 1x `[DEV] DataStore mock aktif`).
 -- 3. Auto-save setiap 75 detik, savePlayer, releasePlayer saat PlayerRemoving, dan BindToClose paralel (timeout 25 dtk).
 -- 4. Helper QA deterministik: simulateRoundTripForTest(player) & getInMemorySnapshot(userId).
@@ -18,7 +18,7 @@ local DataTemplate = require(script.Parent.DataTemplate)
 
 local DataService = {}
 
-local LIVE_STORE_NAME = "PlayerData_SoftLaunch_v1"
+local LIVE_STORE_NAME = "PlayerData_SoftLaunch_v2"
 local STUDIO_SANDBOX_STORE_NAME = "PPOB_StudioSandbox_v2"
 local LOCK_TIMEOUT_SEC = 180
 local AUTO_SAVE_INTERVAL_SEC = 75

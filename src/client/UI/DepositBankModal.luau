@@ -13,9 +13,11 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
+local PPOBConfig = require(ReplicatedStorage.Shared.Config.PPOBConfig)
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
 local AudioController = require(script.Parent.Parent.AudioController)
 local ClientState = require(script.Parent.Parent.ClientState)
+local MonetizationController = require(script.Parent.Parent.MonetizationController)
 local HUDController = require(script.Parent.HUDController)
 local Theme = require(script.Parent.Theme)
 
@@ -63,6 +65,7 @@ local statusDescLbl: TextLabel? = nil
 local progressTrack: Frame? = nil
 local progressFill: Frame? = nil
 local primaryActionBtn: TextButton? = nil
+local couponActionBtn: TextButton? = nil
 local presetButtons: { { amount: number, btn: TextButton } } = {}
 
 local onOpenedCb: (() -> ())? = nil
@@ -125,14 +128,30 @@ local function getAtmRemainingSec(): number
 	return math.max(localRem, syncRem)
 end
 
+local function getAdminFeeForChannel(channel: DepositChannel): number
+	local cfg = PPOBConfig.Deposit
+	if channel == "atm" then
+		if MonetizationController.hasPass("tarif_premium") then
+			return 0
+		end
+		return math.max(0, math.floor(tonumber(cfg.AtmAdminFee) or 6000))
+	end
+	return math.max(0, math.floor(tonumber(cfg.TellerAdminFee) or 0))
+end
+
+local function formatShortFee(fee: number): string
+	if fee % 1000 == 0 then
+		return string.format("Rp%drb", math.floor(fee / 1000))
+	end
+	return FormatUtil.formatRupiah(fee)
+end
+
 local function cleanBankMessage(raw: string): string
 	if raw == "" then
 		return ""
 	end
 	local s = string.gsub(raw, "—", "-")
 	s = string.gsub(s, "–", "-")
-	s = string.gsub(s, "%s*%(Rp0[^%)]*%)", "")
-	s = string.gsub(s, "%s*%(0 admin%)", "")
 	s = string.gsub(s, "%s%s+", " ")
 	return (string.match(s, "^%s*(.-)%s*$") or s)
 end
@@ -157,16 +176,32 @@ local function refreshUI()
 	local isBusy = (activeStatusKind == "QUEUING" or activeStatusKind == "PROCESSING") and busyRem > 0.05
 
 	if headerTitleLbl and headerSubLbl then
+		local atmFee = getAdminFeeForChannel("atm")
 		if activeChannel == "atm" then
 			headerTitleLbl.Text = "ATM BANK KAMPUNG HARAPAN - SETOR TUNAI"
-			headerSubLbl.Text = "Mesin setor tunai buka terus. Rapikan lembaran uang sebelum dimasukkan."
+			if atmFee <= 0 then
+				headerSubLbl.Text = "Buka terus. Admin ATM: GRATIS (Sertifikat Mitra Resmi)."
+			else
+				headerSubLbl.Text = string.format(
+					"Buka terus. Admin bank %s per setor (dipotong dari nominal setor).",
+					FormatUtil.formatRupiah(atmFee)
+				)
+			end
 		else
 			headerTitleLbl.Text = "MEJA TELLER BANK KAMPUNG HARAPAN"
-			headerSubLbl.Text = "Setoran mitra loket bebas potongan biaya. Mengikuti antrean nasabah di ruangan."
+			headerSubLbl.Text = "Gratis admin bank (Rp0). Mengikuti antrean nasabah di ruangan."
 		end
 	end
 
 	if tabAtmBtn and tabTellerBtn then
+		local atmFee = getAdminFeeForChannel("atm")
+		local narrow = cardFrame.Size.X.Offset < 480
+		if atmFee <= 0 then
+			tabAtmBtn.Text = if narrow then "Mesin ATM\n(Gratis)" else "Mesin ATM (Gratis)"
+		else
+			local feeShort = formatShortFee(atmFee)
+			tabAtmBtn.Text = if narrow then string.format("Mesin ATM\n(%s)", feeShort) else string.format("Mesin ATM (Admin %s)", feeShort)
+		end
 		tabAtmBtn.BackgroundColor3 = if activeChannel == "atm" then C.Primary else C.SurfaceSubtle
 		tabAtmBtn.TextColor3 = if activeChannel == "atm" then C.TextInverse else C.TextMain
 		tabTellerBtn.BackgroundColor3 = if activeChannel == "teller" then C.Primary else C.SurfaceSubtle
@@ -202,8 +237,11 @@ local function refreshUI()
 			statusBox.BackgroundColor3 = C.GoldSoft
 			statusTitleLbl.TextColor3 = C.GoldText
 			if activeChannel == "teller" and queueAheadCount > 0 then
-				statusTitleLbl.Text = string.format("Nomor Antrean: masih ada %d nasabah di depanmu", queueAheadCount)
-				statusDescLbl.Text = "Mohon tunggu sebentar di depan loket bank sampai giliranmu dipanggil petugas teller."
+				local secPerAhead = math.max(1, (PPOBConfig.Deposit and PPOBConfig.Deposit.TellerSecPerAhead) or 3.5)
+				local remAhead = math.clamp(math.ceil(busyRem / secPerAhead), 1, queueAheadCount)
+				local remSec = math.max(1, math.ceil(busyRem))
+				statusTitleLbl.Text = string.format("Antrean Teller: %d nasabah lagi (~%d dtk)", remAhead, remSec)
+				statusDescLbl.Text = "Setor di Meja Teller gratis admin Rp0 & bebas gangguan ATM. Tunggu sebentar sampai dipanggil."
 			else
 				statusTitleLbl.Text = "Sedang Menghitung Uang Setoran..."
 				statusDescLbl.Text = if cleanMsg ~= ""
@@ -233,20 +271,60 @@ local function refreshUI()
 				else "Dekati Mesin ATM atau Meja Teller Bank Kampung Harapan terlebih dahulu."
 			progressTrack.Visible = false
 		else
+			local fee = getAdminFeeForChannel(activeChannel)
+			local netAdd = math.max(0, selectedAmount - fee)
+			local afterBal = curDeposit + netAdd
 			statusBox.BackgroundColor3 = C.SurfaceWhite
 			statusTitleLbl.TextColor3 = C.PrimaryDark
 			statusTitleLbl.Text = if activeChannel == "atm"
 				then "MESIN ATM SIAP MENERIMA SETORAN"
 				else "PETUGAS TELLER SIAP MELAYANI"
-			statusDescLbl.TextColor3 = C.TextMuted
-			statusDescLbl.Text = if availCash < 10000
-				then "Uang tunai di tangan belum cukup untuk setor (minimal Rp10.000)."
-				else string.format(
-					"Setor %s supaya saldo deposit loket menjadi %s.",
+			statusDescLbl.TextColor3 = C.TextMain
+			if availCash < 10000 then
+				statusDescLbl.Text = "Uang tunai di tangan belum cukup untuk setor (minimal Rp10.000)."
+			elseif activeChannel == "atm" then
+				if fee <= 0 then
+					statusDescLbl.Text = string.format(
+						"Cepat (~2 dtk), rawan gangguan E-91. Setor %s, admin bank Rp0 (Sertifikat Mitra Resmi), deposit bertambah %s (saldo %s -> %s).",
+						FormatUtil.formatRupiah(selectedAmount),
+						FormatUtil.formatRupiah(netAdd),
+						FormatUtil.formatRupiah(curDeposit),
+						FormatUtil.formatRupiah(afterBal)
+					)
+				else
+					statusDescLbl.Text = string.format(
+						"Cepat (~2 dtk), rawan gangguan E-91. Setor %s, admin bank %s, deposit bertambah %s (saldo %s -> %s).",
+						FormatUtil.formatRupiah(selectedAmount),
+						FormatUtil.formatRupiah(fee),
+						FormatUtil.formatRupiah(netAdd),
+						FormatUtil.formatRupiah(curDeposit),
+						FormatUtil.formatRupiah(afterBal)
+					)
+				end
+			else
+				statusDescLbl.Text = string.format(
+					"Gratis admin Rp0 & bebas gangguan ATM, perlu antre 2-4 nasabah (~7-14 dtk; bisa potong pakai Kupon). Setor %s, deposit bertambah penuh %s (saldo %s -> %s).",
 					FormatUtil.formatRupiah(selectedAmount),
-					FormatUtil.formatRupiah(curDeposit + selectedAmount)
+					FormatUtil.formatRupiah(netAdd),
+					FormatUtil.formatRupiah(curDeposit),
+					FormatUtil.formatRupiah(afterBal)
 				)
+			end
 			progressTrack.Visible = false
+		end
+	end
+
+	if couponActionBtn then
+		local coupons = MonetizationController.getBankSkipCoupons()
+		local showCoupon = coupons > 0 and (not isBusy) and availCash >= 10000
+		couponActionBtn.Visible = showCoupon
+		couponActionBtn.Active = showCoupon
+		if showCoupon then
+			if activeChannel == "atm" and (activeStatusKind == "ATM_ERROR" or atmErrRem > 0) then
+				couponActionBtn.Text = string.format("Lewati Gangguan ATM pakai Kupon (Sisa %d)", coupons)
+			else
+				couponActionBtn.Text = string.format("Pakai Kupon Cepat (Sisa %d) - Tanpa Antre", coupons)
+			end
 		end
 	end
 
@@ -279,8 +357,8 @@ local function refreshUI()
 	end
 end
 
-local function submitDepositRequest()
-	if activeChannel == "atm" and (activeStatusKind == "ATM_ERROR" or getAtmRemainingSec() > 0) then
+local function submitDepositRequest(useCoupon: boolean?)
+	if not useCoupon and activeChannel == "atm" and (activeStatusKind == "ATM_ERROR" or getAtmRemainingSec() > 0) then
 		AudioController.play("sfx_ui_click")
 		activeChannel = "teller"
 		activeStatusKind = "IDLE"
@@ -301,6 +379,7 @@ local function submitDepositRequest()
 		channel = activeChannel,
 		amount = selectedAmount,
 		source = "auto",
+		useCoupon = if useCoupon == true then true else nil,
 	}
 	if depositRemote then
 		depositRemote:FireServer(payload)
@@ -316,6 +395,7 @@ function DepositBankModal.open(channel: DepositChannel?)
 	if onBeforeOpenCb then
 		onBeforeOpenCb()
 	end
+	HUDController.closeConflictingModals("deposit")
 	if channel == "atm" or channel == "teller" then
 		activeChannel = channel
 	end
@@ -361,7 +441,7 @@ function DepositBankModal.init(parentGui: ScreenGui)
 
 	local card = Instance.new("Frame")
 	card.Name = "DepositBankModal"
-	card.Size = UDim2.fromOffset(760, 428)
+	card.Size = UDim2.fromOffset(760, 448)
 	card.Position = UDim2.fromScale(0.5, 0.53)
 	card.AnchorPoint = Vector2.new(0.5, 0.5)
 	card.BackgroundColor3 = C.Surface
@@ -373,7 +453,7 @@ function DepositBankModal.init(parentGui: ScreenGui)
 	card.Parent = root
 	Theme.addCorner(card, 14)
 	Theme.addStroke(card, C.PrimaryDark, 2)
-	Theme.attachModalScale(card, { baseWidth = 760, baseHeight = 428, posScaleY = 0.53 })
+	Theme.attachModalScale(card, { baseWidth = 760, baseHeight = 448, posScaleY = 0.53 })
 	cardFrame = card
 
 	local header = Instance.new("Frame")
@@ -430,7 +510,7 @@ function DepositBankModal.init(parentGui: ScreenGui)
 
 	local closeBtn = Theme.createButton({
 		Name = "CloseDepositModalBtn",
-		Text = "✕",
+		Text = "X",
 		Size = UDim2.fromOffset(44, 44),
 		Position = UDim2.new(1, -8, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
@@ -451,18 +531,34 @@ function DepositBankModal.init(parentGui: ScreenGui)
 	body.Position = UDim2.new(0, 14, 0, 62)
 	body.BackgroundTransparency = 1
 	body.Parent = card
-	Theme.scrollBody(body, 360)
+	Theme.scrollBody(body, 380)
+
+	local bodyScroller = card:FindFirstChild("Isi")
+	if bodyScroller and bodyScroller:IsA("ScrollingFrame") then
+		bodyScroller.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		bodyScroller.CanvasSize = UDim2.fromOffset(0, 0)
+		Theme.addPadding(bodyScroller, 0, 6, 0, 0)
+	end
+	body.Size = UDim2.new(1, -12, 0, 0)
+	body.AutomaticSize = Enum.AutomaticSize.Y
+
+	local bodyLayout = Instance.new("UIListLayout")
+	bodyLayout.FillDirection = Enum.FillDirection.Vertical
+	bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	bodyLayout.Padding = UDim.new(0, 8)
+	bodyLayout.Parent = body
 
 	-- Baris Tab Jalur: Mesin ATM | Meja Teller | Tukar Pecahan (semua tinggi 44 px)
 	local tabRow = Instance.new("Frame")
 	tabRow.Name = "ChannelTabRow"
 	tabRow.Size = UDim2.new(1, 0, 0, 44)
 	tabRow.BackgroundTransparency = 1
+	tabRow.LayoutOrder = 1
 	tabRow.Parent = body
 
 	local atmBtn = Theme.createButton({
 		Name = "TabDepositATM",
-		Text = "Mesin ATM",
+		Text = "Mesin ATM (Admin Rp6rb)",
 		Size = UDim2.new(0.35, -4, 1, 0),
 		Position = UDim2.new(0, 0, 0, 0),
 		BgColor = C.SurfaceSubtle,
@@ -471,12 +567,14 @@ function DepositBankModal.init(parentGui: ScreenGui)
 		Radius = 9,
 		Parent = tabRow,
 	})
+	atmBtn.TextWrapped = true
+	Theme.addPadding(atmBtn, 2, 2, 4, 4)
 	Theme.addStroke(atmBtn, C.BorderStrong, 1.2)
 	tabAtmBtn = atmBtn
 
 	local tellerBtn = Theme.createButton({
 		Name = "TabDepositTeller",
-		Text = "Meja Teller",
+		Text = "Meja Teller (Gratis)",
 		Size = UDim2.new(0.37, -4, 1, 0),
 		Position = UDim2.new(0.35, 2, 0, 0),
 		BgColor = C.Primary,
@@ -485,6 +583,8 @@ function DepositBankModal.init(parentGui: ScreenGui)
 		Radius = 9,
 		Parent = tabRow,
 	})
+	tellerBtn.TextWrapped = true
+	Theme.addPadding(tellerBtn, 2, 2, 4, 4)
 	Theme.addStroke(tellerBtn, C.BorderStrong, 1.2)
 	tabTellerBtn = tellerBtn
 
@@ -500,6 +600,8 @@ function DepositBankModal.init(parentGui: ScreenGui)
 		Radius = 9,
 		Parent = tabRow,
 	})
+	switchExBtn.TextWrapped = true
+	Theme.addPadding(switchExBtn, 2, 2, 4, 4)
 	Theme.addStroke(switchExBtn, C.GoldPressed, 1.2)
 
 	atmBtn.Activated:Connect(function()
@@ -530,8 +632,8 @@ function DepositBankModal.init(parentGui: ScreenGui)
 	local balRow = Instance.new("Frame")
 	balRow.Name = "BalanceCompareRow"
 	balRow.Size = UDim2.new(1, 0, 0, 62)
-	balRow.Position = UDim2.fromOffset(0, 52)
 	balRow.BackgroundTransparency = 1
+	balRow.LayoutOrder = 2
 	balRow.Parent = body
 
 	local function buildBalBox(name: string, xScale: number, anchorX: number, caption: string, accent: Color3): TextLabel
@@ -548,26 +650,28 @@ function DepositBankModal.init(parentGui: ScreenGui)
 
 		local cap = Instance.new("TextLabel")
 		cap.Name = "BalanceCaption"
-		cap.Size = UDim2.new(1, -20, 0, 18)
-		cap.Position = UDim2.fromOffset(10, 6)
+		cap.Size = UDim2.new(1, -16, 0, 18)
+		cap.Position = UDim2.fromOffset(8, 6)
 		cap.BackgroundTransparency = 1
 		cap.AutoLocalize = false
 		cap.Font = F.Heading
 		cap.TextSize = 12
 		cap.TextColor3 = C.TextMuted
+		cap.TextTruncate = Enum.TextTruncate.AtEnd
 		cap.TextXAlignment = Enum.TextXAlignment.Left
 		cap.Text = caption
 		cap.Parent = box
 
 		local val = Instance.new("TextLabel")
 		val.Name = "BalanceValue"
-		val.Size = UDim2.new(1, -20, 0, 28)
-		val.Position = UDim2.fromOffset(10, 26)
+		val.Size = UDim2.new(1, -16, 0, 28)
+		val.Position = UDim2.fromOffset(8, 26)
 		val.BackgroundTransparency = 1
 		val.AutoLocalize = false
 		val.Font = F.Heading
 		val.TextSize = 18
 		val.TextColor3 = accent
+		val.TextTruncate = Enum.TextTruncate.AtEnd
 		val.TextXAlignment = Enum.TextXAlignment.Left
 		val.Text = "Rp0"
 		val.Parent = box
@@ -580,49 +684,65 @@ function DepositBankModal.init(parentGui: ScreenGui)
 	-- Pemilih Nominal Setor (semua tombol >= 44x44 px)
 	local amtSection = Instance.new("Frame")
 	amtSection.Name = "NominalSection"
-	amtSection.Size = UDim2.new(1, 0, 0, 98)
-	amtSection.Position = UDim2.fromOffset(0, 122)
+	amtSection.Size = UDim2.new(1, 0, 0, 0)
+	amtSection.AutomaticSize = Enum.AutomaticSize.Y
 	amtSection.BackgroundColor3 = C.SurfaceWhite
 	amtSection.BorderSizePixel = 0
+	amtSection.LayoutOrder = 3
 	amtSection.Parent = body
 	Theme.addCorner(amtSection, 10)
 	Theme.addStroke(amtSection, C.Border, 1.2)
+	Theme.addPadding(amtSection, 6, 6, 8, 8)
+
+	local amtLayout = Instance.new("UIListLayout")
+	amtLayout.FillDirection = Enum.FillDirection.Vertical
+	amtLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	amtLayout.Padding = UDim.new(0, 6)
+	amtLayout.Parent = amtSection
+
+	local stepperRow = Instance.new("Frame")
+	stepperRow.Name = "StepperRow"
+	stepperRow.Size = UDim2.new(1, 0, 0, 44)
+	stepperRow.BackgroundTransparency = 1
+	stepperRow.LayoutOrder = 1
+	stepperRow.Parent = amtSection
 
 	local minusBtn = Theme.createButton({
 		Name = "DepositMinusBtn",
 		Text = "−Rp10rb",
 		Size = UDim2.fromOffset(88, 44),
-		Position = UDim2.fromOffset(8, 6),
+		Position = UDim2.fromOffset(0, 0),
 		BgColor = C.SurfaceSubtle,
 		TextColor = C.TextMain,
 		TextSize = 14,
 		Radius = 8,
-		Parent = amtSection,
+		Parent = stepperRow,
 	})
 	local amtDisplay = Instance.new("TextLabel")
 	amtDisplay.Name = "SelectedDepositAmount"
-	amtDisplay.Size = UDim2.new(1, -204, 0, 44)
-	amtDisplay.Position = UDim2.fromOffset(102, 6)
+	amtDisplay.Size = UDim2.new(1, -188, 0, 44)
+	amtDisplay.Position = UDim2.fromOffset(94, 0)
 	amtDisplay.BackgroundTransparency = 1
 	amtDisplay.AutoLocalize = false
 	amtDisplay.Font = F.Heading
 	amtDisplay.TextSize = 18
 	amtDisplay.TextColor3 = C.PrimaryDark
+	amtDisplay.TextTruncate = Enum.TextTruncate.AtEnd
 	amtDisplay.Text = "Rp50.000"
-	amtDisplay.Parent = amtSection
+	amtDisplay.Parent = stepperRow
 	amountValLbl = amtDisplay
 
 	local plusBtn = Theme.createButton({
 		Name = "DepositPlusBtn",
 		Text = "+Rp10rb",
 		Size = UDim2.fromOffset(88, 44),
-		Position = UDim2.new(1, -8, 0, 6),
+		Position = UDim2.new(1, 0, 0, 0),
 		AnchorPoint = Vector2.new(1, 0),
 		BgColor = C.PrimarySoft,
 		TextColor = C.PrimaryDark,
 		TextSize = 14,
 		Radius = 8,
-		Parent = amtSection,
+		Parent = stepperRow,
 	})
 
 	minusBtn.Activated:Connect(function()
@@ -638,15 +758,20 @@ function DepositBankModal.init(parentGui: ScreenGui)
 
 	local presetRow = Instance.new("Frame")
 	presetRow.Name = "PresetDepositRow"
-	presetRow.Size = UDim2.new(1, -16, 0, 44)
-	presetRow.Position = UDim2.fromOffset(8, 52)
+	presetRow.Size = UDim2.new(1, 0, 0, 0)
+	presetRow.AutomaticSize = Enum.AutomaticSize.Y
 	presetRow.BackgroundTransparency = 1
+	presetRow.LayoutOrder = 2
 	presetRow.Parent = amtSection
-	local presetLayout = Instance.new("UIListLayout")
-	presetLayout.FillDirection = Enum.FillDirection.Horizontal
-	presetLayout.Padding = UDim.new(0, 6)
-	presetLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	presetLayout.Parent = presetRow
+	local presetGrid = Instance.new("UIGridLayout")
+	presetGrid.FillDirection = Enum.FillDirection.Horizontal
+	presetGrid.HorizontalAlignment = Enum.HorizontalAlignment.Left
+	presetGrid.VerticalAlignment = Enum.VerticalAlignment.Top
+	presetGrid.CellPadding = UDim2.fromOffset(6, 6)
+	presetGrid.CellSize = UDim2.new(0.2, -5, 0, 44)
+	presetGrid.FillDirectionMaxCells = 5
+	presetGrid.SortOrder = Enum.SortOrder.LayoutOrder
+	presetGrid.Parent = presetRow
 
 	local presets = {
 		{ label = "Rp25rb", val = 25000 },
@@ -667,6 +792,8 @@ function DepositBankModal.init(parentGui: ScreenGui)
 			Parent = presetRow,
 		})
 		pBtn.LayoutOrder = idx
+		pBtn.TextWrapped = true
+		Theme.addPadding(pBtn, 2, 2, 4, 4)
 		Theme.addStroke(pBtn, C.BorderStrong, 1.1)
 		if pr.val > 0 then
 			table.insert(presetButtons, { amount = pr.val, btn = pBtn })
@@ -683,36 +810,46 @@ function DepositBankModal.init(parentGui: ScreenGui)
 		end)
 	end
 
-	-- Panel Status ATM E-91 / Antrean Teller
+	-- Panel Status ATM E-91 / Antrean Teller (auto-sized agar breakdown multi-baris tidak pernah terpotong)
 	local stCard = Instance.new("Frame")
 	stCard.Name = "DepositStatusCard"
-	stCard.Size = UDim2.new(1, 0, 0, 74)
-	stCard.Position = UDim2.fromOffset(0, 226)
+	stCard.Size = UDim2.new(1, 0, 0, 0)
+	stCard.AutomaticSize = Enum.AutomaticSize.Y
 	stCard.BackgroundColor3 = C.SurfaceWhite
 	stCard.BorderSizePixel = 0
+	stCard.LayoutOrder = 4
 	stCard.Parent = body
 	Theme.addCorner(stCard, 10)
 	Theme.addStroke(stCard, C.BorderStrong, 1.3)
+	Theme.addPadding(stCard, 8, 8, 10, 10)
 	statusBox = stCard
+
+	local stLayout = Instance.new("UIListLayout")
+	stLayout.FillDirection = Enum.FillDirection.Vertical
+	stLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	stLayout.Padding = UDim.new(0, 4)
+	stLayout.Parent = stCard
 
 	local stTitle = Instance.new("TextLabel")
 	stTitle.Name = "StatusTitle"
-	stTitle.Size = UDim2.new(1, -20, 0, 22)
-	stTitle.Position = UDim2.fromOffset(10, 5)
+	stTitle.Size = UDim2.new(1, 0, 0, 0)
+	stTitle.AutomaticSize = Enum.AutomaticSize.Y
 	stTitle.BackgroundTransparency = 1
 	stTitle.AutoLocalize = false
 	stTitle.Font = F.Heading
 	stTitle.TextSize = 14
 	stTitle.TextColor3 = C.PrimaryDark
+	stTitle.TextWrapped = true
 	stTitle.TextXAlignment = Enum.TextXAlignment.Left
 	stTitle.Text = "Siap Setor Tunai"
+	stTitle.LayoutOrder = 1
 	stTitle.Parent = stCard
 	statusTitleLbl = stTitle
 
 	local stDesc = Instance.new("TextLabel")
 	stDesc.Name = "StatusDesc"
-	stDesc.Size = UDim2.new(1, -20, 0, 32)
-	stDesc.Position = UDim2.fromOffset(10, 26)
+	stDesc.Size = UDim2.new(1, 0, 0, 0)
+	stDesc.AutomaticSize = Enum.AutomaticSize.Y
 	stDesc.BackgroundTransparency = 1
 	stDesc.AutoLocalize = false
 	stDesc.Font = F.SemiBold
@@ -722,16 +859,17 @@ function DepositBankModal.init(parentGui: ScreenGui)
 	stDesc.TextXAlignment = Enum.TextXAlignment.Left
 	stDesc.TextYAlignment = Enum.TextYAlignment.Top
 	stDesc.Text = ""
+	stDesc.LayoutOrder = 2
 	stDesc.Parent = stCard
 	statusDescLbl = stDesc
 
 	local pTrack = Instance.new("Frame")
 	pTrack.Name = "QueueTrack"
-	pTrack.Size = UDim2.new(1, -20, 0, 8)
-	pTrack.Position = UDim2.fromOffset(10, 61)
+	pTrack.Size = UDim2.new(1, 0, 0, 8)
 	pTrack.BackgroundColor3 = C.SurfaceSubtle
 	pTrack.BorderSizePixel = 0
 	pTrack.Visible = false
+	pTrack.LayoutOrder = 3
 	pTrack.Parent = stCard
 	Theme.addCorner(pTrack, 4)
 	progressTrack = pTrack
@@ -745,12 +883,34 @@ function DepositBankModal.init(parentGui: ScreenGui)
 	Theme.addCorner(pFill, 4)
 	progressFill = pFill
 
+	-- Tombol opsional Kupon Jalur Cepat Bank (hanya muncul bila pemain punya kupon)
+	local couponBtn = Theme.createButton({
+		Name = "UseBankCouponBtn",
+		Text = "Pakai Kupon Cepat",
+		Size = UDim2.new(1, 0, 0, 44),
+		BgColor = C.Gold,
+		TextColor = C.TextMain,
+		Font = F.Heading,
+		TextSize = 14,
+		Radius = 10,
+		LayoutOrder = 5,
+		Parent = body,
+	})
+	couponBtn.Visible = false
+	couponBtn.TextWrapped = true
+	Theme.addPadding(couponBtn, 2, 2, 8, 8)
+	Theme.addStroke(couponBtn, C.GoldPressed, 1.3)
+	couponBtn.Activated:Connect(function()
+		submitDepositRequest(true)
+	end)
+	couponActionBtn = couponBtn
+
 	-- Baris Aksi Bawah (tinggi 46 px >= 44 px)
 	local actionRow = Instance.new("Frame")
 	actionRow.Name = "DepositActionRow"
 	actionRow.Size = UDim2.new(1, 0, 0, 46)
-	actionRow.Position = UDim2.fromOffset(0, 306)
 	actionRow.BackgroundTransparency = 1
+	actionRow.LayoutOrder = 6
 	actionRow.Parent = body
 
 	local cancelBtn = Theme.createButton({
@@ -781,8 +941,70 @@ function DepositBankModal.init(parentGui: ScreenGui)
 		Radius = 10,
 		Parent = actionRow,
 	})
-	submitBtn.Activated:Connect(submitDepositRequest)
+	submitBtn.TextWrapped = true
+	Theme.addPadding(submitBtn, 2, 2, 6, 6)
+	submitBtn.Activated:Connect(function()
+		submitDepositRequest(false)
+	end)
 	primaryActionBtn = submitBtn
+
+	local function applyDepositResponsiveLayout()
+		local narrow = card.Size.X.Offset < 480
+		local atmFee = getAdminFeeForChannel("atm")
+		local feeShort = formatShortFee(atmFee)
+		if narrow then
+			atmBtn.Text = if atmFee <= 0 then "Mesin ATM\n(Gratis)" else string.format("Mesin ATM\n(%s)", feeShort)
+			tellerBtn.Text = "Meja Teller\n(Gratis)"
+			switchExBtn.Text = "Tukar\nPecahan"
+			atmBtn.TextSize = 13
+			tellerBtn.TextSize = 13
+			switchExBtn.TextSize = 13
+			minusBtn.Size = UDim2.fromOffset(78, 44)
+			plusBtn.Size = UDim2.fromOffset(78, 44)
+			amtDisplay.Position = UDim2.fromOffset(82, 0)
+			amtDisplay.Size = UDim2.new(1, -164, 0, 44)
+			amtDisplay.TextSize = 16
+			presetGrid.FillDirectionMaxCells = 3
+			presetGrid.CellSize = UDim2.new(1 / 3, -4, 0, 44)
+			submitBtn.TextSize = 14
+			if cashValLbl then
+				cashValLbl.TextSize = 16
+			end
+			if depositValLbl then
+				depositValLbl.TextSize = 16
+			end
+		else
+			atmBtn.Text = if atmFee <= 0 then "Mesin ATM (Gratis)" else string.format("Mesin ATM (Admin %s)", feeShort)
+			tellerBtn.Text = "Meja Teller (Gratis)"
+			switchExBtn.Text = "Tukar Pecahan"
+			atmBtn.TextSize = 14
+			tellerBtn.TextSize = 14
+			switchExBtn.TextSize = 14
+			minusBtn.Size = UDim2.fromOffset(88, 44)
+			plusBtn.Size = UDim2.fromOffset(88, 44)
+			amtDisplay.Position = UDim2.fromOffset(94, 0)
+			amtDisplay.Size = UDim2.new(1, -188, 0, 44)
+			amtDisplay.TextSize = 18
+			presetGrid.FillDirectionMaxCells = 5
+			presetGrid.CellSize = UDim2.new(0.2, -5, 0, 44)
+			submitBtn.TextSize = 15
+			if cashValLbl then
+				cashValLbl.TextSize = 18
+			end
+			if depositValLbl then
+				depositValLbl.TextSize = 18
+			end
+		end
+		for _, rec in ipairs(presetButtons) do
+			rec.btn.TextSize = if narrow then 13 else 14
+		end
+		local sepBtn = presetRow:FindFirstChild("PresetDep_5")
+		if sepBtn and sepBtn:IsA("TextButton") then
+			sepBtn.TextSize = if narrow then 13 else 14
+		end
+	end
+	applyDepositResponsiveLayout()
+	card:GetPropertyChangedSignal("Size"):Connect(applyDepositResponsiveLayout)
 
 	-- Sambungkan Remote DepositEvent & PPOBStateSync
 	task.spawn(function()
@@ -911,13 +1133,24 @@ function DepositBankModal.init(parentGui: ScreenGui)
 		if typeof(stAny.depositBalance) == "number" then
 			localSync.depositBalance = stAny.depositBalance
 		end
+		if typeof(stAny.kasSetor) == "number" then
+			localSync.kasSetor = stAny.kasSetor
+		end
 		if typeof(stAny.cash) == "number" then
 			localSync.cash = stAny.cash
-			if typeof(stAny.kasSetor) == "number" then
-				localSync.kasSetor = stAny.kasSetor
-				localSync.maxDepositable = stAny.cash + stAny.kasSetor
-			end
 		end
+		if typeof(stAny.maxDepositable) == "number" then
+			localSync.maxDepositable = stAny.maxDepositable
+		elseif typeof(stAny.cash) == "number" then
+			local ks = if typeof(stAny.kasSetor) == "number" then stAny.kasSetor else (localSync.kasSetor or 0)
+			localSync.maxDepositable = stAny.cash + ks
+		end
+		if DepositBankModal.isVisible() then
+			refreshUI()
+		end
+	end)
+
+	MonetizationController.onStateChanged(function()
 		if DepositBankModal.isVisible() then
 			refreshUI()
 		end

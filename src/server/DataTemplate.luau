@@ -5,6 +5,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local DenominationsConfig = require(ReplicatedStorage.Shared.Config.DenominationsConfig)
+local IdpelFormat = require(ReplicatedStorage.Shared.IdpelFormat)
 local PPOBConfig = require(ReplicatedStorage.Shared.Config.PPOBConfig)
 local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
 
@@ -132,6 +133,25 @@ function DataTemplate.createDefaultLearningState(): { [string]: any }
 	}
 end
 
+function DataTemplate.createDefaultMonetization(): { [string]: any }
+	return {
+		ownedPassesBackup = {},
+		starterBundleClaimed = false,
+		coffeeBuffExpiresAt = 0,
+		boostMultiplier = 1.5,
+		kopiInventory = 0,
+		bankSkipCoupons = 0,
+		vipInviteTokens = 0,
+		equippedRollingColor = "klasik",
+		equippedUniform = "none",
+		equippedSignTheme = "klasik",
+		totalDonatedRobux = 0,
+		donationCount = 0,
+		subscriptionDailyClaimDayKey = "",
+		purchaseHistory = {},
+	}
+end
+
 function DataTemplate.createDefault(): { [string]: any }
 	return {
 		schemaVersion = DataTemplate.SCHEMA_VERSION,
@@ -152,6 +172,7 @@ function DataTemplate.createDefault(): { [string]: any }
 		upgrades = DataTemplate.createDefaultUpgrades(),
 		adminFeeSettings = PPOBConfig.getDefaultAdminFeeSettings(),
 		dailyRecap = DataTemplate.createDefaultDailyRecap("Hari_1"),
+		wargaIdpels = {},
 		hasPhoneWA = false,
 		nightState = DataTemplate.createDefaultNightState(),
 		learningState = DataTemplate.createDefaultLearningState(),
@@ -190,6 +211,7 @@ function DataTemplate.createDefault(): { [string]: any }
 			unlockedCosmetics = {},
 			trackedMissionId = "",
 		},
+		monetization = DataTemplate.createDefaultMonetization(),
 	}
 end
 
@@ -462,7 +484,13 @@ local function sanitizeDailyRecap(rawRecap: any): { [string]: any }
 					timeLabel = cleanSafeString(item.timeLabel, "00:00", 16),
 					productId = prodId,
 					productName = cleanSafeString(item.productName, prodId, 48),
-					idpel = cleanSafeString(item.idpel, "", 24),
+					idpel = (function()
+						local rawIdpel = cleanSafeString(item.idpel, "", 24)
+						if rawIdpel == "" then
+							return ""
+						end
+						return IdpelFormat.migrateIdpel(prodId, rawIdpel, cleanSafeString(item.customerName, "Warga", 48), 1)
+					end)(),
 					customerName = cleanSafeString(item.customerName, "Warga", 48),
 					nominalPokok = cleanNonNegInt(item.nominalPokok, 0),
 					baseAdmin = cleanNonNegInt(item.baseAdmin, 0, 1_000_000),
@@ -542,6 +570,71 @@ local function sanitizeLearningState(rawLearning: any): { [string]: any }
 	}
 end
 
+local function sanitizeMonetization(rawMon: any): { [string]: any }
+	local def = DataTemplate.createDefaultMonetization()
+	if typeof(rawMon) ~= "table" then
+		return def
+	end
+	local hist = sanitizeReceiptHistory(rawMon.purchaseHistory, nil)
+	local boostMult = if isFiniteNumber(rawMon.boostMultiplier)
+		then math.clamp(rawMon.boostMultiplier :: number, 1.0, 2.0)
+		else 1.5
+	return {
+		ownedPassesBackup = sanitizeBoolFlagMap(rawMon.ownedPassesBackup, 32),
+		starterBundleClaimed = rawMon.starterBundleClaimed == true,
+		coffeeBuffExpiresAt = cleanNonNegInt(rawMon.coffeeBuffExpiresAt, 0, MAX_SAFE_INT),
+		boostMultiplier = boostMult,
+		kopiInventory = cleanNonNegInt(rawMon.kopiInventory, 0, 999),
+		bankSkipCoupons = cleanNonNegInt(rawMon.bankSkipCoupons, 0, 999),
+		vipInviteTokens = cleanNonNegInt(rawMon.vipInviteTokens, 0, 999),
+		equippedRollingColor = cleanSafeString(rawMon.equippedRollingColor, "klasik", 32),
+		equippedUniform = cleanSafeString(rawMon.equippedUniform, "none", 32),
+		equippedSignTheme = cleanSafeString(rawMon.equippedSignTheme, "klasik", 32),
+		totalDonatedRobux = cleanNonNegInt(rawMon.totalDonatedRobux, 0, 100_000_000),
+		donationCount = cleanNonNegInt(rawMon.donationCount, 0, 100_000),
+		subscriptionDailyClaimDayKey = cleanSafeString(rawMon.subscriptionDailyClaimDayKey, "", 16),
+		purchaseHistory = hist,
+	}
+end
+
+local function sanitizeWargaIdpels(rawMap: any): { [string]: { [string]: string } }
+	local out: { [string]: { [string]: string } } = {}
+	if typeof(rawMap) ~= "table" then
+		return out
+	end
+	local wCount = 0
+	for rawWarga, svcMap in pairs(rawMap) do
+		if wCount >= 64 then
+			break
+		end
+		if typeof(rawWarga) == "string" and typeof(svcMap) == "table" then
+			local wKey = cleanSafeString(string.lower(rawWarga), "", 64)
+			if wKey ~= "" then
+				local cleanSvcs: { [string]: string } = {}
+				local sCount = 0
+				for rawSvc, rawVal in pairs(svcMap) do
+					if sCount >= 14 then
+						break
+					end
+					if typeof(rawSvc) == "string" and typeof(rawVal) == "string" then
+						local prodId = IdpelFormat.canonicalProductId(rawSvc)
+						local cleanVal = cleanSafeString(rawVal, "", 24)
+						if prodId ~= "" and cleanVal ~= "" then
+							cleanSvcs[prodId] = IdpelFormat.migrateIdpel(prodId, cleanVal, wKey, 1)
+							sCount += 1
+						end
+					end
+				end
+				if sCount > 0 then
+					out[wKey] = cleanSvcs
+					wCount += 1
+				end
+			end
+		end
+	end
+	return out
+end
+
 -- Migrasi lossless v1 -> v2 + sanitasi penuh terhadap NaN, infinity, angka negatif, dan data korup.
 function DataTemplate.reconcile(saved: any): { [string]: any }
 	local defaults = DataTemplate.createDefault()
@@ -610,6 +703,7 @@ function DataTemplate.reconcile(saved: any): { [string]: any }
 		upgrades = sanitizeUpgrades(saved.upgrades),
 		adminFeeSettings = sanitizeAdminFeeSettings(saved.adminFeeSettings),
 		dailyRecap = sanitizeDailyRecap(saved.dailyRecap),
+		wargaIdpels = sanitizeWargaIdpels(saved.wargaIdpels),
 		hasPhoneWA = saved.hasPhoneWA == true,
 		nightState = sanitizeNightState(saved.nightState),
 		learningState = sanitizeLearningState(saved.learningState),
@@ -629,6 +723,7 @@ function DataTemplate.reconcile(saved: any): { [string]: any }
 		lastLogoutAt = cleanNonNegInt(saved.lastLogoutAt, 0),
 		settings = cleanSettings,
 		storyProgress = sanitizeStoryProgress(saved.storyProgress, isVeteranSave),
+		monetization = sanitizeMonetization(saved.monetization),
 	}
 
 	-- Sinkronkan in-place pada tabel `saved` agar pemegang referensi lama tetap konsisten

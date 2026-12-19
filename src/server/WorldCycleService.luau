@@ -42,10 +42,17 @@ export type CycleSyncMetadata = {
 	surgeInfo: SurgeInfo,
 }
 
--- 12 menit nyata = 24 jam in-game (1 jam in-game = 30 detik nyata)
-local CYCLE_DURATION_SEC = 720
+-- Rumus waktu selaras referensi `warnet-life` (realLifeSecondsTo1InGameMinute = 2.0):
+--   timeOfDay = (timeOfDay + (dt / 2.0) / 60) % 24
+-- Perbandingan:
+--   - Lama: 0.5 dtk nyata/menit game (720 dtk = 24 jam, 1 jam = 30 dtk) -> terlalu cepat.
+--   - bakso-simulator: 3.0 dtk nyata/menit game (4.320 dtk = 24 jam, 1 jam = 180 dtk).
+--   - warnet-life (dipakai): 2.0 dtk nyata/menit game (2.880 dtk = 24 jam, 1 jam = 120 dtk = 2 mnt).
+-- Jam kerja 07:30-19:30 WIB = 24 menit nyata sehingga nyaman melayani belasan pelanggan bertahap.
+local REAL_SECONDS_PER_INGAME_MINUTE = 2.0
+local CYCLE_DURATION_SEC = REAL_SECONDS_PER_INGAME_MINUTE * 1440 -- 2880 detik (48 menit nyata / 24 jam game)
 local HOURS_PER_REAL_SEC = 24 / CYCLE_DURATION_SEC
-local START_CLOCK_TIME = 9.4 -- Pagi hangat kampung (sinkron Stage 0)
+local START_CLOCK_TIME = 7.5 -- 07:30 pagi hangat kampung (sinkron Stage 0 & ayam berkokok)
 local DAWN_TIRED_HOUR = 5.5 -- 05:30 subuh: batas evaluasi begadang/ngantuk
 local MORNING_WAKE_HOUR = 6.5 -- 06:30 pagi: jam bangun setelah tidur
 local STEP_INTERVAL_SEC = 1.0
@@ -239,7 +246,23 @@ local PRESET_NIGHT: LightingPreset = {
 local initialized = false
 local currentClockTime = START_CLOCK_TIME
 local today = Calendar.at(DateTime.now().UnixTimestamp)
+local dateDayOverrideForTest: number? = nil
 local currentDayIndex = today.weekday
+
+local function getEffectiveDate()
+	if dateDayOverrideForTest ~= nil then
+		return {
+			year = today.year,
+			month = today.month,
+			day = dateDayOverrideForTest,
+			weekday = today.weekday,
+			first = today.first,
+			count = today.count,
+			key = string.format("%04d-%02d-%02d", today.year, today.month, dateDayOverrideForTest),
+		}
+	end
+	return today
+end
 local cycleDayCount = 1
 local lampsActive: boolean? = nil
 local lastBroadcastClock = 0
@@ -389,6 +412,55 @@ end
 local function buildSurgeInfo(dayIdx: number): SurgeInfo
 	local slot = ((dayIdx - 1) % #DAILY_SURGES) + 1
 	local tpl = DAILY_SURGES[slot]
+	local peakKind = Calendar.getPpobPeakKind(getEffectiveDate())
+	if peakKind == "tanggal_16" then
+		local primarySvc = resolveCanonicalServiceId("pdam", "pdam_kota")
+		local svcCfg = TransactionsConfig.Services[primarySvc]
+		local svcDisplay = if svcCfg then svcCfg.displayName else "PDAM Kota Surabaya"
+		return {
+			dayIndex = dayIdx,
+			dayName = tpl.dayName,
+			serviceId = primarySvc,
+			serviceAlias = "pdam_kota",
+			serviceName = svcDisplay,
+			serviceIds = { "pdam", "pdam_kota", "pdam_kab", "tagihan_pln", "pln_postpaid", "wifi" },
+			boostedService = primarySvc,
+			title = "Ramai Tanggal 16: Jatuh Tempo Tagihan",
+			headline = "Tgl 16: Awal jatuh tempo PDAM (16-30) & jelang batas PLN! Loket padat tagihan.",
+			description = "Warga membawa struk bulan lalu untuk melunasi air PDAM Surabaya, listrik pascabayar, dan WiFi.",
+			commissionMult = 1.15,
+			commissionMultiplier = 1.15,
+			multiplier = 1.15,
+			spawnMult = 1.48,
+			spawnMultiplier = 1.48,
+			serviceWeightMult = 2.6,
+			active = true,
+		}
+	elseif peakKind == "tanggal_30" then
+		local primarySvc = resolveCanonicalServiceId("pdam", "pdam_kota")
+		local svcCfg = TransactionsConfig.Services[primarySvc]
+		local svcDisplay = if svcCfg then svcCfg.displayName else "PDAM Kota Surabaya"
+		return {
+			dayIndex = dayIdx,
+			dayName = tpl.dayName,
+			serviceId = primarySvc,
+			serviceAlias = "pdam_kota",
+			serviceName = svcDisplay,
+			serviceIds = { "pdam", "pdam_kota", "pdam_kab", "tagihan_pln", "pln_postpaid", "bpjs", "cicilan" },
+			boostedService = primarySvc,
+			title = "Ramai Tanggal 30: Batas Akhir Bayar",
+			headline = "Tgl 30: Batas akhir jatuh tempo PDAM & tutup bulan! Warga ramai melunasi tagihan.",
+			description = "Hari terakhir sebelum denda jatuh tempo. Antrean tagihan air, listrik, BPJS, dan angsuran memuncak.",
+			commissionMult = 1.20,
+			commissionMultiplier = 1.20,
+			multiplier = 1.20,
+			spawnMult = 1.55,
+			spawnMultiplier = 1.55,
+			serviceWeightMult = 2.8,
+			active = true,
+		}
+	end
+
 	local resolvedService = resolveCanonicalServiceId(tpl.primaryId, tpl.aliasId)
 	local svcCfg = TransactionsConfig.Services[resolvedService]
 	local svcDisplay = if svcCfg then svcCfg.displayName else resolvedService
@@ -396,6 +468,7 @@ local function buildSurgeInfo(dayIdx: number): SurgeInfo
 	if tpl.aliasId ~= resolvedService then
 		table.insert(serviceIds, tpl.aliasId)
 	end
+	local finalSpawnMult = if peakKind == "window_jatuh_tempo" then math.max(tpl.spawnMult, 1.22) else tpl.spawnMult
 	return {
 		dayIndex = dayIdx,
 		dayName = tpl.dayName,
@@ -410,8 +483,8 @@ local function buildSurgeInfo(dayIdx: number): SurgeInfo
 		commissionMult = tpl.commissionMult,
 		commissionMultiplier = tpl.commissionMult,
 		multiplier = tpl.commissionMult,
-		spawnMult = tpl.spawnMult,
-		spawnMultiplier = tpl.spawnMult,
+		spawnMult = finalSpawnMult,
+		spawnMultiplier = finalSpawnMult,
 		serviceWeightMult = tpl.serviceWeightMult,
 		active = true,
 	}
@@ -440,7 +513,10 @@ local function applyLightingAndAttributes()
 	Workspace:SetAttribute("DayTimeLabel", label)
 	Workspace:SetAttribute("KampungDayIndex", currentDayIndex)
 	Workspace:SetAttribute("KampungCycleDay", cycleDayCount)
-	Workspace:SetAttribute("KampungDate", today.key)
+	local effDate = getEffectiveDate()
+	local peakKind = Calendar.getPpobPeakKind(effDate)
+	Workspace:SetAttribute("KampungDate", effDate.key)
+	Workspace:SetAttribute("KampungPpobPeak", peakKind or "")
 	Workspace:SetAttribute("KampungIsNight", night)
 end
 
@@ -504,6 +580,13 @@ local function doesServiceMatchSurge(serviceId: string, surge: SurgeInfo): boole
 	local alias = SERVICE_ALIASES[serviceId]
 	if alias and (alias == surge.serviceId or alias == surge.serviceAlias) then
 		return true
+	end
+	if typeof(surge.serviceIds) == "table" then
+		for _, id in ipairs(surge.serviceIds) do
+			if id == serviceId or (alias ~= nil and id == alias) then
+				return true
+			end
+		end
 	end
 	return false
 end
@@ -570,6 +653,19 @@ function WorldCycleService.advanceToMorning(targetHour: number?): (number, numbe
 	applyLightingAndAttributes()
 	notifyListeners()
 	return cycleDayCount, currentDayIndex
+end
+
+function WorldCycleService.setDateOverrideForTest(dayOfMonth: number?)
+	if not game:GetService("RunService"):IsStudio() then
+		return
+	end
+	if dayOfMonth == nil then
+		dateDayOverrideForTest = nil
+	else
+		dateDayOverrideForTest = math.clamp(math.floor(dayOfMonth), 1, 31)
+	end
+	applyLightingAndAttributes()
+	notifyListeners()
 end
 
 function WorldCycleService.setClockTimeForTest(clockTime: number, dayIndex: number?, triggerDawnCheck: boolean?)

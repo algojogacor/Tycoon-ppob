@@ -11,6 +11,7 @@ local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
@@ -58,6 +59,7 @@ local introPlayedThisSession = false
 local dialogNpcPos: Vector3? = nil
 local hiddenLocalParts: { [BasePart]: number } = {}
 local hiddenNpcBillboards: { [BillboardGui]: boolean } = {}
+local onIntroFinishedCallback: (() -> ())? = nil
 
 local function restoreNpcNameplates()
 	for bb, origEnabled in pairs(hiddenNpcBillboards) do
@@ -202,6 +204,13 @@ end
 -- ============================================================================
 -- KAMERA SINEMATIK RINGAN (Hormati CashierView, ReducedMotion, & Raycast)
 -- ============================================================================
+local function normalizeGameplayCameraType(camType: Enum.CameraType): Enum.CameraType
+	if camType == Enum.CameraType.Scriptable or camType == Enum.CameraType.Fixed then
+		return Enum.CameraType.Custom
+	end
+	return camType
+end
+
 local function releaseStoryCamera()
 	restoreNpcNameplates()
 	setLocalCharacterHidden(false)
@@ -220,8 +229,8 @@ local function releaseStoryCamera()
 		if hum then
 			cam.CameraSubject = hum
 		end
-		cam.FieldOfView = savedCamFov
-		cam.CameraType = if savedCamType == Enum.CameraType.Scriptable then Enum.CameraType.Custom else savedCamType
+		cam.FieldOfView = if savedCamFov >= 55 and savedCamFov <= 90 then savedCamFov else 70
+		cam.CameraType = normalizeGameplayCameraType(savedCamType)
 	end
 end
 
@@ -275,12 +284,14 @@ local function focusCameraOnNpc(npcId: string)
 	end
 
 	releaseStoryCamera()
+	UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+	UserInputService.MouseIconEnabled = true
 	setLocalCharacterHidden(true)
 	cameraActive = true
 	cameraToken += 1
 	local myToken = cameraToken
-	savedCamType = cam.CameraType
-	savedCamFov = cam.FieldOfView
+	savedCamType = normalizeGameplayCameraType(cam.CameraType)
+	savedCamFov = if cam.FieldOfView >= 55 and cam.FieldOfView <= 90 then cam.FieldOfView else 70
 	savedCamCF = cam.CFrame
 
 	local startCF = cam.CFrame
@@ -346,6 +357,8 @@ local function playPrologCinematic(isReplay: boolean)
 	end
 
 	releaseStoryCamera()
+	UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+	UserInputService.MouseIconEnabled = true
 	cineStopRequested = false
 	cameraActive = true
 	cameraToken += 1
@@ -354,8 +367,8 @@ local function playPrologCinematic(isReplay: boolean)
 
 	local cam = Workspace.CurrentCamera
 	if cam then
-		savedCamType = cam.CameraType
-		savedCamFov = cam.FieldOfView
+		savedCamType = normalizeGameplayCameraType(cam.CameraType)
+		savedCamFov = if cam.FieldOfView >= 55 and cam.FieldOfView <= 90 then cam.FieldOfView else 70
 		savedCamCF = cam.CFrame
 	end
 
@@ -416,6 +429,9 @@ local function playPrologCinematic(isReplay: boolean)
 		releaseStoryCamera()
 		if not isReplay then
 			fireStoryAction("finish_intro")
+			if onIntroFinishedCallback then
+				pcall(onIntroFinishedCallback)
+			end
 		end
 	end)
 end
@@ -1328,6 +1344,27 @@ function StoryController.openJournal()
 	StoryUI.openJournal()
 end
 
+function StoryController.isCameraOwned(): boolean
+	return cameraActive
+end
+
+function StoryController.forceReleaseCamera()
+	cineStopRequested = true
+	StoryUI.hideCinematic()
+	dialogNpcPos = nil
+	releaseStoryCamera()
+	UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+	UserInputService.MouseIconEnabled = true
+end
+
+function StoryController.recoverStuckStep()
+	if StoryUI.isDialogueOpen() then
+		StoryUI.closeDialogue(false)
+	end
+	StoryController.forceReleaseCamera()
+	fireStoryAction("recover_stuck_step")
+end
+
 function StoryController.closeAll()
 	cineStopRequested = true
 	StoryUI.hideCinematic()
@@ -1339,6 +1376,10 @@ end
 
 function StoryController.getClientState(): StoryUI.StoryClientState
 	return storyState
+end
+
+function StoryController.setOnIntroFinished(cb: (() -> ())?)
+	onIntroFinishedCallback = cb
 end
 
 function StoryController.init(mainGui: ScreenGui)
@@ -1364,6 +1405,9 @@ function StoryController.init(mainGui: ScreenGui)
 		end,
 		onAbandonMission = function()
 			fireStoryAction("abandon_mission")
+		end,
+		onRecoverStuck = function()
+			StoryController.recoverStuckStep()
 		end,
 		onReplayProlog = function()
 			playPrologCinematic(true)
@@ -1509,6 +1553,9 @@ function StoryController.init(mainGui: ScreenGui)
 				return true, nil
 			elseif action == "abandonMission" then
 				fireStoryAction("abandon_mission")
+				return true, nil
+			elseif action == "recoverStuck" then
+				StoryController.recoverStuckStep()
 				return true, nil
 			end
 			return false, "unknown action: " .. tostring(action)

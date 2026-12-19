@@ -15,6 +15,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
+local NightConfig = require(ReplicatedStorage.Shared.Config.NightConfig)
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
 local ClientState = require(script.Parent.ClientState)
 local BukuManualUI = require(script.Parent.UI.BukuManualUI)
@@ -103,6 +104,45 @@ local function readMasteredMap(): { [string]: boolean }
 	return out
 end
 
+local function layoutPill()
+	if not cueGui or not pillFrame or not cueBodyLbl then
+		return
+	end
+	local sz = cueGui.AbsoluteSize
+	if sz.X <= 0 or sz.Y <= 0 then
+		local cam = Workspace.CurrentCamera
+		sz = if cam then cam.ViewportSize else Vector2.new(1280, 720)
+	end
+	local compact = sz.X < 940 or sz.Y < 500
+	local pillH = if compact then 50 else 56
+	local leftSafe = if compact then 118 else 124
+	local topRightSafe = 204 -- DeskSwitchBtn (106) + BerdiriBtn (76) + padding
+	local availTop = sz.X - leftSafe - topRightSafe
+
+	local posY = if compact then 6 else 12
+	local maxW: number
+	local rightSafe: number
+	if compact and availTop < 260 then
+		posY = 54
+		rightSafe = 12
+		maxW = math.clamp(sz.X - leftSafe - rightSafe, 220, 430)
+	else
+		rightSafe = topRightSafe
+		local targetMax = if compact then 430 else 540
+		maxW = math.clamp(sz.X - leftSafe - rightSafe, 240, targetMax)
+	end
+
+	local halfW = maxW * 0.5
+	local minCx = leftSafe + halfW
+	local maxCx = math.max(minCx, sz.X - rightSafe - halfW)
+	local cx = math.clamp(sz.X * 0.5, minCx, maxCx)
+
+	pillFrame.AnchorPoint = Vector2.new(0.5, 0)
+	pillFrame.Position = UDim2.new(0, math.round(cx), 0, posY)
+	pillFrame.Size = UDim2.fromOffset(maxW, pillH)
+	cueBodyLbl.TextSize = if compact then 14 else 15
+end
+
 local function ensureGui()
 	if cueGui and pillFrame then
 		return
@@ -117,6 +157,7 @@ local function ensureGui()
 	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	sg.Parent = pg
 	cueGui = sg
+	sg:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutPill)
 
 	local pill = Instance.new("Frame")
 	pill.Name = "PanduanUcapanWarga"
@@ -126,6 +167,7 @@ local function ensureGui()
 	pill.BackgroundColor3 = C.ReceiptPaper
 	pill.BackgroundTransparency = 0.04
 	pill.BorderSizePixel = 0
+	pill.ClipsDescendants = true
 	pill.Active = false
 	pill.Visible = false
 	pill.Parent = sg
@@ -166,18 +208,7 @@ local function ensureGui()
 	body.Text = ""
 	body.Parent = pill
 	cueBodyLbl = body
-end
-
-local function layoutPill()
-	if not cueGui or not pillFrame or not cueBodyLbl then
-		return
-	end
-	local sz = cueGui.AbsoluteSize
-	local compact = sz.X < 940 or sz.Y < 500
-	local maxW = if compact then math.clamp(sz.X - 240, 290, 430) else 540
-	pillFrame.Position = UDim2.new(0.5, 0, 0, if compact then 6 else 12)
-	pillFrame.Size = UDim2.fromOffset(maxW, if compact then 50 else 56)
-	cueBodyLbl.TextSize = if compact then 14 else 15
+	layoutPill()
 end
 
 local function hideCue()
@@ -353,7 +384,8 @@ local function evaluateCandidate(mastered: { [string]: boolean }): CandidateCue?
 		end
 
 		local clock = Lighting.ClockTime
-		local isLateNight = (clock >= 20.5 or clock < 4.5) or Workspace:GetAttribute("IsNight") == true
+		local sleepStartHour = NightConfig.Schedule.SleepWindowStartHour or 19.5
+		local isLateNight = clock >= sleepStartHour or clock < 4.5
 		if isLateNight and not mastered.night_door then
 			return {
 				key = "night_door",

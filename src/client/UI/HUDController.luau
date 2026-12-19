@@ -49,9 +49,115 @@ local isDepositModalOpen = false
 local isNameModalOpen = false
 local isQuestModalOpen = false
 local isRebirthModalOpen = false
+local isBugReportModalOpen = false
 local isAtCashierZone = false
 local curDepositBalance = 250000
 local curTiredLevel = 0
+
+type ExternalModalEntry = {
+	isOpen: () -> boolean,
+	close: (() -> ())?,
+}
+local externalModals: { [string]: ExternalModalEntry } = {}
+local closingConversation = false
+local closingConflicting = false
+
+local function tryRequireModule(inst: Instance?): { [string]: any }?
+	if inst and inst:IsA("ModuleScript") then
+		local ok, mod = pcall(require, inst)
+		if ok and typeof(mod) == "table" then
+			return mod :: { [string]: any }
+		end
+	end
+	return nil
+end
+
+local function checkBugReportOpen(): boolean
+	local reg = externalModals["bug_report"]
+	if reg then
+		local ok, res = pcall(reg.isOpen)
+		if ok and res == true then
+			return true
+		end
+	end
+	if isBugReportModalOpen then
+		return true
+	end
+	local mod = tryRequireModule(script.Parent:FindFirstChild("BugReportUI"))
+	if mod and typeof(mod.isOpen) == "function" then
+		local ok, res = pcall(mod.isOpen)
+		if ok and res == true then
+			return true
+		end
+	end
+	return false
+end
+
+local function checkNightModalOpen(): boolean
+	local reg = externalModals["night_modals"]
+	if reg then
+		local ok, res = pcall(reg.isOpen)
+		if ok and res == true then
+			return true
+		end
+	end
+	local mod = tryRequireModule(script.Parent.Parent:FindFirstChild("NightSecurityController"))
+	if mod and typeof(mod.isModalOpen) == "function" then
+		local ok, res = pcall(mod.isModalOpen)
+		if ok and res == true then
+			return true
+		end
+	end
+	return false
+end
+
+local function closeBugReportIfOpen()
+	local reg = externalModals["bug_report"]
+	if reg then
+		local ok, isOpen = pcall(reg.isOpen)
+		if ok and isOpen == true and reg.close then
+			pcall(reg.close)
+		end
+	end
+	local mod = tryRequireModule(script.Parent:FindFirstChild("BugReportUI"))
+	if mod and typeof(mod.isOpen) == "function" and typeof(mod.close) == "function" then
+		local ok, isOpen = pcall(mod.isOpen)
+		if ok and isOpen == true then
+			pcall(mod.close)
+		end
+	end
+	isBugReportModalOpen = false
+end
+
+local function closeNightModalIfOpen()
+	local reg = externalModals["night_modals"]
+	if reg then
+		local ok, isOpen = pcall(reg.isOpen)
+		if ok and isOpen == true and reg.close then
+			pcall(reg.close)
+		end
+	end
+	local mod = tryRequireModule(script.Parent.Parent:FindFirstChild("NightSecurityController"))
+	if mod and typeof(mod.isModalOpen) == "function" and typeof(mod.closeAll) == "function" then
+		local ok, isOpen = pcall(mod.isModalOpen)
+		if ok and isOpen == true then
+			pcall(mod.closeAll)
+		end
+	end
+end
+
+local function closeNamedSiblingModal(modName: string, flagSetter: ((boolean) -> ())?)
+	local mod = tryRequireModule(script.Parent:FindFirstChild(modName))
+	if mod and typeof(mod.isVisible) == "function" and typeof(mod.close) == "function" then
+		local ok, vis = pcall(mod.isVisible)
+		if ok and vis == true then
+			pcall(mod.close)
+		end
+	end
+	if flagSetter then
+		flagSetter(false)
+	end
+end
 
 function HUDController.onServeButtonClicked(cb: () -> ())
 	onServeRequested = cb
@@ -103,6 +209,24 @@ local function closeM3ModalsIfOpen()
 	end
 end
 
+local function isAnyExternalModalOpen(excludeNight: boolean?): boolean
+	for name, entry in pairs(externalModals) do
+		if not (excludeNight and name == "night_modals") then
+			local ok, res = pcall(entry.isOpen)
+			if ok and res == true then
+				return true
+			end
+		end
+	end
+	if checkBugReportOpen() then
+		return true
+	end
+	if not excludeNight and checkNightModalOpen() then
+		return true
+	end
+	return false
+end
+
 local function isAnyCenterModalOpen(): boolean
 	return isShopModalOpen
 		or isExchangeModalOpen
@@ -110,26 +234,83 @@ local function isAnyCenterModalOpen(): boolean
 		or isNameModalOpen
 		or isQuestModalOpen
 		or isRebirthModalOpen
+		or checkBugReportOpen()
+end
+
+local hiddenNameplates: { [BillboardGui]: boolean } = {}
+local nameplatesHiddenByModal = false
+
+local function setWorldNpcNameplatesHidden(hide: boolean)
+	if not hide and not nameplatesHiddenByModal then
+		return
+	end
+	if hide then
+		nameplatesHiddenByModal = true
+		local mapFolder = Workspace:FindFirstChild("Map")
+		if not mapFolder then
+			return
+		end
+		for _, groupName in ipairs({ "ExchangePoints", "QuestNPCs" }) do
+			local group = mapFolder:FindFirstChild(groupName)
+			if group then
+				for _, desc in ipairs(group:GetDescendants()) do
+					if desc:IsA("BillboardGui") and desc.Name == "NpcNameplate" then
+						if hiddenNameplates[desc] == nil then
+							hiddenNameplates[desc] = desc.Enabled
+						end
+						desc.Enabled = false
+					end
+				end
+			end
+		end
+	else
+		nameplatesHiddenByModal = false
+		for guiObj, wasEnabled in pairs(hiddenNameplates) do
+			if guiObj.Parent then
+				guiObj.Enabled = wasEnabled
+			end
+			hiddenNameplates[guiObj] = nil
+		end
+	end
 end
 
 local function refreshHudVisibility()
 	if isAnyCenterModalOpen() or isTransactionDrawerOpen then
 		menuOpen = false
 		if chatClose then
-			chatClose()
+			local prev = chatClose
+			chatClose = nil
+			pcall(prev)
 		end
 	end
 	refreshVisibility()
+	setWorldNpcNameplatesHidden(HUDController.isAnyModalOpen())
 end
 
 local touchState: boolean? = nil
 local function updateTouchControlsForDrawer()
-	local hide = HUDController.isAnyModalOpen() and UserInputService.PreferredInput == Enum.PreferredInput.Touch
+	setWorldNpcNameplatesHidden(HUDController.isAnyModalOpen())
+	local nightOpen = checkNightModalOpen()
+	local hudModalOpen = menuOpen
+		or chatClose ~= nil
+		or isTransactionDrawerOpen
+		or isShopModalOpen
+		or isExchangeModalOpen
+		or isDepositModalOpen
+		or isNameModalOpen
+		or isQuestModalOpen
+		or isRebirthModalOpen
+		or isAnyExternalModalOpen(true)
+	local hide = hudModalOpen and UserInputService.PreferredInput == Enum.PreferredInput.Touch
 	if hide and touchState == nil then
-		touchState = GuiService.TouchControlsEnabled
-		GuiService.TouchControlsEnabled = false
+		if GuiService.TouchControlsEnabled then
+			touchState = true
+			GuiService.TouchControlsEnabled = false
+		end
 	elseif not hide and touchState ~= nil then
-		GuiService.TouchControlsEnabled = touchState
+		if not nightOpen then
+			GuiService.TouchControlsEnabled = touchState
+		end
 		touchState = nil
 	end
 end
@@ -148,10 +329,97 @@ function HUDController.isAnyModalOpen(): boolean
 		or isNameModalOpen
 		or isQuestModalOpen
 		or isRebirthModalOpen
+		or isAnyExternalModalOpen(false)
+end
+
+function HUDController.registerExternalModal(name: string, isOpenFn: () -> boolean, closeFn: (() -> ())?)
+	if typeof(name) ~= "string" or name == "" or typeof(isOpenFn) ~= "function" then
+		return
+	end
+	externalModals[name] = {
+		isOpen = isOpenFn,
+		close = closeFn,
+	}
+end
+
+function HUDController.notifyExternalModalChanged()
+	refreshHudVisibility()
+	updateTouchControlsForDrawer()
+end
+
+function HUDController.setBugReportModalOpen(isOpen: boolean)
+	isBugReportModalOpen = isOpen
+	refreshHudVisibility()
+	updateTouchControlsForDrawer()
+end
+
+function HUDController.closeConflictingModals(exceptModal: string?)
+	if closingConflicting then
+		return
+	end
+	closingConflicting = true
+	if exceptModal ~= "menu" and menuOpen then
+		menuOpen = false
+	end
+	if exceptModal ~= "conversation" and chatClose ~= nil then
+		local prev = chatClose
+		chatClose = nil
+		pcall(prev)
+	end
+	if exceptModal ~= "m3" then
+		closeM3ModalsIfOpen()
+		closeNamedSiblingModal("QuestModal", function(v)
+			isQuestModalOpen = v
+		end)
+		closeNamedSiblingModal("RebirthModal", function(v)
+			isRebirthModalOpen = v
+		end)
+	end
+	if exceptModal ~= "shop" then
+		closeNamedSiblingModal("ShopModal", function(v)
+			isShopModalOpen = v
+		end)
+	end
+	if exceptModal ~= "exchange" then
+		closeNamedSiblingModal("ExchangeModal", function(v)
+			isExchangeModalOpen = v
+		end)
+	end
+	if exceptModal ~= "deposit" then
+		closeNamedSiblingModal("DepositBankModal", function(v)
+			isDepositModalOpen = v
+		end)
+	end
+	if exceptModal ~= "name" then
+		closeNamedSiblingModal("LoketNameModal", function(v)
+			isNameModalOpen = v
+		end)
+	end
+	if exceptModal ~= "bug_report" then
+		closeBugReportIfOpen()
+	end
+	for name, entry in pairs(externalModals) do
+		if name ~= exceptModal and name ~= "night_modals" and entry.close then
+			local ok, isOpen = pcall(entry.isOpen)
+			if ok and isOpen == true then
+				pcall(entry.close)
+			end
+		end
+	end
+	closingConflicting = false
 end
 
 function HUDController.setConversation(close: (() -> ())?)
+	local prev = chatClose
 	chatClose = close
+	if not closingConversation and prev ~= nil and prev ~= close then
+		closingConversation = true
+		pcall(prev)
+		closingConversation = false
+		if chatClose == nil and close ~= nil then
+			chatClose = close
+		end
+	end
 	if close then
 		menuOpen = false
 	end
@@ -171,6 +439,7 @@ function HUDController.setTransactionModalOpen(isOpen: boolean)
 			end
 		end
 		closeM3ModalsIfOpen()
+		closeBugReportIfOpen()
 	end
 	refreshHudVisibility()
 	updateTouchControlsForDrawer()
@@ -179,6 +448,11 @@ end
 function HUDController.setShopModalOpen(isOpen: boolean)
 	isShopModalOpen = isOpen
 	if isOpen then
+		if isDepositModalOpen then
+			closeNamedSiblingModal("DepositBankModal", function(v)
+				isDepositModalOpen = v
+			end)
+		end
 		closeM3ModalsIfOpen()
 	end
 	refreshHudVisibility()
@@ -188,6 +462,11 @@ end
 function HUDController.setExchangeModalOpen(isOpen: boolean)
 	isExchangeModalOpen = isOpen
 	if isOpen then
+		if isDepositModalOpen then
+			closeNamedSiblingModal("DepositBankModal", function(v)
+				isDepositModalOpen = v
+			end)
+		end
 		closeM3ModalsIfOpen()
 	end
 	refreshHudVisibility()
@@ -197,7 +476,7 @@ end
 function HUDController.setDepositModalOpen(isOpen: boolean)
 	isDepositModalOpen = isOpen
 	if isOpen then
-		closeM3ModalsIfOpen()
+		HUDController.closeConflictingModals("deposit")
 	end
 	refreshHudVisibility()
 	updateTouchControlsForDrawer()
@@ -438,24 +717,67 @@ end
 
 local function makeMenu(root: Frame, close: () -> ())
 	local pane = block(root, "Pengaturan", C.Surface, 13)
-	pane.Size = offset(446, 260)
+	pane.Size = offset(446, 268)
 	pane.AnchorPoint = Vector2.new(0.5, 0.5)
 	pane.Active = true
 	pane.Visible = false
 	pane.ZIndex = 25
-	Theme.attachModalScale(pane, { baseWidth = 446, baseHeight = 260 })
+	Theme.attachModalScale(pane, { baseWidth = 446, baseHeight = 268 })
 	Theme.addStroke(pane, C.TextMain, 2)
 	local title = label(pane, "MenuTitle", F.Heading, 19, C.PrimaryDark)
-	place(title, 15, 6, 370, 24)
+	title.Position = offset(15, 6)
+	title.Size = UDim2.new(1, -68, 0, 24)
 	title.Text = "KELOLA LOKET"
 	local summary = label(pane, "MenuSaldo", F.SemiBold, 14, C.TextMain)
-	place(summary, 15, 29, 370, 22)
+	summary.Position = offset(15, 29)
+	summary.Size = UDim2.new(1, -68, 0, 22)
 	local exit = key(pane, "CloseSettingsBtn", "X", C.PrimaryDark, C.TextInverse, close)
-	place(exit, 392, 7, 44, 44)
+	exit.AnchorPoint = Vector2.new(1, 0)
+	exit.Position = UDim2.new(1, -8, 0, 7)
+	exit.Size = offset(44, 44)
+
+	local bodyScroll = Instance.new("ScrollingFrame")
+	bodyScroll.Name = "Isi"
+	bodyScroll.Position = offset(0, 60)
+	bodyScroll.Size = UDim2.new(1, 0, 1, -62)
+	bodyScroll.BackgroundTransparency = 1
+	bodyScroll.BorderSizePixel = 0
+	bodyScroll.ScrollingDirection = Enum.ScrollingDirection.Y
+	bodyScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	bodyScroll.CanvasSize = offset(0, 0)
+	bodyScroll.ScrollBarThickness = 4
+	bodyScroll.ScrollBarImageColor3 = C.Primary
+	bodyScroll.Parent = pane
+	Theme.addPadding(bodyScroll, 4, 8, 12, 12)
+
+	local grid = Instance.new("UIGridLayout")
+	grid.FillDirection = Enum.FillDirection.Horizontal
+	grid.HorizontalAlignment = Enum.HorizontalAlignment.Left
+	grid.VerticalAlignment = Enum.VerticalAlignment.Top
+	grid.SortOrder = Enum.SortOrder.LayoutOrder
+	grid.CellPadding = offset(12, 6)
+	grid.Parent = bodyScroll
+
+	local function layoutMenuGrid()
+		local oneCol = pane.Size.X.Offset < 440
+		if oneCol then
+			grid.FillDirectionMaxCells = 1
+			grid.CellSize = UDim2.new(1, 0, 0, 44)
+		else
+			grid.FillDirectionMaxCells = 2
+			grid.CellSize = UDim2.new(0.5, -6, 0, 44)
+		end
+	end
+	layoutMenuGrid()
+	pane:GetPropertyChangedSignal("Size"):Connect(layoutMenuGrid)
+
+	local function getCursorGuard(): { [string]: any }?
+		return tryRequireModule(script.Parent.Parent:FindFirstChild("CursorGuard"))
+	end
 
 	local toggles: { [string]: TextButton } = {}
-	local function toggle(column: number, row: number, name: string, field: string, caption: string)
-		local b = key(pane, name, "", C.SurfaceWhite, C.PrimaryDark, function()
+	local function toggle(order: number, name: string, field: string, caption: string)
+		local b = key(bodyScroll, name, "", C.SurfaceWhite, C.PrimaryDark, function()
 			if field == "musicMuted" or field == "sfxMuted" then
 				local settings = ClientState.getState().settings
 				local nextMuted = if field == "musicMuted" then not settings.musicMuted else not settings.sfxMuted
@@ -468,34 +790,55 @@ local function makeMenu(root: Frame, close: () -> ())
 				player:SetAttribute(field, player:GetAttribute(field) ~= true)
 			end
 		end)
-		place(b, 12 + column * 216, 56 + row * 50, 205, 44)
+		b.LayoutOrder = order
 		b:SetAttribute("Caption", caption)
 		b.TextSize = 15
 		toggles[field] = b
 	end
-	toggle(0, 0, "MusicToggleBtn", "musicMuted", "Musik")
-	toggle(1, 0, "AudioToggleBtn", "sfxMuted", "Tombol & kasir")
-	toggle(0, 1, "AmbienceToggleBtn", "KampungAmbienceMuted", "Suara kampung")
-	toggle(1, 1, "WeatherToggleBtn", "KampungEffectsOff", "Efek cuaca")
-	toggle(0, 2, "CameraToggleBtn", "KasirTanpaGerak", "Gerakan kamera kasir")
-	place(toggles.KasirTanpaGerak,12,156,421,44)
-	local rename = key(pane, "RenameLoketBtn", "Ubah nama", C.Gold, C.TextMain, function()
+	toggle(1, "MusicToggleBtn", "musicMuted", "Musik")
+	toggle(2, "AudioToggleBtn", "sfxMuted", "Tombol & kasir")
+	toggle(3, "AmbienceToggleBtn", "KampungAmbienceMuted", "Suara kampung")
+	toggle(4, "WeatherToggleBtn", "KampungEffectsOff", "Efek cuaca")
+	toggle(5, "CameraToggleBtn", "KasirTanpaGerak", "Gerakan kamera kasir")
+	toggles.KasirTanpaGerak.TextSize = 14
+
+	local fixCursorBtn: TextButton
+	local refreshMenuFn: () -> ()
+	fixCursorBtn = key(bodyScroll, "RecoverCursorBtn", "Bebaskan Kursor (F8)", C.GoldSoft, C.TextMain, function()
+		local cg = getCursorGuard()
+		if cg then
+			if typeof(cg.toggleManualFreeCursor) == "function" then
+				cg.toggleManualFreeCursor(false)
+			elseif typeof(cg.forceRecover) == "function" then
+				cg.forceRecover(false)
+			end
+		end
+		if refreshMenuFn then
+			refreshMenuFn()
+		end
+	end)
+	fixCursorBtn.LayoutOrder = 6
+	fixCursorBtn.TextSize = 14
+
+	local rename = key(bodyScroll, "RenameLoketBtn", "Ubah nama", C.Gold, C.TextMain, function()
 		close()
 		if onRenameRequested then
 			onRenameRequested()
 		end
 	end)
-	place(rename, 12, 206, 205, 44)
-	local prestige = key(pane, "RebirthMenuBtn", "", C.PrimaryDark, C.TextInverse, function()
+	rename.LayoutOrder = 7
+
+	local prestige = key(bodyScroll, "RebirthMenuBtn", "", C.PrimaryDark, C.TextInverse, function()
 		close()
 		if onRebirthRequested then
 			onRebirthRequested()
 		end
 	end)
-	place(prestige, 228, 206, 205, 44)
+	prestige.LayoutOrder = 8
 	local ready = badge(prestige)
+	ready.Position = UDim2.new(1, -12, 0, 2)
 
-	local function refresh()
+	refreshMenuFn = function()
 		local state = ClientState.getState()
 		summary.Text = getDisplayLoketTitle(state)
 			.. "  /  "
@@ -506,6 +849,18 @@ local function makeMenu(root: Frame, close: () -> ())
 			then ("Buka Cabang (" .. tostring(state.rebirthCount) .. "x)")
 			else "Buka Cabang"
 		ready.Visible = ClientState.canAffordRebirth()
+		local freeCursorActive = false
+		local cg = getCursorGuard()
+		if cg and typeof(cg.isManualFreeCursor) == "function" then
+			local ok, active = pcall(cg.isManualFreeCursor)
+			if ok and active == true then
+				freeCursorActive = true
+			end
+		elseif player:GetAttribute("ManualFreeCursor") == true then
+			freeCursorActive = true
+		end
+		fixCursorBtn.Text = if freeCursorActive then "Bebaskan Kursor (F8)  AKTIF" else "Bebaskan Kursor (F8)"
+		fixCursorBtn.BackgroundColor3 = if freeCursorActive then C.Gold else C.GoldSoft
 		for field, b in toggles do
 			local off = if field == "musicMuted"
 				then state.settings.musicMuted
@@ -516,10 +871,11 @@ local function makeMenu(root: Frame, close: () -> ())
 			b.TextColor3 = if off then C.TextMuted else C.PrimaryDark
 		end
 	end
-	player:GetAttributeChangedSignal("KampungAmbienceMuted"):Connect(refresh)
-	player:GetAttributeChangedSignal("KampungEffectsOff"):Connect(refresh)
-	player:GetAttributeChangedSignal("KasirTanpaGerak"):Connect(refresh)
-	return pane, refresh
+	player:GetAttributeChangedSignal("KampungAmbienceMuted"):Connect(refreshMenuFn)
+	player:GetAttributeChangedSignal("KampungEffectsOff"):Connect(refreshMenuFn)
+	player:GetAttributeChangedSignal("KasirTanpaGerak"):Connect(refreshMenuFn)
+	player:GetAttributeChangedSignal("ManualFreeCursor"):Connect(refreshMenuFn)
+	return pane, refreshMenuFn
 end
 
 function HUDController.init(): ScreenGui
@@ -654,6 +1010,11 @@ function HUDController.init(): ScreenGui
 	status.TextXAlignment = Enum.TextXAlignment.Center
 	local function toggleMenu()
 		menuOpen = not menuOpen
+		if menuOpen and isDepositModalOpen then
+			closeNamedSiblingModal("DepositBankModal", function(v)
+				isDepositModalOpen = v
+			end)
+		end
 		refreshVisibility()
 		updateTouchControlsForDrawer()
 	end
@@ -726,21 +1087,32 @@ function HUDController.init(): ScreenGui
 	Theme.addPadding(toast, 3, 3, 9, 9)
 	Theme.shadow(toast, 3, 4, 0.35)
 
+	local toastPos = UDim2.new(0.5, 0, 0, 4)
+
 	local function arrange()
 		local w, h = gui.AbsoluteSize.X, gui.AbsoluteSize.Y
 		if w < 250 or h < 140 then
 			return
 		end
 		compact = w < 970 or h < 510
+		local narrow = w < 500
 		local pad = if compact then 4 else 16
-		local left = if not compact then 242 elseif w < 625 then 124 else 154
-		local right = if not compact then 218 elseif w < 625 then 116 else 142
+		local left = if not compact then 242
+			elseif narrow then math.clamp(math.floor((w - pad * 4) * 0.48), 124, 176)
+			elseif w < 625 then 124
+			else 154
+		local right = if not compact then 218
+			elseif narrow then math.clamp(math.floor((w - pad * 4) * 0.44), 116, 152)
+			elseif w < 625 then 116
+			else 142
 		local th = if compact then 46 else 74
 		local maxTicketW = if compact then 280 else 460
 		local availMid = math.max(1, w - left - right - pad * 4)
-		local slot = math.max(1, math.min(maxTicketW, availMid))
-		local cx = math.max(left + 2 * pad + slot / 2, math.min(w * 0.5, w - right - 2 * pad - slot / 2))
-		local tx = math.floor(cx - slot / 2)
+		local slot = if narrow then math.max(120, w - pad * 2) else math.max(1, math.min(maxTicketW, availMid))
+		local cx = if narrow
+			then w * 0.5
+			else math.max(left + 2 * pad + slot / 2, math.min(w * 0.5, w - right - 2 * pad - slot / 2))
+		local tx = if narrow then pad else math.floor(cx - slot / 2)
 		local inset = if not compact then 51 elseif w < 625 then 8 else 33
 		place(wallet, pad, pad, left, if compact then th else 86)
 		name.Visible = not compact
@@ -748,29 +1120,33 @@ function HUDController.init(): ScreenGui
 		purse.Size = if compact then offset(21, 21) else offset(33, 33)
 		purse.Position = if compact then offset(17, 23) else offset(26, 40)
 		pencil.Visible = not compact
-		place(name, 13, 5, left - 40, 20)
-		place(cash, inset, if compact then 3 else 22, left - inset - 5, if compact then 22 else 33)
+		place(name, 13, 5, math.max(24, left - 40), 20)
+		place(cash, inset, if compact then 3 else 22, math.max(24, left - inset - 5), if compact then 22 else 33)
 		cash.TextSize = if compact then 17 else 27
-		place(rep, inset, if compact then 25 else 54, left - inset - 4, if compact then 19 else 22)
+		place(rep, inset, if compact then 25 else 54, math.max(24, left - inset - 4), if compact then 19 else 22)
 		rep.TextSize = if compact then 14 else 15
 
 		local pillGap = if compact then 3 else 6
 		local pillH = if compact then 24 else 28
 		local walletBottom = pad + (if compact then th else 86)
 		local nextLeftY = walletBottom + pillGap
-		place(depositChip, pad, nextLeftY, left, pillH)
+		local leftPillW = if narrow then math.min(left, math.max(120, w - 130)) else left
+		place(depositChip, pad, nextLeftY, leftPillW, pillH)
 		depositChip.TextSize = if compact then 14 else 15
 		nextLeftY += pillH + pillGap
 		if tiredBadge.Visible then
-			place(tiredBadge, pad, nextLeftY, left, pillH)
+			place(tiredBadge, pad, nextLeftY, leftPillW, pillH)
 			tiredBadge.TextSize = if compact then 14 else 15
 			nextLeftY += pillH + pillGap
 		end
-		place(tray, pad, nextLeftY, left, if compact then 44 else 46)
+
+		local ticketY = if narrow then math.max(110, nextLeftY) else pad
+		local trayY = if narrow then ticketY + th + 4 else nextLeftY
+		place(tray, pad, trayY, leftPillW, if compact then 44 else 46)
 		tray.TextSize = if compact then 14 else 16
 
 		local tw = if compact then 38 else 62
-		place(ticket, tx, pad, slot, th)
+		place(ticket, tx, ticketY, slot, th)
 		ticket.BackgroundTransparency = if compact then 0.05 else 0
 		place(tab, 0, 0, tw, th)
 		pin.Size = if compact then offset(17, 17) else offset(28, 28)
@@ -780,28 +1156,46 @@ function HUDController.init(): ScreenGui
 		step.TextSize = if compact then 14 else 15
 		step.Size = UDim2.new(1, 0, 0, if compact then 17 else 19)
 		step.Position = UDim2.new(0, 0, 1, if compact then -19 else -23)
+
 		local l = tw + (if compact then 8 else 14)
-		place(eyebrow, l, if compact then 2 else 7, slot - l - 56, if compact then 14 else 18)
+		local hasTarget = target.Text ~= ""
+		target.Visible = hasTarget
+		local availTicketW = math.max(48, slot - l - 8)
+		if hasTarget then
+			local targetW = if availTicketW >= 100 then 50 else math.max(36, math.floor(availTicketW * 0.34))
+			local eyebrowW = math.max(24, availTicketW - targetW - 6)
+			place(eyebrow, l, if compact then 2 else 7, eyebrowW, if compact then 14 else 18)
+			place(target, slot - targetW - 6, if compact then 2 else 7, targetW, if compact then 15 else 18)
+		else
+			place(eyebrow, l, if compact then 2 else 7, availTicketW, if compact then 14 else 18)
+		end
 		eyebrow.TextSize = if compact then 12 else 14
-		place(target, slot - 56, if compact then 2 else 7, 50, if compact then 15 else 18)
 		target.TextSize = 14
-		place(goal, l, if compact then 16 else 25, slot - l - 6, if compact then 29 else 46)
+		place(goal, l, if compact then 16 else 25, math.max(24, slot - l - 6), if compact then 29 else 46)
 		goal.TextSize = if compact then 14 else 18
+
+		-- Pada layar sempit (< 500px), baris y=158..202 ditempati tray (kiri) & BugReportCornerDock (kanan);
+		-- tempatkan news / fix / toast pada y=206 agar 0 tabrakan.
+		local narrowFloatY = if h >= 420 then (ticketY + th + 52) else (ticketY + th + 4)
+		local subRowY = if narrow then narrowFloatY else (pad + th + (if compact then 3 else 6))
+
 		if isTransactionDrawerOpen or chatClose then
 			place(news, w - pad - right, pad, right, th)
 		else
 			local newsLen = #news.Text
+			local newsMax = math.max(48, slot)
+			local newsMin = math.min(if narrow then 180 else 152, newsMax)
 			local newsW = if compact
-				then math.clamp(newsLen * 8 + 24, 152, slot)
-				else slot
+				then math.clamp(newsLen * 8 + 24, newsMin, newsMax)
+				else newsMax
 			local newsH = if compact
 				then (if newsLen > 28 then 34 else 24)
 				else (if slot < 375 then 36 else 28)
-			place(news, math.floor(cx - newsW * 0.5), pad + th + (if compact then 3 else 6), newsW, newsH)
+			place(news, math.floor(cx - newsW * 0.5), subRowY, newsW, newsH)
 		end
 		news.TextWrapped = true
 		news.TextSize = if compact then 14 else 15
-		place(fix, tx, pad + th + (if compact then 3 else 6), slot, if compact then 44 else 46)
+		place(fix, tx, subRowY, math.max(120, slot), if compact then 44 else 46)
 		fix.TextWrapped = true
 		fix.TextSize = if compact then 14 else 16
 		local controlW = if compact then 46 else 62
@@ -811,17 +1205,18 @@ function HUDController.init(): ScreenGui
 		options.TextSize = if compact then 12 else 13
 		options.Size = UDim2.new(1, 0, 0, if compact then 15 else 16)
 		options.Position = UDim2.new(0, 0, 1, if compact then -17 else -20)
-		place(clock, w - pad - right, pad, right - controlW - (if compact then 6 else 8), th)
+		place(clock, w - pad - right, pad, math.max(36, right - controlW - (if compact then 6 else 8)), th)
 		dial.Visible = not compact
 		dial.Position = offset(23, th / 2)
 		local dx = if compact then 0 else 39
-		local clockW = right - controlW - (if compact then 6 else 8) - dx
+		local clockW = math.max(36, right - controlW - (if compact then 6 else 8) - dx)
 		place(hour, dx, if compact then 4 else 11, clockW, if compact then 21 else 24)
 		hour.TextSize = if compact then 17 else 19
 		place(status, dx, if compact then 25 else 37, clockW, if compact then 17 else 21)
 		status.TextSize = if compact then 12 else 14
 		local tight = w < 625
-		dock.Position = UDim2.new(0.5, 0, 1, if compact then -6 else -14)
+		dockLayout.Padding = UDim.new(0, if narrow then 6 else 10)
+		dock.Position = UDim2.new(0.5, 0, 1, if narrow then -12 elseif compact then -6 else -14)
 		dock.Size = offset(w, if compact then 44 else 60)
 		local function align(button: TextButton, title: TextLabel, art: Frame, width: number)
 			local side = if tight then 0 elseif compact then 28 else 43
@@ -833,13 +1228,27 @@ function HUDController.init(): ScreenGui
 			art.Position = UDim2.new(0, side / 2 + 2, 0.5, 0)
 			art.Visible = not tight
 		end
-		local width = if tight then 70 elseif compact then 86 else 128
+		local width = if narrow then 62 elseif tight then 70 elseif compact then 86 else 128
 		align(shop, shopTitle, shopIcon, width)
 		align(misi, misiTitle, misiIcon, width)
-		align(serve, serveTitle, serveIcon, width + (if compact then 20 else 24))
-		toast.Size = offset(math.min(w - 24, if compact then 340 else 488), if compact then 40 else 48)
+		align(serve, serveTitle, serveIcon, width + (if narrow then 14 elseif compact then 20 else 24))
+
+		local maxToastW = if surface.Visible and compact and not narrow
+			then math.max(120, math.min(340, availMid))
+			else math.max(120, math.min(w - 24, if compact then 340 else 488))
+		toast.Size = offset(maxToastW, if compact then 40 else 48)
 		toast.TextSize = if compact then 14 else 15
-		toast.Position = UDim2.new(0.5, 0, 0, if surface.Visible then pad + th + (if compact then 4 else 10) else 4)
+		if surface.Visible then
+			local toastXScale = if compact and not narrow then 0 else 0.5
+			local toastXOff = if compact and not narrow then math.floor(cx) else 0
+			local toastY = if narrow
+				then narrowFloatY
+				else (pad + th + (if compact then 4 else 10))
+			toastPos = UDim2.new(toastXScale, toastXOff, 0, toastY)
+		else
+			toastPos = UDim2.new(0.5, 0, 0, 4)
+		end
+		toast.Position = toastPos
 	end
 
 	local toastSeq = 0
@@ -854,11 +1263,11 @@ function HUDController.init(): ScreenGui
 			then C.DangerSoft
 			elseif level == "warn" then C.WarnSoft
 			else C.ReceiptPaper
-		local pos = UDim2.new(0.5, 0, 0, if surface.Visible then (if compact then 54 else 100) else 4)
-		toast.Position = pos
+		arrange()
+		toast.Position = toastPos
 		if not GuiService.ReducedMotionEnabled then
-			toast.Position = pos + offset(0, -12)
-			TweenService:Create(toast, TweenInfo.new(0.2), { Position = pos }):Play()
+			toast.Position = toastPos + offset(0, -12)
+			TweenService:Create(toast, TweenInfo.new(0.2), { Position = toastPos }):Play()
 		end
 		task.delay(seconds, function()
 			if id == toastSeq then
@@ -895,8 +1304,13 @@ function HUDController.init(): ScreenGui
 		end
 		arrow.Visible = pointing
 		pin.Visible = not pointing
+		local hadTarget = target.Text ~= ""
+		local hasTargetNow = nextText ~= ""
 		if target.Text ~= nextText then
 			target.Text = nextText
+		end
+		if hadTarget ~= hasTargetNow then
+			arrange()
 		end
 	end
 
@@ -919,7 +1333,12 @@ function HUDController.init(): ScreenGui
 			table.insert(items, cleanHudCopy(event.displayName) .. suffix)
 		end
 		if boosted then
-			table.insert(items, "Ramai Pelanggan  " .. FormatUtil.formatTimer(boost))
+			table.insert(items, "Promo +50%  " .. FormatUtil.formatTimer(boost))
+		end
+		local coffeeExp = tonumber(player:GetAttribute("CoffeeBuffExpiresAt")) or 0
+		local coffeeRem = math.max(0, math.floor(coffeeExp - os.time()))
+		if coffeeRem > 0 then
+			table.insert(items, "Kopi Lembur  " .. FormatUtil.formatTimer(coffeeRem))
 		end
 		news.Text = table.concat(items, "   /   ")
 		news.Visible = news.Text ~= "" and not fix.Visible and not toast.Visible
@@ -1079,10 +1498,61 @@ function HUDController.init(): ScreenGui
 	end)
 	UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(updateTouchControlsForDrawer)
 	UserInputService.InputBegan:Connect(function(input)
-		if menuOpen and input.KeyCode == Enum.KeyCode.ButtonB then
-			toggleMenu()
+		if UserInputService:GetFocusedTextBox() ~= nil or GuiService.MenuIsOpen then
+			return
+		end
+		if input.KeyCode == Enum.KeyCode.ButtonB then
+			if menuOpen then
+				toggleMenu()
+				return
+			end
+			if checkBugReportOpen() then
+				closeBugReportIfOpen()
+				updateTouchControlsForDrawer()
+				return
+			end
+			if checkNightModalOpen() then
+				closeNightModalIfOpen()
+				updateTouchControlsForDrawer()
+				return
+			end
+			for _, entry in pairs(externalModals) do
+				local ok, isOpen = pcall(entry.isOpen)
+				if ok and isOpen == true and entry.close then
+					pcall(entry.close)
+					updateTouchControlsForDrawer()
+					return
+				end
+			end
 		end
 	end)
+
+	-- Pantau perubahan modal eksternal (BugReportUI) agar touch controls & HUD tetap sinkron
+	local function watchBugReportGui(child: Instance)
+		if child.Name ~= "PPOB_BugReportGui" then
+			return
+		end
+		local function watchModalCard(card: Instance)
+			if card.Name == "ReportBugModal" or card.Name == "CreatorInboxModal" then
+				if card:IsA("GuiObject") then
+					card:GetPropertyChangedSignal("Visible"):Connect(function()
+						isBugReportModalOpen = checkBugReportOpen()
+						refreshHudVisibility()
+						updateTouchControlsForDrawer()
+					end)
+				end
+			end
+		end
+		for _, desc in ipairs(child:GetChildren()) do
+			watchModalCard(desc)
+		end
+		child.ChildAdded:Connect(watchModalCard)
+	end
+	local existingBugGui = playerGui:FindFirstChild("PPOB_BugReportGui")
+	if existingBugGui then
+		watchBugReportGui(existingBugGui)
+	end
+	playerGui.ChildAdded:Connect(watchBugReportGui)
 	Workspace:GetAttributeChangedSignal("DayTimeLabel"):Connect(clockUpdate)
 	for _, field in { "OpeningStep", "OpeningHint", "OpeningTarget" } do
 		player:GetAttributeChangedSignal(field):Connect(refreshObjective)

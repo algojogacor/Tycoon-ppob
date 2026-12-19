@@ -61,6 +61,9 @@ function FormatUtil.maskIdpel(idpel: string): string
 	if len <= 6 then
 		return digits
 	end
+	if len == 7 then
+		return string.sub(digits, 1, 3) .. "**" .. string.sub(digits, 6, 7)
+	end
 	local head = string.sub(digits, 1, 4)
 	local tail = string.sub(digits, len - 3, len)
 	local stars = string.rep("*", math.max(2, len - 8))

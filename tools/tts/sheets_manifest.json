@@ -1,0 +1,2038 @@
+{
+  "modelUsed": "gemini-3.8-flash-tts",
+  "requestsUsed": 18,
+  "voices": {
+    "bapak_1": {
+      "key": "bapak_1",
+      "archetype": "bapak",
+      "geminiVoice": "id-id-assistant-1",
+      "label": "Bapak Jakarta Santai",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_bapak_1.mp3",
+      "sheetDurationSec": 22.82,
+      "sheetAssetId": 80808417647993,
+      "splitMethod": "sane_19 min_sil=0.45s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.82,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 1.2,
+          "d": 0.72,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 2.2,
+          "d": 0.62,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 3.1,
+          "d": 0.56,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 3.94,
+          "d": 0.56,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 4.78,
+          "d": 0.56,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 5.62,
+          "d": 0.64,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 6.54,
+          "d": 0.58,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 7.4,
+          "d": 0.84,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 8.52,
+          "d": 0.56,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 9.36,
+          "d": 0.98,
+          "text": "Catat ya, nomornya.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 10.62,
+          "d": 1.22,
+          "text": "Tolong proses nomor ini ya.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 12.12,
+          "d": 1.2,
+          "text": "Nomor pelanggannya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 13.6,
+          "d": 1.24,
+          "text": "Bapak sebut ulang pelan-pelan ya.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 15.12,
+          "d": 0.98,
+          "text": "Ini saya ulang lagi ya.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 16.38,
+          "d": 1.38,
+          "text": "Permisi, mau bayar tagihan.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 18.04,
+          "d": 1.12,
+          "text": "Halo, tolong proses ya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 19.44,
+          "d": 0.86,
+          "text": "Makasih banyak ya!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 20.58,
+          "d": 1.96,
+          "text": "Mantap, cepat banget, makasih ya!",
+          "group": "thanks"
+        }
+      }
+    },
+    "ibu_1": {
+      "key": "ibu_1",
+      "archetype": "ibu",
+      "geminiVoice": "id-id-tutor-1",
+      "label": "Ibu Jakarta Lembut (55th)",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_ibu_1.mp3",
+      "sheetDurationSec": 28.22,
+      "sheetAssetId": 131158604531280,
+      "splitMethod": "sane_19 min_sil=0.45s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.82,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 1.2,
+          "d": 1.04,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 2.52,
+          "d": 0.9,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 3.7,
+          "d": 0.86,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 4.84,
+          "d": 0.72,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 5.84,
+          "d": 0.84,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 6.96,
+          "d": 0.86,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 8.1,
+          "d": 0.84,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 9.22,
+          "d": 1.02,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 10.52,
+          "d": 0.68,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 11.48,
+          "d": 1.1,
+          "text": "Catat ya Nak, nomornya.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 12.86,
+          "d": 1.3,
+          "text": "Tolong proses nomor ini ya Nak.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 14.44,
+          "d": 1.2,
+          "text": "Nomor pelanggannya ya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 15.92,
+          "d": 1.44,
+          "text": "Ibu sebut ulang pelan-pelan ya.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 17.64,
+          "d": 1.32,
+          "text": "Ini ibu ulang lagi ya Nak.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 19.24,
+          "d": 1.86,
+          "text": "Permisi Nak, mau bayar tagihan.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 21.38,
+          "d": 1.58,
+          "text": "Halo Nak, tolong proses ya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 23.24,
+          "d": 1.48,
+          "text": "Makasih banyak ya Nak!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 25.0,
+          "d": 2.94,
+          "text": "Alhamdulillah cepat banget, makasih ya Nak!",
+          "group": "thanks"
+        }
+      }
+    },
+    "mas_1": {
+      "key": "mas_1",
+      "archetype": "mas",
+      "geminiVoice": "id-id-podcaster-1",
+      "label": "Mas Jakarta Jelas (28th)",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_mas_1.mp3",
+      "sheetDurationSec": 19.62,
+      "sheetAssetId": 118916533778368,
+      "splitMethod": "sane_19 min_sil=0.45s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.34,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 0.72,
+          "d": 0.44,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 1.44,
+          "d": 0.32,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 2.04,
+          "d": 0.36,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 2.68,
+          "d": 0.28,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 3.24,
+          "d": 0.32,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 3.84,
+          "d": 0.36,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 4.48,
+          "d": 0.4,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 5.16,
+          "d": 0.46,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 5.9,
+          "d": 0.44,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 6.62,
+          "d": 1.0,
+          "text": "Catat ya mas, nomornya.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 7.9,
+          "d": 1.16,
+          "text": "Tolong proses nomor ini ya bang.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 9.34,
+          "d": 0.82,
+          "text": "Nomor pelanggannya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 10.44,
+          "d": 1.18,
+          "text": "Saya sebut ulang pelan-pelan ya.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 11.9,
+          "d": 1.12,
+          "text": "Ini saya ulang lagi ya mas.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 13.3,
+          "d": 1.52,
+          "text": "Permisi mas, mau bayar tagihan.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 15.1,
+          "d": 1.26,
+          "text": "Halo bang, tolong proses ya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 16.64,
+          "d": 0.76,
+          "text": "Makasih banyak ya mas!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 17.68,
+          "d": 1.66,
+          "text": "Sip, cepat banget, makasih bang!",
+          "group": "thanks"
+        }
+      }
+    },
+    "mbak_1": {
+      "key": "mbak_1",
+      "archetype": "mbak",
+      "geminiVoice": "id-id-storyteller-1",
+      "label": "Mbak Jakarta Santai (25th)",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_mbak_1.mp3",
+      "sheetDurationSec": 22.34,
+      "sheetAssetId": 95208713971666,
+      "splitMethod": "sane_19 min_sil=0.45s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.52,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 0.9,
+          "d": 0.6,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 1.78,
+          "d": 0.54,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 2.6,
+          "d": 0.42,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 3.3,
+          "d": 0.36,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 3.94,
+          "d": 0.46,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 4.68,
+          "d": 0.46,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 5.42,
+          "d": 0.46,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 6.16,
+          "d": 0.64,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 7.08,
+          "d": 0.62,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 7.98,
+          "d": 1.08,
+          "text": "Catat ya kak, nomornya.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 9.34,
+          "d": 1.38,
+          "text": "Tolong proses nomor ini ya kak.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 11.0,
+          "d": 1.08,
+          "text": "Nomor pelanggannya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 12.36,
+          "d": 1.3,
+          "text": "Aku sebut ulang pelan-pelan ya.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 13.94,
+          "d": 1.16,
+          "text": "Ini aku ulang lagi ya.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 15.38,
+          "d": 1.62,
+          "text": "Permisi kak, mau bayar tagihan.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 17.28,
+          "d": 1.44,
+          "text": "Halo kak, tolong proses ya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 19.0,
+          "d": 0.92,
+          "text": "Makasih banyak ya kak!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 20.2,
+          "d": 1.86,
+          "text": "Asik, cepat banget, makasih ya!",
+          "group": "thanks"
+        }
+      }
+    },
+    "bapak_2": {
+      "key": "bapak_2",
+      "archetype": "bapak",
+      "geminiVoice": "id-id-podcaster-3",
+      "label": "Bapak Madura Tenang",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_bapak_2.mp3",
+      "sheetDurationSec": 26.78,
+      "sheetAssetId": 136014039972140,
+      "splitMethod": "sane_19 min_sil=0.55s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.48,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 0.86,
+          "d": 0.7,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 1.84,
+          "d": 0.56,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 2.68,
+          "d": 0.58,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 3.54,
+          "d": 0.46,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 4.28,
+          "d": 0.64,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 5.2,
+          "d": 0.64,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 6.12,
+          "d": 0.54,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 6.94,
+          "d": 0.72,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 7.94,
+          "d": 0.62,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 8.84,
+          "d": 1.52,
+          "text": "Catat ya, ini nomornya.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 10.64,
+          "d": 1.58,
+          "text": "Tolong bayarkan nomor ini ya.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 12.5,
+          "d": 1.04,
+          "text": "Nomor pelanggannya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 13.82,
+          "d": 1.36,
+          "text": "Bapak ulangi pelan-pelan ya.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 15.46,
+          "d": 1.68,
+          "text": "Coba dengar lagi nomornya ya.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 17.42,
+          "d": 2.66,
+          "text": "Assalamualaikum, mau bayar tagihan.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 20.36,
+          "d": 1.84,
+          "text": "Permisi, bisa dibantu bayar?",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 22.48,
+          "d": 1.2,
+          "text": "Terima kasih banyak ya!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 23.96,
+          "d": 2.54,
+          "text": "Bagus sekali pelayanannya, makasih ya!",
+          "group": "thanks"
+        }
+      }
+    },
+    "ibu_2": {
+      "key": "ibu_2",
+      "archetype": "ibu",
+      "geminiVoice": "id-id-podcaster-2",
+      "label": "Ibu Madura Ramah",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_ibu_2.mp3",
+      "sheetDurationSec": 29.98,
+      "sheetAssetId": 84801181174221,
+      "splitMethod": "sane_19 min_sil=0.55s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.82,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 1.2,
+          "d": 0.92,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 2.4,
+          "d": 0.82,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 3.5,
+          "d": 0.86,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 4.64,
+          "d": 0.7,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 5.62,
+          "d": 0.8,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 6.7,
+          "d": 0.78,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 7.76,
+          "d": 0.74,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 8.78,
+          "d": 0.9,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 9.96,
+          "d": 0.7,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 10.94,
+          "d": 1.92,
+          "text": "Ini nomornya ya, dicatat.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 13.14,
+          "d": 1.84,
+          "text": "Minta tolong proses nomor ini ya.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 15.26,
+          "d": 0.92,
+          "text": "Nomornya begini ya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 16.46,
+          "d": 1.08,
+          "text": "Ibu sebut ulang lagi ya.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 17.82,
+          "d": 1.86,
+          "text": "Pelan-pelan ya, ini nomornya.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 19.96,
+          "d": 2.56,
+          "text": "Permisi, ibu mau bayar tagihan.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 22.8,
+          "d": 1.66,
+          "text": "Halo, tolong dibantu ya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 24.74,
+          "d": 2.42,
+          "text": "Terima kasih ya, lancar usahanya!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 27.44,
+          "d": 2.26,
+          "text": "Wah cepet banget, makasih banyak!",
+          "group": "thanks"
+        }
+      }
+    },
+    "mas_2": {
+      "key": "mas_2",
+      "archetype": "mas",
+      "geminiVoice": "jv-id-concierge-7",
+      "label": "Mas Jawa Akrab (30th)",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_mas_2.mp3",
+      "sheetDurationSec": 27.44,
+      "sheetAssetId": 110329521483278,
+      "splitMethod": "sane_19 min_sil=0.85s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.76,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 1.14,
+          "d": 0.78,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 2.2,
+          "d": 0.72,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 3.2,
+          "d": 0.84,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 4.32,
+          "d": 0.56,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 5.16,
+          "d": 0.76,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 6.2,
+          "d": 0.66,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 7.14,
+          "d": 0.6,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 8.02,
+          "d": 0.72,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 9.02,
+          "d": 0.56,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 9.86,
+          "d": 1.76,
+          "text": "Monggo mas, catat nomornya.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 11.9,
+          "d": 1.28,
+          "text": "Tolong diurus nomor ini ya.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 13.46,
+          "d": 1.1,
+          "text": "Nomor pelanggannya ini.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 14.84,
+          "d": 1.36,
+          "text": "Saya ulangi pelan-pelan ya mas.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 16.48,
+          "d": 1.48,
+          "text": "Ini nomornya, saya ulang ya.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 18.24,
+          "d": 2.48,
+          "text": "Permisi mas, mau bayar sebentar.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 21.0,
+          "d": 2.34,
+          "text": "Halo mas, ramai terus nih loketnya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 23.62,
+          "d": 0.82,
+          "text": "Matur nuwun ya mas!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 24.72,
+          "d": 2.44,
+          "text": "Cepat banget, sip, makasih ya mas!",
+          "group": "thanks"
+        }
+      }
+    },
+    "mbak_2": {
+      "key": "mbak_2",
+      "archetype": "mbak",
+      "geminiVoice": "jv-id-concierge-3",
+      "label": "Mbak Jawa Ceria (24th)",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_mbak_2.mp3",
+      "sheetDurationSec": 26.84,
+      "sheetAssetId": 86433980088299,
+      "splitMethod": "sane_19 min_sil=0.45s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.68,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 1.06,
+          "d": 0.76,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 2.1,
+          "d": 0.68,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 3.06,
+          "d": 0.64,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 3.98,
+          "d": 0.5,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 4.76,
+          "d": 0.62,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 5.66,
+          "d": 0.52,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 6.46,
+          "d": 0.6,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 7.34,
+          "d": 0.58,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 8.2,
+          "d": 1.2,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 9.68,
+          "d": 1.42,
+          "text": "Catat ya, ini nomornya.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 11.38,
+          "d": 1.26,
+          "text": "Tolong dicek nomor ini ya.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 12.92,
+          "d": 1.02,
+          "text": "Nomor pelanggannya ya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 14.22,
+          "d": 1.46,
+          "text": "Saya ulang pelan-pelan ya.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 15.96,
+          "d": 1.46,
+          "text": "Ini saya sebut ulang lagi ya.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 17.7,
+          "d": 1.86,
+          "text": "Permisi, mau bayar tagihan.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 19.84,
+          "d": 1.56,
+          "text": "Halo, tolong dibantu ya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 21.68,
+          "d": 2.62,
+          "text": "Makasih banyak ya, ramah banget!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 24.58,
+          "d": 1.98,
+          "text": "Cepet banget beresnya, makasih ya!",
+          "group": "thanks"
+        }
+      }
+    },
+    "bapak_3": {
+      "key": "bapak_3",
+      "archetype": "bapak",
+      "geminiVoice": "jv-id-concierge-2",
+      "label": "Bapak Jawa Hangat",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_bapak_3.mp3",
+      "sheetDurationSec": 26.96,
+      "sheetAssetId": 103399442839575,
+      "splitMethod": "sane_19 min_sil=0.55s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.68,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 1.06,
+          "d": 0.82,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 2.16,
+          "d": 0.58,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 3.02,
+          "d": 0.6,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 3.9,
+          "d": 0.38,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 4.56,
+          "d": 0.64,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 5.48,
+          "d": 0.52,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 6.28,
+          "d": 0.56,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 7.12,
+          "d": 0.74,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 8.14,
+          "d": 0.66,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 9.08,
+          "d": 1.82,
+          "text": "Ini nomornya, tolong dicatat.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 11.18,
+          "d": 1.58,
+          "text": "Tolong diproses nomor ini ya.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 13.04,
+          "d": 1.24,
+          "text": "Nomor pelanggannya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 14.56,
+          "d": 1.58,
+          "text": "Bapak sebutkan lagi pelan-pelan.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 16.42,
+          "d": 1.36,
+          "text": "Mari saya ulang nomornya.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 18.06,
+          "d": 2.66,
+          "text": "Permisi, bapak mau bayar tagihan.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 21.0,
+          "d": 1.36,
+          "text": "Monggo, tolong dibantu ya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 22.64,
+          "d": 1.3,
+          "text": "Matur nuwun banyak ya!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 24.22,
+          "d": 2.46,
+          "text": "Pelayanan bagus sekali, terima kasih!",
+          "group": "thanks"
+        }
+      }
+    },
+    "ibu_3": {
+      "key": "ibu_3",
+      "archetype": "ibu",
+      "geminiVoice": "jv-id-concierge-1",
+      "label": "Ibu Jawa Halus (48th)",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_ibu_3.mp3",
+      "sheetDurationSec": 35.24,
+      "sheetAssetId": 76838390065919,
+      "splitMethod": "sane_19 min_sil=0.45s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 1.0,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 1.38,
+          "d": 1.3,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 2.96,
+          "d": 1.12,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 4.36,
+          "d": 1.04,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 5.68,
+          "d": 1.02,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 6.98,
+          "d": 1.12,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 8.38,
+          "d": 1.08,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 9.74,
+          "d": 1.28,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 11.3,
+          "d": 1.24,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 12.82,
+          "d": 0.88,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 13.98,
+          "d": 1.96,
+          "text": "Dicatat ya, nomornya ini.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 16.22,
+          "d": 1.5,
+          "text": "Tolong proses nomor ini ya.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 18.0,
+          "d": 1.06,
+          "text": "Nomor pelanggannya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 19.34,
+          "d": 1.56,
+          "text": "Ibu ulangi pelan-pelan ya.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 21.18,
+          "d": 1.98,
+          "text": "Ini nomornya, dengarkan lagi ya.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 23.44,
+          "d": 2.64,
+          "text": "Permisi, mau bayar tagihan rumah.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 26.36,
+          "d": 2.36,
+          "text": "Halo, tolong dibantu sebentar ya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 29.0,
+          "d": 2.16,
+          "text": "Matur nuwun ya, berkah selalu!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 31.44,
+          "d": 3.52,
+          "text": "Alhamdulillah sudah lunas, makasih ya!",
+          "group": "thanks"
+        }
+      }
+    },
+    "mas_3": {
+      "key": "mas_3",
+      "archetype": "mas",
+      "geminiVoice": "id-id-podcaster-1",
+      "label": "Abang Muda Gesit",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_mas_3.mp3",
+      "sheetDurationSec": 20.3,
+      "sheetAssetId": 82143964926158,
+      "splitMethod": "sane_19 min_sil=0.38s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.4,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 0.78,
+          "d": 0.56,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 1.62,
+          "d": 0.46,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 2.36,
+          "d": 0.52,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 3.16,
+          "d": 0.4,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 3.84,
+          "d": 0.46,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 4.58,
+          "d": 0.42,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 5.28,
+          "d": 0.42,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 5.98,
+          "d": 0.52,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 6.78,
+          "d": 0.44,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 7.5,
+          "d": 1.16,
+          "text": "Gas bang, catat nomornya.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 8.94,
+          "d": 1.2,
+          "text": "Bantu proses nomor ini ya bang.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 10.42,
+          "d": 0.52,
+          "text": "Nomornya nih.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 11.22,
+          "d": 1.1,
+          "text": "Oke, aku ulang pelan-pelan ya.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 12.6,
+          "d": 0.8,
+          "text": "Dengerin lagi ya bang.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 13.68,
+          "d": 1.2,
+          "text": "Permisi bang, buru-buru nih.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 15.16,
+          "d": 1.4,
+          "text": "Halo bang, tolong proses cepet ya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 16.84,
+          "d": 1.28,
+          "text": "Makasih bang, mantap banget!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 18.4,
+          "d": 1.62,
+          "text": "Kilat banget prosesnya, makasih!",
+          "group": "thanks"
+        }
+      }
+    },
+    "mbak_3": {
+      "key": "mbak_3",
+      "archetype": "mbak",
+      "geminiVoice": "jv-id-concierge-6",
+      "label": "Mbak Jawa Lembut (30th)",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_mbak_3.mp3",
+      "sheetDurationSec": 24.92,
+      "sheetAssetId": 120343251206778,
+      "splitMethod": "sane_19 min_sil=0.55s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.48,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 0.86,
+          "d": 0.68,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 1.82,
+          "d": 0.5,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 2.6,
+          "d": 0.52,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 3.4,
+          "d": 0.42,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 4.1,
+          "d": 0.58,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 4.96,
+          "d": 0.48,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 5.72,
+          "d": 0.5,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 6.5,
+          "d": 0.62,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 7.4,
+          "d": 0.5,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 8.18,
+          "d": 1.28,
+          "text": "Silakan dicatat nomornya.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 9.74,
+          "d": 1.64,
+          "text": "Tolong diproses nomor ini ya.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 11.66,
+          "d": 0.9,
+          "text": "Nomor pelanggannya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 12.84,
+          "d": 1.78,
+          "text": "Baik, saya ulang pelan-pelan ya.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 14.9,
+          "d": 1.4,
+          "text": "Saya sebutkan sekali lagi ya.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 16.58,
+          "d": 1.76,
+          "text": "Permisi, mau bayar tagihan.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 18.62,
+          "d": 2.1,
+          "text": "Selamat datang, tolong dibantu ya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 21.0,
+          "d": 1.04,
+          "text": "Terima kasih banyak ya!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 22.32,
+          "d": 2.32,
+          "text": "Rapi dan cepat sekali, makasih ya!",
+          "group": "thanks"
+        }
+      }
+    },
+    "bapak_4": {
+      "key": "bapak_4",
+      "archetype": "bapak",
+      "geminiVoice": "id-id-assistant-1",
+      "label": "Bapak Sepuh Tenang (60th)",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_bapak_4.mp3",
+      "sheetDurationSec": 30.68,
+      "sheetAssetId": 73529428869285,
+      "splitMethod": "sane_19 min_sil=0.38s ratio=0.06",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.82,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 1.2,
+          "d": 0.8,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 2.28,
+          "d": 0.86,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 3.42,
+          "d": 0.84,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 4.54,
+          "d": 0.7,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 5.52,
+          "d": 0.92,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 6.72,
+          "d": 0.82,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 7.82,
+          "d": 0.74,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 8.84,
+          "d": 0.92,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 10.04,
+          "d": 0.7,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 11.02,
+          "d": 1.96,
+          "text": "Dicatat pelan-pelan ya nomornya.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 13.26,
+          "d": 1.92,
+          "text": "Tolong bayarkan nomor ini ya Nak.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 15.46,
+          "d": 0.96,
+          "text": "Ini nomor bapak.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 16.7,
+          "d": 1.1,
+          "text": "Bapak ulang lagi ya Nak.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 18.08,
+          "d": 2.18,
+          "text": "Baik, bapak bacakan pelan-pelan.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 20.54,
+          "d": 2.18,
+          "text": "Assalamualaikum Nak, mau bayar.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 23.0,
+          "d": 1.64,
+          "text": "Permisi Nak, tolong dibantu.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 24.92,
+          "d": 2.02,
+          "text": "Terima kasih ya Nak, sehat selalu!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 27.22,
+          "d": 3.18,
+          "text": "Alhamdulillah beres, makasih ya Nak!",
+          "group": "thanks"
+        }
+      }
+    },
+    "ibu_4": {
+      "key": "ibu_4",
+      "archetype": "ibu",
+      "geminiVoice": "jv-id-concierge-4",
+      "label": "Ibu Jawa Mantap (50th)",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_ibu_4.mp3",
+      "sheetDurationSec": 34.12,
+      "sheetAssetId": 117641798810772,
+      "splitMethod": "sane_19 min_sil=0.55s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.92,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 1.3,
+          "d": 1.12,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 2.7,
+          "d": 1.02,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 4.0,
+          "d": 1.04,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 5.32,
+          "d": 1.0,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 6.6,
+          "d": 0.96,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 7.84,
+          "d": 1.0,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 9.12,
+          "d": 1.04,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 10.44,
+          "d": 1.02,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 11.74,
+          "d": 1.14,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 13.16,
+          "d": 2.38,
+          "text": "Catat yang teliti ya nomornya.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 15.82,
+          "d": 1.68,
+          "text": "Tolong proses nomor ini ya.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 17.78,
+          "d": 1.42,
+          "text": "Nomor tagihannya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 19.48,
+          "d": 1.8,
+          "text": "Ibu ulangi sekali lagi ya.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 21.56,
+          "d": 1.98,
+          "text": "Pelan-pelan ibu sebut lagi.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 23.82,
+          "d": 2.22,
+          "text": "Permisi, mau bayar tagihan.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 26.32,
+          "d": 1.96,
+          "text": "Halo, langsung proses ya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 28.56,
+          "d": 2.4,
+          "text": "Makasih ya, selalu jadi langganan!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 31.24,
+          "d": 2.6,
+          "text": "Mantap, pas sekali hitungannya!",
+          "group": "thanks"
+        }
+      }
+    },
+    "mas_4": {
+      "key": "mas_4",
+      "archetype": "mas",
+      "geminiVoice": "jv-id-concierge-2",
+      "label": "Mas Jawa Santai (26th)",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_mas_4.mp3",
+      "sheetDurationSec": 24.5,
+      "sheetAssetId": 127338014021593,
+      "splitMethod": "merge_phrase_gaps min_sil=0.35s",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.64,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 1.02,
+          "d": 0.72,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 2.02,
+          "d": 0.66,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 2.96,
+          "d": 0.68,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 3.92,
+          "d": 0.46,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 4.66,
+          "d": 0.64,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 5.58,
+          "d": 0.54,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 6.4,
+          "d": 0.66,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 7.34,
+          "d": 0.68,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 8.3,
+          "d": 0.54,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 9.12,
+          "d": 1.26,
+          "text": "Catat ya, ini nomornya.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 10.66,
+          "d": 1.6,
+          "text": "Minta tolong isiin nomor ini ya.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 12.54,
+          "d": 0.94,
+          "text": "Nomor pelanggannya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 13.76,
+          "d": 1.9,
+          "text": "Aku sebut ulang ya, santai aja.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 15.94,
+          "d": 1.26,
+          "text": "Oke, diulang lagi nih.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 17.48,
+          "d": 1.74,
+          "text": "Permisi mas, mau transaksi nih.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 19.5,
+          "d": 1.32,
+          "text": "Halo mas, bisa bantu?",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 21.1,
+          "d": 0.9,
+          "text": "Sip, makasih banyak ya mas!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 22.28,
+          "d": 1.94,
+          "text": "Lancar jaya, makasih ya!",
+          "group": "thanks"
+        }
+      }
+    },
+    "mbak_4": {
+      "key": "mbak_4",
+      "archetype": "mbak",
+      "geminiVoice": "jv-id-concierge-8",
+      "label": "Mbak Jawa Tegas (31th)",
+      "modelUsed": "gemini-3.8-flash-tts",
+      "sheetFile": "D:\\Projects\\tycoon-loket-ppob\\audio\\sheet_mbak_4.mp3",
+      "sheetDurationSec": 24.46,
+      "sheetAssetId": 77728772474184,
+      "splitMethod": "sane_19 min_sil=0.45s ratio=0.025",
+      "clips": {
+        "0": {
+          "s": 0.1,
+          "d": 0.6,
+          "text": "nol",
+          "group": "digits"
+        },
+        "1": {
+          "s": 0.98,
+          "d": 0.74,
+          "text": "satu",
+          "group": "digits"
+        },
+        "2": {
+          "s": 2.0,
+          "d": 0.56,
+          "text": "dua",
+          "group": "digits"
+        },
+        "3": {
+          "s": 2.84,
+          "d": 0.62,
+          "text": "tiga",
+          "group": "digits"
+        },
+        "4": {
+          "s": 3.74,
+          "d": 0.5,
+          "text": "empat",
+          "group": "digits"
+        },
+        "5": {
+          "s": 4.52,
+          "d": 0.62,
+          "text": "lima",
+          "group": "digits"
+        },
+        "6": {
+          "s": 5.42,
+          "d": 0.5,
+          "text": "enam",
+          "group": "digits"
+        },
+        "7": {
+          "s": 6.2,
+          "d": 0.56,
+          "text": "tujuh",
+          "group": "digits"
+        },
+        "8": {
+          "s": 7.04,
+          "d": 0.62,
+          "text": "delapan",
+          "group": "digits"
+        },
+        "9": {
+          "s": 7.94,
+          "d": 0.62,
+          "text": "sembilan",
+          "group": "digits"
+        },
+        "intro_1": {
+          "s": 8.84,
+          "d": 1.66,
+          "text": "Ini nomornya, mohon dicatat.",
+          "group": "intros"
+        },
+        "intro_2": {
+          "s": 10.78,
+          "d": 1.42,
+          "text": "Tolong proses nomor ini ya.",
+          "group": "intros"
+        },
+        "intro_3": {
+          "s": 12.48,
+          "d": 0.88,
+          "text": "Nomor pelanggannya.",
+          "group": "intros"
+        },
+        "repeat_1": {
+          "s": 13.64,
+          "d": 1.36,
+          "text": "Saya ulang pelan-pelan ya.",
+          "group": "repeats"
+        },
+        "repeat_2": {
+          "s": 15.28,
+          "d": 1.52,
+          "text": "Baik, saya sebut ulang lagi.",
+          "group": "repeats"
+        },
+        "greet_1": {
+          "s": 17.08,
+          "d": 1.76,
+          "text": "Permisi, mau bayar tagihan.",
+          "group": "greets"
+        },
+        "greet_2": {
+          "s": 19.12,
+          "d": 1.5,
+          "text": "Halo, mohon dibantu ya.",
+          "group": "greets"
+        },
+        "thanks_1": {
+          "s": 20.9,
+          "d": 1.1,
+          "text": "Terima kasih banyak ya!",
+          "group": "thanks"
+        },
+        "thanks_2": {
+          "s": 22.28,
+          "d": 1.9,
+          "text": "Jelas dan cepat banget, makasih!",
+          "group": "thanks"
+        }
+      }
+    }
+  }
+}

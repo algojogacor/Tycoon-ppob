@@ -761,6 +761,534 @@ function PlotService.setPlotCustomLoketName(plotIndex: number, customName: strin
 	PlotService.refreshPlotSignage(plotIndex)
 end
 
+-- Tema papan nama loket (kosmetik `starter_juragan` / `cos_papan_neon`)
+function PlotService.applySignTheme(plotIndex: number, themeKey: string)
+	local plot = PlotService.getPlotModel(plotIndex)
+	if not plot then
+		return
+	end
+	local MonetizationConfig = require(ReplicatedStorage.Shared.Config.MonetizationConfig)
+	local theme = MonetizationConfig.getSignTheme(themeKey)
+	plot:SetAttribute("SignThemeKey", theme.key)
+
+	local visualMounts = plot:FindFirstChild("VisualMounts")
+	local signMount = visualMounts and visualMounts:FindFirstChild("Sign")
+	if not signMount then
+		return
+	end
+	for _, desc in ipairs(signMount:GetDescendants()) do
+		if desc:IsA("Frame") and (desc.Name == "Bg" or desc.Name == "Panel" or desc.Name == "Root") then
+			desc.BackgroundColor3 = theme.bgColor
+			local stroke = desc:FindFirstChildOfClass("UIStroke")
+			if stroke then
+				stroke.Color = theme.borderColor
+			end
+		elseif desc:IsA("TextLabel") then
+			desc.TextColor3 = theme.textColor
+		elseif desc:IsA("UIStroke") and desc.Parent and desc.Parent:IsA("GuiObject") then
+			desc.Color = theme.borderColor
+		elseif desc:IsA("BasePart") and (string.find(desc.Name, "Frame") or string.find(desc.Name, "Border") or string.find(desc.Name, "Trim")) then
+			desc.Color = theme.borderColor
+			desc.Material = if theme.glowColor then Enum.Material.Neon else Enum.Material.Metal
+		end
+	end
+end
+
+-- Seragam kasir R15/R6 terpotong rapi (rompi kerah V, batik sanghai, jaket varsity terbuka — non-destruktif)
+local function weldUniformPart(
+	parent: Instance,
+	anchor: BasePart,
+	name: string,
+	size: Vector3,
+	relCf: CFrame,
+	color: Color3,
+	mat: Enum.Material,
+	shape: Enum.PartType?
+): Part
+	local p = Instance.new("Part")
+	p.Name = name
+	p.Size = size
+	p.Color = color
+	p.Material = mat
+	if shape then
+		p.Shape = shape
+	end
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.Massless = true
+	p.CastShadow = false
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.CFrame = anchor.CFrame * relCf
+	p.Parent = parent
+	local w = Instance.new("WeldConstraint")
+	w.Part0 = anchor
+	w.Part1 = p
+	w.Parent = p
+	return p
+end
+
+local function weldUniformWedge(
+	parent: Instance,
+	anchor: BasePart,
+	name: string,
+	size: Vector3,
+	relCf: CFrame,
+	color: Color3,
+	mat: Enum.Material
+): WedgePart
+	local wp = Instance.new("WedgePart")
+	wp.Name = name
+	wp.Size = size
+	wp.Color = color
+	wp.Material = mat
+	wp.CanCollide = false
+	wp.CanQuery = false
+	wp.CanTouch = false
+	wp.Massless = true
+	wp.CastShadow = false
+	wp.TopSurface = Enum.SurfaceType.Smooth
+	wp.BottomSurface = Enum.SurfaceType.Smooth
+	wp.CFrame = anchor.CFrame * relCf
+	wp.Parent = parent
+	local w = Instance.new("WeldConstraint")
+	w.Part0 = anchor
+	w.Part1 = wp
+	w.Parent = wp
+	return wp
+end
+
+function PlotService.applyPlayerUniform(player: Player, uniformKey: string)
+	local char = player.Character
+	if not char then
+		return
+	end
+	local old = char:FindFirstChild("LoketUniformOverlay")
+	if old then
+		old:Destroy()
+	end
+	if uniformKey == "" or uniformKey == "none" then
+		player:SetAttribute("EquippedUniform", "none")
+		return
+	end
+	local upperTorso = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+	if not upperTorso or not upperTorso:IsA("BasePart") then
+		return
+	end
+	local lowerTorsoInst = char:FindFirstChild("LowerTorso")
+	local lowerTorso = if lowerTorsoInst and lowerTorsoInst:IsA("BasePart") then lowerTorsoInst else nil
+	local lArmInst = char:FindFirstChild("LeftUpperArm")
+	local rArmInst = char:FindFirstChild("RightUpperArm")
+	local lArm = if lArmInst and lArmInst:IsA("BasePart") then lArmInst else nil
+	local rArm = if rArmInst and rArmInst:IsA("BasePart") then rArmInst else nil
+
+	local MonetizationConfig = require(ReplicatedStorage.Shared.Config.MonetizationConfig)
+	local style = MonetizationConfig.getUniformStyle(uniformKey)
+	player:SetAttribute("EquippedUniform", style.key)
+
+	local folder = Instance.new("Model")
+	folder.Name = "LoketUniformOverlay"
+	folder.Parent = char
+
+	local uSz = upperTorso.Size
+	local hw, hh, hd = uSz.X * 0.5, uSz.Y * 0.5, uSz.Z * 0.5
+	local t = 0.036 -- ketebalan kain tipis pas badan (tanpa kesan kardus)
+	local bodyW = uSz.X * 0.96
+	local fZ = -(hd + t * 0.5 + 0.004)
+	local bZ = hd + t * 0.5 + 0.004
+	local clothMat = Enum.Material.SmoothPlastic -- bebas garis tekstur corduroy kasar di R15
+
+	local mainCol = style.vestColor
+	local darkCol = mainCol:Lerp(Color3.new(0, 0, 0), 0.34)
+	local accentCol = style.accentColor
+	local creamCol = Color3.fromRGB(246, 238, 214)
+	local metalCol = Color3.fromRGB(218, 174, 58)
+	local silverCol = Color3.fromRGB(214, 220, 228)
+
+	local function addWaistHem(color: Color3, trimCol: Color3, openFront: boolean)
+		if not lowerTorso then
+			return
+		end
+		local lSz = lowerTorso.Size
+		local lhw, lhh, lhd = lSz.X * 0.5, lSz.Y * 0.5, lSz.Z * 0.5
+		local lt = 0.034
+		local lBodyW = lSz.X * 0.96
+		local lfZ = -(lhd + lt * 0.5 + 0.004)
+		local lbZ = lhd + lt * 0.5 + 0.004
+		local hemH = lSz.Y * 0.72
+		local hemY = lhh - hemH * 0.5
+		local trimH = 0.042
+		local trimY = hemY - hemH * 0.5 + trimH * 0.5
+
+		-- Punggung + sisi pinggang
+		weldUniformPart(folder, lowerTorso, "KelimanBelakang", Vector3.new(lBodyW + lt * 2, hemH, lt), CFrame.new(0, hemY, lbZ), color, clothMat)
+		weldUniformPart(folder, lowerTorso, "TrimBelakang", Vector3.new(lBodyW + lt * 2 + 0.008, trimH, lt + 0.008), CFrame.new(0, trimY, lbZ), trimCol, clothMat)
+		for _, sx in ipairs({ -1, 1 }) do
+			weldUniformPart(folder, lowerTorso, "KelimanSisi", Vector3.new(lt, hemH, lSz.Z + 0.008), CFrame.new(sx * (lBodyW * 0.5 + lt * 0.5 + 0.004), hemY, 0), color, clothMat)
+			weldUniformPart(folder, lowerTorso, "TrimSisi", Vector3.new(lt + 0.008, trimH, lSz.Z + 0.014), CFrame.new(sx * (lBodyW * 0.5 + lt * 0.5 + 0.004), trimY, 0), trimCol, clothMat)
+		end
+		if openFront then
+			local panelW = lBodyW * 0.34
+			for _, sx in ipairs({ -1, 1 }) do
+				local px = sx * (lBodyW * 0.5 - panelW * 0.5)
+				weldUniformPart(folder, lowerTorso, "KelimanDepan", Vector3.new(panelW, hemH, lt), CFrame.new(px, hemY, lfZ), color, clothMat)
+				weldUniformPart(folder, lowerTorso, "TrimDepan", Vector3.new(panelW + 0.008, trimH, lt + 0.008), CFrame.new(px, trimY, lfZ), trimCol, clothMat)
+			end
+		else
+			local panelW = lBodyW * 0.485
+			for _, sx in ipairs({ -1, 1 }) do
+				local px = sx * (lBodyW * 0.5 - panelW * 0.5)
+				weldUniformPart(folder, lowerTorso, "KelimanDepan", Vector3.new(panelW, hemH, lt), CFrame.new(px, hemY, lfZ), color, clothMat)
+				weldUniformPart(folder, lowerTorso, "TrimDepan", Vector3.new(panelW + 0.008, trimH, lt + 0.008), CFrame.new(px, trimY, lfZ), trimCol, clothMat)
+			end
+		end
+		local _ = lhw
+	end
+
+	local function addChestNameBadge(xPos: number, yPos: number, labelText: string)
+		local rim = weldUniformPart(folder, upperTorso, "BingkaiLencana", Vector3.new(0.56, 0.24, 0.028), CFrame.new(xPos, yPos, fZ - t * 0.5 - 0.008), metalCol, Enum.Material.Metal)
+		local sg = Instance.new("SurfaceGui")
+		sg.Face = Enum.NormalId.Front
+		sg.CanvasSize = Vector2.new(112, 48)
+		sg.LightInfluence = 0.25
+		sg.Parent = rim
+		local bg = Instance.new("Frame")
+		bg.Size = UDim2.new(1, -6, 1, -6)
+		bg.Position = UDim2.fromOffset(3, 3)
+		bg.BackgroundColor3 = creamCol
+		bg.BorderSizePixel = 0
+		bg.Parent = sg
+		local txt = Instance.new("TextLabel")
+		txt.Size = UDim2.fromScale(1, 1)
+		txt.BackgroundTransparency = 1
+		txt.Font = Enum.Font.GothamBlack
+		txt.TextSize = 24
+		txt.TextColor3 = darkCol
+		txt.Text = labelText
+		txt.Parent = bg
+	end
+
+	local function addBatikMotifStrip(part: BasePart, face: Enum.NormalId)
+		local sg = Instance.new("SurfaceGui")
+		sg.Face = face
+		sg.CanvasSize = Vector2.new(256, 48)
+		sg.LightInfluence = 0.25
+		sg.Parent = part
+		local bg = Instance.new("Frame")
+		bg.Size = UDim2.fromScale(1, 1)
+		bg.BackgroundColor3 = darkCol
+		bg.BorderSizePixel = 0
+		bg.Parent = sg
+		for i = 0, 7 do
+			local diamond = Instance.new("Frame")
+			diamond.Size = UDim2.fromOffset(22, 22)
+			diamond.AnchorPoint = Vector2.new(0.5, 0.5)
+			diamond.Position = UDim2.fromOffset(16 + i * 32, 24)
+			diamond.Rotation = 45
+			diamond.BackgroundColor3 = accentCol
+			diamond.BorderSizePixel = 0
+			diamond.Parent = bg
+			local inner = Instance.new("Frame")
+			inner.Size = UDim2.fromOffset(10, 10)
+			inner.AnchorPoint = Vector2.new(0.5, 0.5)
+			inner.Position = UDim2.fromScale(0.5, 0.5)
+			inner.BackgroundColor3 = creamCol
+			inner.BorderSizePixel = 0
+			inner.Parent = diamond
+		end
+	end
+
+	local bh = bodyW * 0.5
+	local _ = hw
+	local _ = lArm
+	local _ = rArm
+
+	if style.key == "batik_juragan" then
+		-- Silhouette 2: Outer / Koko Batik Juragan (cokelat soga + kerah sanghai + motif batik diamond + 3 kancing kuningan)
+		weldUniformPart(folder, upperTorso, "Punggung", Vector3.new(bodyW + t * 2, uSz.Y + 0.01, t), CFrame.new(0, 0, bZ), mainCol, clothMat)
+		local backYoke = weldUniformPart(folder, upperTorso, "YokePunggung", Vector3.new(bodyW + t * 2 + 0.008, 0.24, t + 0.01), CFrame.new(0, hh - 0.30, bZ), darkCol, clothMat)
+		addBatikMotifStrip(backYoke, Enum.NormalId.Back)
+		local _backDiamond = weldUniformPart(folder, upperTorso, "MotifPunggung", Vector3.new(0.40, 0.40, 0.022), CFrame.new(0, 0.02, bZ + t * 0.5 + 0.006) * CFrame.Angles(0, 0, math.pi * 0.25), accentCol, clothMat)
+		weldUniformPart(folder, upperTorso, "IntiMotifPunggung", Vector3.new(0.20, 0.20, 0.026), CFrame.new(0, 0.02, bZ + t * 0.5 + 0.008) * CFrame.Angles(0, 0, math.pi * 0.25), creamCol, clothMat)
+		local _ = _backDiamond
+
+		local sideH = uSz.Y * 0.62
+		local sideY = -hh + sideH * 0.5
+		for _, sx in ipairs({ -1, 1 }) do
+			weldUniformPart(folder, upperTorso, "Sisi", Vector3.new(t, sideH, uSz.Z + 0.008), CFrame.new(sx * (bh + t * 0.5 + 0.004), sideY, 0), mainCol, clothMat)
+			weldUniformPart(folder, upperTorso, "Bahu", Vector3.new(bodyW * 0.24, t, uSz.Z + t * 2), CFrame.new(sx * (bh - bodyW * 0.14), hh + t * 0.5 + 0.002, 0), mainCol, clothMat)
+			weldUniformPart(folder, upperTorso, "ListBahu", Vector3.new(bodyW * 0.24, 0.042, 0.048), CFrame.new(sx * (bh - bodyW * 0.14), hh - 0.05, fZ - 0.006), accentCol, clothMat)
+		end
+
+		local chestW = bodyW * 0.49
+		for _, sx in ipairs({ -1, 1 }) do
+			weldUniformPart(folder, upperTorso, "Dada", Vector3.new(chestW, uSz.Y + 0.01, t), CFrame.new(sx * (bh - chestW * 0.5), 0, fZ), mainCol, clothMat)
+			local hemBand = weldUniformPart(folder, upperTorso, "MotifDadaBawah", Vector3.new(chestW - 0.04, 0.17, t + 0.01), CFrame.new(sx * (bh - chestW * 0.5), -hh + 0.14, fZ), darkCol, clothMat)
+			addBatikMotifStrip(hemBand, Enum.NormalId.Front)
+		end
+		weldUniformPart(folder, upperTorso, "PlaketTengah", Vector3.new(0.18, uSz.Y - 0.04, t + 0.014), CFrame.new(0, 0, fZ - 0.006), darkCol, clothMat)
+		for i = 0, 2 do
+			weldUniformPart(folder, upperTorso, "Kancing_" .. tostring(i + 1), Vector3.new(0.032, 0.088, 0.088), CFrame.new(0, hh - 0.34 - i * 0.36, fZ - t * 0.5 - 0.020) * CFrame.Angles(0, math.pi * 0.5, 0), metalCol, Enum.Material.Metal, Enum.PartType.Cylinder)
+		end
+		weldUniformPart(folder, upperTorso, "KerahSanghaiBelakang", Vector3.new(0.88, 0.20, 0.072), CFrame.new(0, hh + 0.08, hd * 0.72), darkCol, clothMat)
+		for _, sx in ipairs({ -1, 1 }) do
+			weldUniformPart(folder, upperTorso, "KerahSanghaiSisi", Vector3.new(0.072, 0.18, 0.58), CFrame.new(sx * 0.42, hh + 0.07, 0.05), darkCol, clothMat)
+			weldUniformPart(folder, upperTorso, "ListKerah", Vector3.new(0.08, 0.04, 0.60), CFrame.new(sx * 0.42, hh + 0.15, 0.05), accentCol, clothMat)
+		end
+		weldUniformPart(folder, upperTorso, "SakuDada", Vector3.new(0.44, 0.34, 0.032), CFrame.new(-0.44, 0.22, fZ - t * 0.5 - 0.01), darkCol, clothMat)
+		weldUniformPart(folder, upperTorso, "ListSakuDada", Vector3.new(0.46, 0.045, 0.038), CFrame.new(-0.44, 0.38, fZ - t * 0.5 - 0.014), accentCol, clothMat)
+		weldUniformPart(folder, upperTorso, "BrosJuragan", Vector3.new(0.18, 0.18, 0.03), CFrame.new(0.44, 0.32, fZ - t * 0.5 - 0.014) * CFrame.Angles(0, 0, math.pi * 0.25), metalCol, Enum.Material.Metal)
+		addWaistHem(mainCol, accentCol, false)
+
+	elseif style.key == "jaket_kampung" then
+		-- Silhouette 3: Rompi/Outer Varsity Kampung terbuka di tengah (tanpa sayap lengan kaku!)
+		weldUniformPart(folder, upperTorso, "Punggung", Vector3.new(bodyW + t * 2, uSz.Y + 0.01, t), CFrame.new(0, 0, bZ), mainCol, clothMat)
+		weldUniformPart(folder, upperTorso, "StripPunggung", Vector3.new(bodyW * 0.78, 0.10, 0.022), CFrame.new(0, hh - 0.30, bZ + t * 0.5 + 0.005), creamCol, clothMat)
+		local patch = weldUniformPart(folder, upperTorso, "EmblemPunggung", Vector3.new(1.02, 0.56, 0.024), CFrame.new(0, -0.02, bZ + t * 0.5 + 0.005), darkCol, clothMat)
+		local psg = Instance.new("SurfaceGui")
+		psg.Face = Enum.NormalId.Back
+		psg.CanvasSize = Vector2.new(204, 112)
+		psg.LightInfluence = 0.25
+		psg.Parent = patch
+		local pBg = Instance.new("Frame")
+		pBg.Size = UDim2.fromScale(1, 1)
+		pBg.BackgroundColor3 = darkCol
+		pBg.BorderSizePixel = 0
+		pBg.Parent = psg
+		local pSt = Instance.new("UIStroke")
+		pSt.Color = accentCol
+		pSt.Thickness = 6
+		pSt.Parent = pBg
+		local pTxt = Instance.new("TextLabel")
+		pTxt.Size = UDim2.new(1, -12, 1, -12)
+		pTxt.Position = UDim2.fromOffset(6, 6)
+		pTxt.BackgroundTransparency = 1
+		pTxt.Font = Enum.Font.GothamBlack
+		pTxt.TextScaled = true
+		pTxt.TextColor3 = creamCol
+		pTxt.Text = "LOKET\nRW 02"
+		pTxt.Parent = pBg
+
+		for _, sx in ipairs({ -1, 1 }) do
+			weldUniformPart(folder, upperTorso, "Sisi", Vector3.new(t, uSz.Y * 0.66, uSz.Z + 0.008), CFrame.new(sx * (bh + t * 0.5 + 0.004), -hh + uSz.Y * 0.33, 0), mainCol, clothMat)
+			weldUniformPart(folder, upperTorso, "Bahu", Vector3.new(bodyW * 0.26, t, uSz.Z + t * 2), CFrame.new(sx * (bh - bodyW * 0.14), hh + t * 0.5 + 0.002, 0), creamCol, clothMat)
+
+			local panelW = bodyW * 0.33
+			local px = sx * (bh - panelW * 0.5)
+			weldUniformPart(folder, upperTorso, "DadaJaket", Vector3.new(panelW, uSz.Y + 0.01, t), CFrame.new(px, 0, fZ), mainCol, clothMat)
+			local zipEdgeX = sx * (bh - panelW + 0.022)
+			weldUniformPart(folder, upperTorso, "RelZipper", Vector3.new(0.044, uSz.Y, t + 0.012), CFrame.new(zipEdgeX, 0, fZ - 0.005), silverCol, Enum.Material.Metal)
+			weldUniformPart(folder, upperTorso, "ListDadaAtas", Vector3.new(panelW, 0.06, t + 0.01), CFrame.new(px, hh - 0.05, fZ), creamCol, clothMat)
+			weldUniformPart(folder, upperTorso, "SakuMiring", Vector3.new(0.36, 0.072, 0.032), CFrame.new(px + sx * 0.02, -hh + 0.38, fZ - t * 0.5 - 0.008) * CFrame.Angles(0, 0, math.rad(sx * -22)), creamCol, clothMat)
+		end
+
+		weldUniformPart(folder, upperTorso, "KerahRibBelakang", Vector3.new(0.96, 0.18, 0.08), CFrame.new(0, hh + 0.08, hd * 0.72), creamCol, clothMat)
+		weldUniformPart(folder, upperTorso, "GarisKerahBelakang", Vector3.new(0.98, 0.04, 0.09), CFrame.new(0, hh + 0.10, hd * 0.72), mainCol, clothMat)
+		for _, sx in ipairs({ -1, 1 }) do
+			weldUniformPart(folder, upperTorso, "KerahRibSisi", Vector3.new(0.08, 0.16, 0.62), CFrame.new(sx * 0.45, hh + 0.07, 0.02), creamCol, clothMat)
+		end
+		addChestNameBadge(0.58, 0.28, "RW02")
+		addWaistHem(mainCol, creamCol, true)
+
+	else
+		-- Silhouette 1 (default): Rompi Kasir Koperasi — potongan kerah V terbuka, resleting, saku pulpen, lencana nama
+		weldUniformPart(folder, upperTorso, "Punggung", Vector3.new(bodyW + t * 2, uSz.Y + 0.01, t), CFrame.new(0, 0, bZ), mainCol, clothMat)
+		weldUniformPart(folder, upperTorso, "StripPunggungEmas", Vector3.new(bodyW + t * 2 + 0.008, 0.11, t + 0.01), CFrame.new(0, hh - 0.36, bZ), accentCol, clothMat)
+		weldUniformPart(folder, upperTorso, "StripPunggungKecil", Vector3.new(bodyW + t * 2 + 0.008, 0.042, t + 0.01), CFrame.new(0, -hh + 0.20, bZ), accentCol, clothMat)
+
+		local sideH = uSz.Y * 0.58
+		local sideY = -hh + sideH * 0.5
+		for _, sx in ipairs({ -1, 1 }) do
+			weldUniformPart(folder, upperTorso, "SisiRompi", Vector3.new(t, sideH, uSz.Z + 0.008), CFrame.new(sx * (bh + t * 0.5 + 0.004), sideY, 0), mainCol, clothMat)
+			weldUniformPart(folder, upperTorso, "TaliBahu", Vector3.new(bodyW * 0.23, t, uSz.Z + t * 2), CFrame.new(sx * (bh - bodyW * 0.13), hh + t * 0.5 + 0.002, 0), mainCol, clothMat)
+			weldUniformPart(folder, upperTorso, "ListTaliBahu", Vector3.new(bodyW * 0.23, 0.04, 0.048), CFrame.new(sx * (bh - bodyW * 0.13), hh - 0.04, fZ - 0.006), accentCol, clothMat)
+		end
+
+		local lowerChestH = uSz.Y * 0.56
+		local lowerChestY = -hh + lowerChestH * 0.5
+		local upperChestH = uSz.Y * 0.44 + 0.006
+		local upperChestY = -hh + lowerChestH + upperChestH * 0.5
+		local chestW = bodyW * 0.485
+		local sideUpperW = bodyW * 0.21
+		local wedgeW = bodyW * 0.275
+
+		for _, sx in ipairs({ -1, 1 }) do
+			weldUniformPart(folder, upperTorso, "DadaBawah", Vector3.new(chestW, lowerChestH, t), CFrame.new(sx * (bh - chestW * 0.5), lowerChestY, fZ), mainCol, clothMat)
+			weldUniformPart(folder, upperTorso, "DadaAtasSamping", Vector3.new(sideUpperW, upperChestH, t), CFrame.new(sx * (bh - sideUpperW * 0.5), upperChestY, fZ), mainCol, clothMat)
+			local wedgeYaw = if sx < 0 then -math.pi * 0.5 else math.pi * 0.5
+			local wedgeX = sx * (bh - sideUpperW - wedgeW * 0.5)
+			weldUniformWedge(folder, upperTorso, "KerahV", Vector3.new(t, upperChestH, wedgeW), CFrame.new(wedgeX, upperChestY, fZ) * CFrame.Angles(0, wedgeYaw, 0), mainCol, clothMat)
+			-- Piping V dipotong rapi sejajar bahu (tidak menonjol ke atas)
+			local pipingLen = math.sqrt(upperChestH * upperChestH + wedgeW * wedgeW) - 0.04
+			local pipingAng = math.atan2(wedgeW, upperChestH) * sx
+			weldUniformPart(folder, upperTorso, "PipingV", Vector3.new(0.044, pipingLen, t + 0.01), CFrame.new(wedgeX, upperChestY - 0.01, fZ - 0.005) * CFrame.Angles(0, 0, -pipingAng), accentCol, clothMat)
+
+			local pocketX = sx * 0.49
+			weldUniformPart(folder, upperTorso, "SakuDepan", Vector3.new(0.45, 0.34, 0.03), CFrame.new(pocketX, -hh + 0.32, fZ - t * 0.5 - 0.01), darkCol, clothMat)
+			weldUniformPart(folder, upperTorso, "TutupSaku", Vector3.new(0.47, 0.10, 0.036), CFrame.new(pocketX, -hh + 0.46, fZ - t * 0.5 - 0.014), mainCol, clothMat)
+			weldUniformPart(folder, upperTorso, "KancingSaku", Vector3.new(0.034, 0.056, 0.056), CFrame.new(pocketX, -hh + 0.44, fZ - t * 0.5 - 0.030) * CFrame.Angles(0, math.pi * 0.5, 0), metalCol, Enum.Material.Metal, Enum.PartType.Cylinder)
+		end
+
+		weldUniformPart(folder, upperTorso, "PulpenSaku", Vector3.new(0.04, 0.22, 0.04), CFrame.new(-0.36, -hh + 0.48, fZ - t * 0.5 - 0.018), silverCol, Enum.Material.Metal)
+		weldUniformPart(folder, upperTorso, "ResletingTengah", Vector3.new(0.065, lowerChestH, t + 0.01), CFrame.new(0, lowerChestY, fZ - 0.005), darkCol, clothMat)
+		weldUniformPart(folder, upperTorso, "KepalaZipper", Vector3.new(0.06, 0.12, 0.038), CFrame.new(0, -hh + lowerChestH - 0.09, fZ - t * 0.5 - 0.018), metalCol, Enum.Material.Metal)
+
+		weldUniformPart(folder, upperTorso, "KerahBelakang", Vector3.new(0.92, 0.18, 0.072), CFrame.new(0, hh + 0.07, hd * 0.72), darkCol, clothMat)
+		weldUniformPart(folder, upperTorso, "ListKerahBelakang", Vector3.new(0.94, 0.036, 0.082), CFrame.new(0, hh + 0.14, hd * 0.72), accentCol, clothMat)
+		for _, sx in ipairs({ -1, 1 }) do
+			weldUniformPart(folder, upperTorso, "KerahSamping", Vector3.new(0.072, 0.16, 0.54), CFrame.new(sx * 0.44, hh + 0.06, 0.08), darkCol, clothMat)
+		end
+
+		addChestNameBadge(0.52, 0.24, "MITRA")
+		addWaistHem(mainCol, accentCol, false)
+	end
+end
+
+-- Dekorasi ruko kehormatan untuk `vip_loket`, `tarif_premium` (piagam), & `fast_process_2x` (aksen kilat)
+function PlotService.applyMonetizationPlotDecor(
+	plotIndex: number,
+	opts: { vipLoket: boolean?, tarifPremium: boolean?, seriKilat: boolean? }
+)
+	local plot = PlotService.getPlotModel(plotIndex)
+	if not plot then
+		return
+	end
+	local container = plot:FindFirstChild("MitraDecorFolder")
+	if not container then
+		container = Instance.new("Folder")
+		container.Name = "MitraDecorFolder"
+		container.Parent = plot
+	end
+	container:ClearAllChildren()
+
+	local counters = plot:FindFirstChild("Counters")
+	local c1 = counters and counters:FindFirstChild("Counter_1")
+	local emp = c1 and c1:FindFirstChild("EmployeeSpot")
+	local cust = c1 and c1:FindFirstChild("CustomerSpot")
+	if not emp or not emp:IsA("BasePart") or not cust or not cust:IsA("BasePart") then
+		return
+	end
+	local front = ((cust.Position - emp.Position) * Vector3.new(1, 0, 1))
+	local fwd = if front.Magnitude > 0.05 then front.Unit else Vector3.new(0, 0, 1)
+	local right = fwd:Cross(Vector3.yAxis).Unit
+	local floorTopY = math.min(emp.Position.Y, cust.Position.Y) - 2.95
+	local floorPart = plot:FindFirstChild("LantaiKeramikUtama", true)
+	if floorPart and floorPart:IsA("BasePart") then
+		floorTopY = floorPart.Position.Y + floorPart.Size.Y * 0.5
+	elseif plot.PrimaryPart then
+		floorTopY = plot.PrimaryPart.Position.Y - plot.PrimaryPart.Size.Y * 0.5 + 0.1
+	end
+
+	local backWallF = -15.05
+	local backWallPart = plot:FindFirstChild("BackWallUpper", true)
+	if backWallPart and backWallPart:IsA("BasePart") then
+		local centerF = (backWallPart.Position - emp.Position):Dot(fwd)
+		local halfAlongFwd = math.abs(backWallPart.CFrame.RightVector:Dot(fwd)) * backWallPart.Size.X * 0.5
+			+ math.abs(backWallPart.CFrame.UpVector:Dot(fwd)) * backWallPart.Size.Y * 0.5
+			+ math.abs(backWallPart.CFrame.LookVector:Dot(fwd)) * backWallPart.Size.Z * 0.5
+		backWallF = centerF + halfAlongFwd + 0.08
+	end
+
+	if opts.vipLoket then
+		local carpet = Instance.new("Part")
+		carpet.Name = "KarpetMitraUtama"
+		carpet.Anchored = true
+		carpet.CanCollide = false
+		carpet.CanQuery = false
+		carpet.Material = Enum.Material.Fabric
+		carpet.Color = Color3.fromRGB(148, 32, 32)
+		carpet.Size = Vector3.new(6.8, 0.08, 4.4)
+		carpet.CFrame = CFrame.lookAt(Vector3.new(cust.Position.X, floorTopY + 0.08, cust.Position.Z) + fwd * 1.4, Vector3.new(cust.Position.X, floorTopY + 0.08, cust.Position.Z) + fwd * 5)
+		carpet.Parent = container
+
+		local trim = Instance.new("Part")
+		trim.Name = "KarpetTrimEmas"
+		trim.Anchored = true
+		trim.CanCollide = false
+		trim.CanQuery = false
+		trim.Material = Enum.Material.Metal
+		trim.Color = Color3.fromRGB(224, 180, 56)
+		trim.Size = Vector3.new(7.2, 0.06, 4.8)
+		trim.CFrame = carpet.CFrame * CFrame.new(0, -0.02, 0)
+		trim.Parent = container
+	end
+
+	if opts.tarifPremium then
+		local pPos = Vector3.new(emp.Position.X, floorTopY + 8.36, emp.Position.Z) + fwd * backWallF + right * 7.2
+		local plaqueCf = CFrame.lookAt(pPos, pPos + fwd)
+
+		local backing = Instance.new("Part")
+		backing.Name = "PiagamMitraResmiFrame"
+		backing.Anchored = true
+		backing.CanCollide = false
+		backing.CanQuery = false
+		backing.Material = Enum.Material.Wood
+		backing.Color = Color3.fromRGB(84, 50, 26)
+		backing.Size = Vector3.new(3.04, 2.24, 0.08)
+		backing.CFrame = plaqueCf * CFrame.new(0, 0, 0.04)
+		backing.Parent = container
+
+		local plaque = Instance.new("Part")
+		plaque.Name = "PiagamMitraResmi"
+		plaque.Anchored = true
+		plaque.CanCollide = false
+		plaque.Material = Enum.Material.Wood
+		plaque.Color = Color3.fromRGB(108, 66, 36)
+		plaque.Size = Vector3.new(2.8, 2.0, 0.14)
+		plaque.CFrame = plaqueCf
+		plaque.Parent = container
+
+		local sg = Instance.new("SurfaceGui")
+		sg.Face = Enum.NormalId.Front
+		sg.CanvasSize = Vector2.new(320, 220)
+		sg.Parent = plaque
+		local bg = Instance.new("Frame")
+		bg.Size = UDim2.fromScale(1, 1)
+		bg.BackgroundColor3 = Color3.fromRGB(250, 244, 222)
+		bg.BorderSizePixel = 0
+		bg.Parent = sg
+		local st = Instance.new("UIStroke")
+		st.Color = Color3.fromRGB(214, 166, 42)
+		st.Thickness = 6
+		st.Parent = bg
+		local title = Instance.new("TextLabel")
+		title.Size = UDim2.new(1, -20, 0, 52)
+		title.Position = UDim2.fromOffset(10, 20)
+		title.BackgroundTransparency = 1
+		title.Font = Enum.Font.GothamBlack
+		title.TextSize = 24
+		title.TextColor3 = Color3.fromRGB(18, 86, 58)
+		title.Text = "SERTIFIKAT MITRA RESMI"
+		title.TextScaled = true
+		title.Parent = bg
+		local sub = Instance.new("TextLabel")
+		sub.Size = UDim2.new(1, -24, 0, 96)
+		sub.Position = UDim2.fromOffset(12, 88)
+		sub.BackgroundTransparency = 1
+		sub.Font = Enum.Font.GothamBold
+		sub.TextSize = 18
+		sub.TextWrapped = true
+		sub.TextColor3 = Color3.fromRGB(64, 52, 36)
+		sub.Text = "Batas Tarif Wajar +Rp1.000\nSetor ATM Gratis Admin (Rp0)"
+		sub.Parent = bg
+	end
+
+	if opts.seriKilat then
+		local strip = Instance.new("Part")
+		strip.Name = "AksenSeriKilat"
+		strip.Anchored = true
+		strip.CanCollide = false
+		strip.CanQuery = false
+		strip.Material = Enum.Material.Neon
+		strip.Color = Color3.fromRGB(48, 220, 146)
+		strip.Size = Vector3.new(3.6, 0.08, 0.12)
+		local mid = (emp.Position + cust.Position) * 0.5
+		strip.CFrame = CFrame.lookAt(Vector3.new(mid.X, emp.Position.Y + 0.05, mid.Z) + fwd * 0.9, Vector3.new(mid.X, emp.Position.Y + 0.05, mid.Z) + fwd * 4)
+		strip.Parent = container
+	end
+end
+
 local function mountModelAtCFrame(container: Instance, prefab: Model?, targetCFrame: CFrame, tagName: string): Model?
 	local existing = container:FindFirstChild(tagName)
 	if existing then

@@ -1,7 +1,7 @@
 --!strict
 -- LoketNameModal.luau
 -- Kartu pemilihan nama loket PPOB pemain (hangat gaya kampung Indonesia, ramah jempol HP, <=340px).
--- Pemain memilih nama dari menu agar misi pembuka tetap terlihat.
+-- Otomatis terbuka tepat setelah cutscene pembuka selesai (sebelum Bu Sari mengajak bicara) untuk pemain baru tanpa nama loket.
 
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")

@@ -14,10 +14,12 @@ export type AnalyticsEventRecord = {
 	seq: number,
 	timestamp: number,
 	clock: number,
-	category: "onboarding" | "economy" | "custom",
+	category: "onboarding" | "economy" | "custom" | "funnel",
 	eventName: string,
 	userId: number,
 	step: number?,
+	funnelName: string?,
+	funnelSessionId: string?,
 	flowType: string?,
 	currency: string?,
 	amount: number?,
@@ -318,6 +320,59 @@ function AnalyticsService.logCustom(
 		end)
 		if not ok then
 			warn("[ANALYTICS] LogCustomEvent gagal")
+		end
+	end
+end
+
+function AnalyticsService.logFunnelStep(
+	player: any,
+	funnelName: string,
+	funnelSessionId: string?,
+	stepNumber: number,
+	stepName: string,
+	fields: { [string]: any }?
+)
+	if isSyntheticOwner(player) then
+		return
+	end
+	if typeof(funnelName) ~= "string" or funnelName == "" or typeof(stepName) ~= "string" or stepName == "" then
+		return
+	end
+	if not isFiniteNumber(stepNumber) then
+		return
+	end
+	local cleanStep = math.clamp(math.floor(stepNumber), 1, 100)
+	local cleanSession = if typeof(funnelSessionId) == "string" and funnelSessionId ~= ""
+		then string.sub(funnelSessionId, 1, 64)
+		else nil
+	local cleanFields = sanitizeRecordFields(fields)
+
+	eventSeq += 1
+	pushToRingBuffer({
+		seq = eventSeq,
+		timestamp = os.time(),
+		clock = os.clock(),
+		category = "funnel",
+		eventName = string.sub(stepName, 1, 64),
+		userId = resolveUserId(player),
+		step = cleanStep,
+		funnelName = string.sub(funnelName, 1, 48),
+		funnelSessionId = cleanSession,
+		fields = cleanFields,
+	})
+
+	if isRealPlayer(player) and not IS_STUDIO then
+		local rbxPlayer = player :: Player
+		local customFields = buildRbxCustomFields(cleanFields)
+		local ok = pcall(function()
+			if cleanSession then
+				RbxAnalyticsService:LogFunnelStepEvent(rbxPlayer, funnelName, cleanSession, cleanStep, stepName, customFields)
+			else
+				RbxAnalyticsService:LogFunnelStepEvent(rbxPlayer, funnelName, "", cleanStep, stepName, customFields)
+			end
+		end)
+		if not ok then
+			warn("[ANALYTICS] LogFunnelStepEvent gagal")
 		end
 	end
 end

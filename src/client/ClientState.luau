@@ -115,10 +115,17 @@ export type SyncedState = {
 	goldenReceiptBonusMult: number,
 	offlineEarningsInfo: OfflineEarningsInfo?,
 	totalCustomersServed: number,
-	-- Milestone 4: Seasonal Event, Boost Countdown & Draft GamePass ownership
+	-- Milestone 4: Seasonal Event, Boost Countdown & Monetization fields
 	activeEvent: ActiveEventInfo?,
 	boostRemainingSec: number,
 	ownedPasses: { [string]: boolean },
+	coffeeBuffExpiresAt: number?,
+	coffeeBuffRemainingSec: number?,
+	bankSkipCoupons: number?,
+	kopiInventory: number?,
+	vipInviteTokens: number?,
+	totalDonatedRobux: number?,
+	donorTitle: string?,
 }
 
 export type ClientCustomer = {
@@ -649,10 +656,17 @@ local function normalizeStatePayload(payload: any): SyncedState
 		goldenReceiptBonusMult = goldenBonusMultVal,
 		offlineEarningsInfo = normalizeOfflineEarnings(payload.offlineEarningsInfo),
 		totalCustomersServed = totalServedVal,
-		-- Milestone 4: Seasonal Event, Boost Countdown & Draft GamePass ownership
+		-- Milestone 4: Seasonal Event, Boost Countdown & Monetization fields
 		activeEvent = normalizeActiveEvent(payload.activeEvent),
 		boostRemainingSec = resolveBoostRemainingSec(payload),
 		ownedPasses = normalizeBoolMap(payload.ownedPasses),
+		coffeeBuffExpiresAt = if typeof(payload.coffeeBuffExpiresAt) == "number" then payload.coffeeBuffExpiresAt else 0,
+		coffeeBuffRemainingSec = if typeof(payload.coffeeBuffRemainingSec) == "number" then payload.coffeeBuffRemainingSec else 0,
+		bankSkipCoupons = if typeof(payload.bankSkipCoupons) == "number" then math.max(0, math.floor(payload.bankSkipCoupons)) else 0,
+		kopiInventory = if typeof(payload.kopiInventory) == "number" then math.max(0, math.floor(payload.kopiInventory)) else 0,
+		vipInviteTokens = if typeof(payload.vipInviteTokens) == "number" then math.max(0, math.floor(payload.vipInviteTokens)) else 0,
+		totalDonatedRobux = if typeof(payload.totalDonatedRobux) == "number" then math.max(0, math.floor(payload.totalDonatedRobux)) else 0,
+		donorTitle = if typeof(payload.donorTitle) == "string" then payload.donorTitle else "",
 	}
 
 	return normalized

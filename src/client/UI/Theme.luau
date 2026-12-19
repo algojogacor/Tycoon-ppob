@@ -23,6 +23,7 @@ Theme.Colors = {
 	PrimarySoft = hex("DDF5DF"),
 	Gold = hex("FFCF38"),
 	GoldSoft = hex("FFECAD"),
+	GoldPressed = hex("D49E15"),
 	GoldText = hex("744305"),
 	Danger = hex("BA3828"),
 	DangerSoft = hex("FFE5D8"),
@@ -243,7 +244,9 @@ local function setCardModal(card: GuiObject, enabled: boolean)
 	end
 end
 
-local function slide(card: GuiObject, target: UDim2, closing: boolean)
+local dismissTokens: { [GuiObject]: number } = {}
+
+local function slide(card: GuiObject, target: UDim2, closing: boolean, myToken: number?)
 	stop(card)
 	local tween = TweenService:Create(
 		card,
@@ -254,10 +257,12 @@ local function slide(card: GuiObject, target: UDim2, closing: boolean)
 	tween.Completed:Once(function(result)
 		if result == Enum.PlaybackState.Completed and moving[card] == tween then
 			moving[card] = nil
-			if closing and hiding == card then
+			if closing and (myToken == nil or dismissTokens[card] == myToken) then
 				setCardModal(card, false)
 				card.Visible = false
-				hiding = nil
+				if hiding == card then
+					hiding = nil
+				end
 			end
 		end
 	end)
@@ -266,14 +271,19 @@ end
 
 local function finishHiding()
 	if hiding then
-		stop(hiding)
-		setCardModal(hiding, false)
-		hiding.Visible = false
+		local prev = hiding
 		hiding = nil
+		dismissTokens[prev] = (dismissTokens[prev] or 0) + 1
+		stop(prev)
+		setCardModal(prev, false)
+		prev.Visible = false
 	end
 end
 
 function Theme.present(card: GuiObject)
+	dismissTokens[card] = (dismissTokens[card] or 0) + 1
+	UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+	UserInputService.MouseIconEnabled = true
 	local resize = layouts[card]
 	if resize then
 		resize()
@@ -296,7 +306,7 @@ function Theme.present(card: GuiObject)
 		card.Position = target
 	else
 		card.Position = target + UDim2.fromOffset(0, if drawer then 52 else 28)
-		slide(card, target, false)
+		slide(card, target, false, dismissTokens[card])
 	end
 	if UserInputService.PreferredInput == Enum.PreferredInput.Gamepad then
 		task.defer(function()
@@ -309,17 +319,21 @@ end
 
 function Theme.dismiss(card: GuiObject)
 	setCardModal(card, false)
+	local nextToken = (dismissTokens[card] or 0) + 1
+	dismissTokens[card] = nextToken
 	if not Theme.showing(card) then
 		return
 	end
-	finishHiding()
+	if hiding == card then
+		hiding = nil
+	end
 	card.Interactable = false
 	if GuiService.ReducedMotionEnabled then
 		stop(card)
 		card.Visible = false
 	else
 		hiding = card
-		slide(card, UDim2.new(0.5, 0, 1, card.AbsoluteSize.Y + 15), true)
+		slide(card, UDim2.new(0.5, 0, 1, card.AbsoluteSize.Y + 15), true, nextToken)
 	end
 end
 

@@ -2,8 +2,8 @@
 -- PhoneOrderService.luau
 -- Server-authoritative service untuk Item 9: HP Hadiah Event Kampung & Pesanan Jarak Jauh `WargaChat`.
 -- Alur resmi:
---   1. Pemain memperoleh HP Operasional Loket (`hasPhoneWA = true`) dari Event Kampung aktif
---      (klaim tombol hadiah event atau otomatis saat menyelesaikan transaksi selama event berlangsung).
+--   1. Pemain memperoleh HP Operasional Loket (`hasPhoneWA = true`) lewat klaim manual HP Titipan Pak RT
+--      setelah menyelesaikan misi Penutup Bab 1 `Restu Balai Warga RW 02` (`b1_m4_rapat_balai_rt`).
 --   2. Pesanan warga masuk periodik ke kotak masuk `WargaChat` (maks 3 aktif, tanpa spam,
 --      otomatis jeda saat loket istirahat / rolling door tertutup / masih OpeningStep > 0).
 --   3. Pemain memilih order (`select_order`) atau langsung mengetik manual IDPEL-nya di NusaBayar PC.
@@ -19,6 +19,7 @@ local RunService = game:GetService("RunService")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
+local IdpelFormat = require(ReplicatedStorage.Shared.IdpelFormat)
 local PhoneOrderConfig = require(ReplicatedStorage.Shared.Config.PhoneOrderConfig)
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
 
@@ -79,6 +80,8 @@ type PlayerPhoneRuntime = {
 	selectedOrderId: string?,
 	nextSpawnAt: number,
 	lastActionAt: number,
+	lastClaimable: boolean,
+	notifiedEligible: boolean,
 }
 
 local initialized = false
@@ -132,6 +135,38 @@ local function setPhoneOwned(player: Player, owned: boolean)
 	player:SetAttribute("HasPhoneWA", owned)
 end
 
+local function getUnlockEligibility(player: Player): (boolean, boolean, number, number)
+	local data = EconomyService.getPlayerData(player)
+	if not data then
+		return false, false, 1, 0
+	end
+	local nightSt = EconomyService.getNightState(player)
+	local nightsSlept = if typeof(nightSt) == "table" then (tonumber((nightSt :: any).totalNightsSlept) or 0) else 0
+	local playerDay = math.max(1, math.floor(nightsSlept) + 1)
+	local served = math.max(
+		math.floor(tonumber(data.totalCustomersServed) or 0),
+		math.floor(tonumber(data.tutorialsCompleted) or 0)
+	)
+	local storyDone = 0
+	local sp = (data :: any).storyProgress
+	local cm = if typeof(sp) == "table" and typeof(sp.completedMissions) == "table" then sp.completedMissions else nil
+	if cm then
+		for _, done in pairs(cm) do
+			if done == true then
+				storyDone += 1
+			end
+		end
+	end
+	local req = PhoneOrderConfig.UnlockRequirements
+	local reqId = req.RequiredStoryMissionId
+	local requiredMissionDone = if typeof(reqId) == "string" and reqId ~= "" then (cm ~= nil and cm[reqId] == true) else true
+	local dayOk = (req.MinPlayerDay <= 0) or (playerDay >= req.MinPlayerDay)
+	local servedOk = (req.MinServedCustomers <= 0) or (served >= req.MinServedCustomers)
+	local storyCountOk = (req.MinStoryMissionsCompleted <= 0) or (storyDone >= req.MinStoryMissionsCompleted)
+	local eventOk = (not req.RequireActiveEvent) or EventService.isPhoneRewardClaimable()
+	return requiredMissionDone and dayOk and servedOk and storyCountOk and eventOk, requiredMissionDone, playerDay, storyDone
+end
+
 local function getRuntime(player: Player): PlayerPhoneRuntime
 	local rt = runtimes[player]
 	if not rt then
@@ -141,6 +176,8 @@ local function getRuntime(player: Player): PlayerPhoneRuntime
 			selectedOrderId = nil,
 			nextSpawnAt = os.clock() + PhoneOrderConfig.FIRST_ORDER_DELAY_SEC,
 			lastActionAt = -100,
+			lastClaimable = false,
+			notifiedEligible = false,
 		}
 		runtimes[player] = rt
 	end
@@ -177,8 +214,9 @@ end
 
 local function syncPlayerAttributes(player: Player, rt: PlayerPhoneRuntime)
 	local owned = hasPhoneOwned(player)
+	local eligible = (not owned) and (select(1, getUnlockEligibility(player)) == true)
 	player:SetAttribute("HasPhoneWA", owned)
-	player:SetAttribute("PhoneEventClaimable", (not owned) and EventService.isPhoneRewardClaimable())
+	player:SetAttribute("PhoneEventClaimable", eligible)
 	local primary = getSelectedOrPrimaryOrder(rt)
 	player:SetAttribute("PhoneActiveOrderId", if primary then primary.orderId else "")
 	player:SetAttribute("PhoneActiveOrderStatus", if primary then primary.status else "")
@@ -220,6 +258,8 @@ local function buildSyncPayload(player: Player, eventKind: string?, eventData: {
 	local rt = getRuntime(player)
 	local now = os.clock()
 	local owned = hasPhoneOwned(player)
+	local eligible, requiredMissionDone, playerDay, storyDone = getUnlockEligibility(player)
+	local req = PhoneOrderConfig.UnlockRequirements
 	local ev = EventService.getActiveEvent()
 
 	local activeList: { { [string]: any } } = {}
@@ -233,7 +273,16 @@ local function buildSyncPayload(player: Player, eventKind: string?, eventData: {
 
 	local payload: { [string]: any } = {
 		hasPhoneWA = owned,
-		eventClaimable = (not owned) and (ev ~= nil),
+		eventClaimable = (not owned) and eligible,
+		unlockProgress = {
+			requiredMissionId = req.RequiredStoryMissionId,
+			requiredMissionTitle = req.RequiredStoryMissionTitle,
+			requiredMissionDone = requiredMissionDone,
+			playerDay = playerDay,
+			minDay = req.MinPlayerDay,
+			storyDone = storyDone,
+			minStory = req.MinStoryMissionsCompleted,
+		},
 		activeEventName = if ev then ev.displayName else "",
 		selectedOrderId = rt.selectedOrderId or "",
 		activeOrders = activeList,
@@ -348,7 +397,7 @@ local function createOrderForPlayer(player: Player, forcedProductId: string?): P
 	local p = prod :: PhoneOrderConfig.PhoneProductTemplate
 	local sender = pickSender(rt)
 	local nominal = p.nominals[rng:NextInteger(1, #p.nominals)]
-	local idpel = generateNumericId(p.idpelPrefix, p.idpelLength)
+	local idpel = IdpelFormat.generatePersistentIdpel(sender.displayName, p.productId, 1)
 
 	local bankName: string? = nil
 	local bankCode: string? = nil
@@ -365,7 +414,7 @@ local function createOrderForPlayer(player: Player, forcedProductId: string?): P
 	local tpl = p.requestTemplates[rng:NextInteger(1, #p.requestTemplates)]
 	local reqText = formatTemplate(tpl, {
 		nominal = FormatUtil.formatRupiah(nominal),
-		idpel = idpel,
+		idpel = IdpelFormat.formatForDisplay(p.productId, idpel),
 		bank = bankName or "",
 		city = cityName or "",
 		note = noteText or "",
@@ -435,12 +484,20 @@ local function handleClaimEventPhone(player: Player)
 		pushSync(player, nil, nil)
 		return
 	end
-	if not EventService.isPhoneRewardClaimable() then
-		EconomyService.sendToast(player, "warn", PhoneOrderConfig.EventUnlockBanner.toastNeedEvent)
+	local eligible, requiredMissionDone = getUnlockEligibility(player)
+	if not eligible then
+		local req = PhoneOrderConfig.UnlockRequirements
+		local msg = if not requiredMissionDone
+			then string.format(
+				"HP Titipan Pak RT terbuka setelah menyelesaikan misi '%s' bersama Pak RT.",
+				req.RequiredStoryMissionTitle
+			)
+			else PhoneOrderConfig.EventUnlockBanner.toastNeedEvent
+		EconomyService.sendToast(player, "warn", msg)
 		pushSync(player, nil, nil)
 		return
 	end
-	grantPhoneReward(player, "event_claim_button")
+	grantPhoneReward(player, "pak_rt_milestone")
 end
 
 local function handleSelectOrder(player: Player, orderId: string?)
@@ -827,6 +884,85 @@ local function installStudioBridge()
 		end
 		if action == "getState" then
 			return true, buildSyncPayload(pl, nil, nil)
+		elseif action == "checkEligibility" then
+			local okElig, reqDone, d, st = getUnlockEligibility(pl)
+			return okElig, {
+				requiredMissionDone = reqDone,
+				requiredMissionId = PhoneOrderConfig.UnlockRequirements.RequiredStoryMissionId,
+				playerDay = d,
+				storyDone = st,
+				hasPhoneWA = hasPhoneOwned(pl),
+			}
+		elseif action == "setTestProgress" and typeof(arg1) == "table" then
+			local data = EconomyService.getPlayerData(pl)
+			if not data then
+				return false, "data belum siap"
+			end
+			if typeof(arg1.totalNightsSlept) == "number" then
+				EconomyService.setNightState(pl, { totalNightsSlept = math.max(0, math.floor(arg1.totalNightsSlept)) })
+			end
+			if typeof(arg1.totalCustomersServed) == "number" then
+				data.totalCustomersServed = math.max(0, math.floor(arg1.totalCustomersServed))
+			end
+			if typeof(arg1.tutorialsCompleted) == "number" then
+				data.tutorialsCompleted = math.max(0, math.floor(arg1.tutorialsCompleted))
+			end
+			if typeof(arg1.storyDoneCount) == "number" then
+				local sp = (data :: any).storyProgress
+				if typeof(sp) ~= "table" then
+					sp = { completedMissions = {} }
+					(data :: any).storyProgress = sp
+				end
+				local cm: { [string]: boolean } = {}
+				for i = 1, math.max(0, math.floor(arg1.storyDoneCount)) do
+					cm["studio_test_m_" .. tostring(i)] = true
+				end
+				sp.completedMissions = cm
+			end
+			if typeof(arg1.completedMissionId) == "string" and arg1.completedMissionId ~= "" then
+				local sp = (data :: any).storyProgress
+				if typeof(sp) ~= "table" then
+					sp = { completedMissions = {} }
+					(data :: any).storyProgress = sp
+				end
+				if typeof(sp.completedMissions) ~= "table" then
+					sp.completedMissions = {}
+				end
+				sp.completedMissions[arg1.completedMissionId] = true
+			end
+			if typeof(arg1.completeRequiredMission) == "boolean" then
+				local reqId = PhoneOrderConfig.UnlockRequirements.RequiredStoryMissionId
+				local sp = (data :: any).storyProgress
+				if typeof(sp) ~= "table" then
+					sp = { completedMissions = {} }
+					(data :: any).storyProgress = sp
+				end
+				if typeof(sp.completedMissions) ~= "table" then
+					sp.completedMissions = {}
+				end
+				if typeof(reqId) == "string" and reqId ~= "" then
+					sp.completedMissions[reqId] = if arg1.completeRequiredMission then true else nil
+				end
+			end
+			if typeof(arg1.hasPhoneWA) == "boolean" then
+				setPhoneOwned(pl, arg1.hasPhoneWA)
+			end
+			local rt = getRuntime(pl)
+			if arg1.resetFlags == true then
+				rt.lastClaimable = false
+				rt.notifiedEligible = false
+			end
+			syncPlayerAttributes(pl, rt)
+			pushSync(pl, nil, nil)
+			local okElig, reqDone, d, st = getUnlockEligibility(pl)
+			return okElig, {
+				requiredMissionDone = reqDone,
+				requiredMissionId = PhoneOrderConfig.UnlockRequirements.RequiredStoryMissionId,
+				playerDay = d,
+				storyDone = st,
+				hasPhoneWA = hasPhoneOwned(pl),
+				eventClaimable = (not hasPhoneOwned(pl)) and okElig,
+			}
 		elseif action == "grantPhone" then
 			return grantPhoneReward(pl, "studio_test"), buildSyncPayload(pl, nil, nil)
 		elseif action == "spawnOrder" then
@@ -897,14 +1033,30 @@ function PhoneOrderService.init(remotes: Folder)
 		end
 	end)
 
-	-- Otomatis buka hadiah HP saat pemain menyelesaikan transaksi ketika Event Kampung sedang aktif
+	-- Perbarui status kelayakan HP Titipan Pak RT tanpa auto-grant diam-diam
+	local function refreshClaimableTransition(player: Player)
+		if not player.Parent or hasPhoneOwned(player) then
+			return
+		end
+		local rt = getRuntime(player)
+		local eligible = select(1, getUnlockEligibility(player)) == true
+		if eligible ~= rt.lastClaimable then
+			rt.lastClaimable = eligible
+			if eligible and not rt.notifiedEligible then
+				rt.notifiedEligible = true
+				EconomyService.sendToast(player, "info", PhoneOrderConfig.EventUnlockBanner.toastEligible)
+			end
+			pushSync(player, if eligible then "phone_eligible" else nil, nil)
+		end
+	end
+
 	QuestService.onStoryHook(function(player: Player, eventName: string)
-		if eventName == "transaction_completed" and EventService.isPhoneRewardClaimable() and not hasPhoneOwned(player) then
-			grantPhoneReward(player, "event_transaction")
+		if eventName == "transaction_completed" then
+			refreshClaimableTransition(player)
 		end
 	end)
 
-	-- Loop periodik 2 Hz: kelola kadaluwarsa ramah & antrean pesanan WargaChat baru
+	-- Loop periodik 2 Hz: kelola kadaluwarsa ramah, transisi kelayakan HP Pak RT & antrean pesanan WargaChat baru
 	task.spawn(function()
 		while true do
 			task.wait(2.0)
@@ -913,6 +1065,7 @@ function PhoneOrderService.init(remotes: Folder)
 				if not pl.Parent then
 					continue
 				end
+				refreshClaimableTransition(pl)
 				local rt = runtimes[pl]
 				if not rt then
 					continue

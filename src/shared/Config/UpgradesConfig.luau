@@ -521,7 +521,7 @@ local DEFINITIONS: { [string]: UpgradeDefinition } = {
 
 local UpgradesConfig = {
 	Order = UPGRADE_ORDER,
-	Tabs = { "Peralatan", "Kenyamanan & Lahan", "Karyawan", "Toko VIP [Draft]" },
+	Tabs = { "Peralatan", "Kenyamanan & Lahan", "Karyawan", "Katalog Mitra" },
 	Definitions = DEFINITIONS,
 
 	sign_level = DEFINITIONS.sign_level,

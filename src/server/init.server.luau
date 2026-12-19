@@ -24,6 +24,7 @@ local PlotService = require(script.PlotService)
 local WorldCycleService = require(script.WorldCycleService)
 local EventService = require(script.EventService)
 local MonetizationService = require(script.MonetizationService)
+local MonetizationWorldService = require(script.MonetizationWorldService)
 local EconomyService = require(script.EconomyService)
 local QuestService = require(script.QuestService)
 local DisruptionService = require(script.DisruptionService)
@@ -81,6 +82,7 @@ PlotService.init()
 WorldCycleService.init(remotesFolder)
 EventService.init(remotesFolder)
 MonetizationService.init(remotesFolder)
+MonetizationWorldService.init(remotesFolder)
 EconomyService.init(remotesFolder)
 QuestService.init(remotesFolder)
 DisruptionService.init(remotesFolder)
@@ -169,6 +171,7 @@ local function onPlayerAdded(player: Player)
 	if plotIndex then
 		PlotService.setPlotCustomLoketName(plotIndex, data.loketName)
 		registerPlotServices(plotIndex, player)
+		MonetizationWorldService.mountPlotProps(plotIndex, player)
 	end
 	StoryService.initPlayer(player)
 	PhoneOrderService.initPlayer(player)
@@ -210,6 +213,7 @@ local function onPlayerRemoving(player: Player)
 	SeatService.cleanupPlayer(player)
 	if plotIndex then
 		NightSecurityService.onPlotReleased(plotIndex)
+		MonetizationWorldService.clearPlotProps(plotIndex)
 	end
 	NightSecurityService.cleanupPlayer(player)
 	BugReportService.cleanupPlayer(player)
@@ -1374,7 +1378,17 @@ if RunService:IsStudio() then
 				EventService.clearActiveEventForTest()
 			end
 			if opts.keepPasses ~= true then
-				for _, passKey in ipairs({ "x2_komisi", "auto_collect", "vip_loket", "extra_employee", "fast_process_2x" }) do
+				for _, passKey in ipairs({
+					"starter_juragan",
+					"rolling_auto",
+					"auto_collect",
+					"fast_process_2x",
+					"tarif_premium",
+					"vip_loket",
+					"cos_rolling_colors",
+					"cos_seragam_pack",
+					"cos_papan_neon",
+				}) do
 					MonetizationService.setDraftPassForTest(player, passKey, false)
 				end
 			end

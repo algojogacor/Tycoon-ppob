@@ -1161,6 +1161,15 @@ local REACTION_STYLE: { [string]: {
 		defaultMsg = "Kasirnya ngantuk berat tuh, matanya udah lima watt...",
 		defaultHoldSec = 4.2,
 	},
+	clarify_idpel = {
+		tag = "KONFIRMASI",
+		bg = Color3.fromRGB(236, 246, 255),
+		border = Color3.fromRGB(48, 118, 192),
+		tagBg = Color3.fromRGB(48, 118, 192),
+		text = Color3.fromRGB(22, 42, 68),
+		defaultMsg = "Nomor saya yang benar sesuai catatan ya, Nak.",
+		defaultHoldSec = 4.4,
+	},
 }
 
 local function ensureReactionUi(vis: ActiveVisual): ActiveReactionState
@@ -1315,22 +1324,21 @@ local function applyCustomerReactionToVis(
 
 	local inFpCashier = Players.LocalPlayer:GetAttribute("KasirTahap") ~= nil
 		and vis.plotIndex == ClientState.getMyPlotIndex()
-	ui.billboard.StudsOffsetWorldSpace = if inFpCashier
-		then Vector3.new(0, 1.28, 0)
-		else Vector3.new(0, 2.22, 0)
-	ui.billboard.AlwaysOnTop = inFpCashier
+	-- Sembunyikan balon reaksi 3D NPC saat pemain berada di kamera kasir agar tidak menimpa tombol TARIF ADMIN / monitor.
+	ui.billboard.StudsOffsetWorldSpace = Vector3.new(0, 2.22, 0)
+	ui.billboard.AlwaysOnTop = false
 	ui.startedAt = now
 	ui.expireAt = now + dur
 	ui.holdOpen = keepOpen
 	ui.reaction = reaction
 	ui.scaleObj.Scale = if GuiService.ReducedMotionEnabled then 1 else 0.88
-	ui.billboard.Enabled = true
+	ui.billboard.Enabled = not inFpCashier
 	greetings[vis.rig] = now + 0.9
 end
 
 local function stepCustomerReaction(vis: ActiveVisual, now: number)
 	local r = vis.reactionUi
-	if not r or not r.billboard.Enabled then
+	if not r or (not r.holdOpen and r.expireAt <= 0) then
 		return
 	end
 	if r.holdOpen then
@@ -1346,10 +1354,12 @@ local function stepCustomerReaction(vis: ActiveVisual, now: number)
 
 	local inFpCashier = Players.LocalPlayer:GetAttribute("KasirTahap") ~= nil
 		and vis.plotIndex == ClientState.getMyPlotIndex()
-	r.billboard.StudsOffsetWorldSpace = if inFpCashier
-		then Vector3.new(0, 1.28, 0)
-		else Vector3.new(0, 2.22, 0)
-	r.billboard.AlwaysOnTop = inFpCashier
+	r.billboard.Enabled = not inFpCashier
+	if inFpCashier then
+		return
+	end
+	r.billboard.StudsOffsetWorldSpace = Vector3.new(0, 2.22, 0)
+	r.billboard.AlwaysOnTop = false
 
 	if r.scaleObj.Scale < 0.999 then
 		local t = math.clamp((now - r.startedAt) / 0.14, 0, 1)

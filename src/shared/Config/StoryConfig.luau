@@ -595,7 +595,7 @@ local Bab1: ChapterModule = {
 						{
 							speaker = "Pak RT",
 							role = "Ketua RT • Balai Desa RW 02",
-							text = "Atas nama warga RW 02 Kampung Harapan, saya serahkan Piagam Loket Andalan untuk kiosmu! Pajang baik-baik di dinding belakang kasir ya.",
+							text = "Atas nama warga RW 02 Kampung Harapan, saya serahkan Piagam Loket Andalan untuk kiosmu! Sekalian saya titipkan HP Meja Loket (WargaChat) supaya tetangga yang sibuk bisa titip bayar tagihan dari rumah.",
 						},
 						{
 							speaker = "Pak RT",
@@ -606,7 +606,7 @@ local Bab1: ChapterModule = {
 				},
 			},
 			completeBannerTitle = "BAB 1 SELESAI!",
-			completeBannerSub = "Piagam RW 02 terpasang • Bab 2 terbuka di Mbak Rani [MR]",
+			completeBannerSub = "Piagam RW 02 & HP WargaChat terbuka • Bab 2 terbuka di Mbak Rani [MR]",
 			reward = {
 				loreId = "lore_piagam_rw02",
 				loreTitle = "Piagam Loket Andalan RW 02",

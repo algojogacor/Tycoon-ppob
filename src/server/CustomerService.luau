@@ -11,6 +11,7 @@ local Types = require(ReplicatedStorage.Shared.Types)
 local CustomersConfig = require(ReplicatedStorage.Shared.Config.CustomersConfig)
 local Neighbourhood = require(ReplicatedStorage.Shared.Config.Neighbourhood)
 local OpeningConfig = require(ReplicatedStorage.Shared.Config.OpeningConfig)
+local IdpelFormat = require(ReplicatedStorage.Shared.IdpelFormat)
 local PPOBConfig = require(ReplicatedStorage.Shared.Config.PPOBConfig)
 local Route = require(ReplicatedStorage.Shared.CustomerRoute)
 local Opening = require(script.Parent.OpeningService)
@@ -66,6 +67,11 @@ export type PPOBCustomerMeta = {
 	senderJob: string?,
 	senderPhone: string?,
 	senderAddress: string?,
+	bpjsVaNumber: string?,
+	prefersVa: boolean?,
+	operatorName: string?,
+	spokenOperatorName: string?,
+	operatorMismatch: boolean?,
 }
 
 export type PlotCustomerRuntime = {
@@ -455,24 +461,9 @@ local function rollCustomerTraits(arch: any, isFirst: boolean): (OverchangeTrait
 	return overTrait, underTrait
 end
 
-local function mapServiceToPPOBProductId(serviceId: string, seedNum: number): string
+local function mapServiceToPPOBProductId(serviceId: string, _seedNum: number): string
 	local low = string.lower(tostring(serviceId))
-	if low == "token_listrik" or low == "pln_token" or low == "pln_prepaid" then
-		return "pln_prepaid"
-	elseif low == "tagihan_pln" or low == "pln_postpaid" then
-		return "pln_postpaid"
-	elseif low == "pdam" or low == "pdam_kota" or low == "pdam_kab" then
-		return if (seedNum % 2) == 0 then "pdam_kota" else "pdam_kab"
-	elseif low == "bpjs" then
-		return "bpjs"
-	elseif low == "pulsa" then
-		return "pulsa"
-	elseif low == "topup_ewallet" or low == "ewallet" or low == "wifi" then
-		return if (seedNum % 3) == 0 then "wifi" else "pulsa"
-	elseif low == "transfer_bank" or low == "paket_cod" then
-		return "transfer_bank"
-	end
-	return low
+	return PPOBConfig.resolveProductId(low) or low
 end
 
 local VALID_MEDIA_TYPES: { [string]: boolean } = {
@@ -555,12 +546,15 @@ local function chooseCustomerMediaType(
 		return "kertas_rapi"
 	end
 	if servedCount < 2 then
+		local isMonthlyBill = prodId == "pln_postpaid" or prodId == "pdam_kota" or prodId == "pdam_kab"
 		local hasOfficialCard = prodId == "pln_prepaid"
 			or prodId == "pln_postpaid"
 			or prodId == "bpjs"
 			or prodId == "pdam_kota"
 			or prodId == "pdam_kab"
-		if hasOfficialCard and (seqNum % 2) == 0 then
+		if isMonthlyBill and (seqNum % 2) == 1 then
+			return "struk_lecek"
+		elseif hasOfficialCard and (seqNum % 2) == 0 then
 			return "kartu_resmi"
 		end
 		return "kertas_rapi"
@@ -571,6 +565,10 @@ local function chooseCustomerMediaType(
 		return if (mix % 3) == 0 then "kertas_coretan" else "kertas_rapi"
 	elseif prodId == "pulsa" or prodId == "topup_ewallet" then
 		local pool: { CustomerMediaType } = { "lisan", "kertas_rapi", "kertas_coretan" }
+		return pool[(mix % #pool) + 1]
+	elseif prodId == "pln_postpaid" or prodId == "pdam_kota" or prodId == "pdam_kab" then
+		-- Tagihan bulanan: warga sering membawa struk bulan lalu (40%) seperti di loket asli
+		local pool: { CustomerMediaType } = { "struk_lecek", "struk_lecek", "kartu_resmi", "kertas_rapi", "kertas_coretan" }
 		return pool[(mix % #pool) + 1]
 	elseif prodId == "wifi" or prodId == "cicilan" or prodId == "pbb" then
 		local pool: { CustomerMediaType } = { "kertas_rapi", "kertas_coretan", "struk_lecek", "lisan" }
@@ -596,7 +594,7 @@ local function buildPPOBCustomerMeta(
 		else 0
 	local forcedMedia = if opts then opts.mediaType else nil
 	local forceAmbiguous = opts ~= nil and opts.forceAmbiguous == true
-	local allowMutateIdpel = not (opts ~= nil and typeof(opts.idpel) == "string" and opts.idpel ~= "")
+	local allowMutateIdpel = false -- Nomor warga bersifat persisten per warga/layanan (tidak pernah dimutasi coretan)
 	local mediaType = chooseCustomerMediaType(prodId, servedCount, isFirst, seedNum, seqNum, forcedMedia)
 	local paperSeed = ((seedNum * 31 + seqNum * 997) % 100000) + 1
 
@@ -629,13 +627,43 @@ local function buildPPOBCustomerMeta(
 
 	local ambiguousIndex: number? = nil
 	local ambiguousPair: string? = nil
-	if mediaType == "kertas_coretan" and (servedCount >= 2 or forceAmbiguous) then
+	local isFraudOrder = (order :: any).isFraud == true or (opts ~= nil and opts.isFraud == true)
+	if mediaType == "kertas_coretan" and not isFraudOrder and (servedCount >= 2 or forceAmbiguous) then
 		ambiguousIndex, ambiguousPair = pickAmbiguousDigitForCoretan(order, seedNum + seqNum, allowMutateIdpel)
 	end
 
 	local cleanDigits = string.gsub(tostring(order.idpel or ""), "%D", "")
-	local groupedDigits = formatGroupedDigits(cleanDigits)
+	local groupedDigits = IdpelFormat.formatForDisplay(prodId, cleanDigits)
 	local productNaturalLabel = PPOBConfig.getNaturalProductLabel(prodId, bankCode)
+
+	-- Metadata otentik Indonesia per layanan (BPJS VA, Operator Pulsa, Memori Parsial PDAM 4-5 digit akhir)
+	local bpjsVaNumber: string? = nil
+	local prefersVa: boolean? = nil
+	if prodId == "bpjs" and #cleanDigits == 13 then
+		if ((seedNum + seqNum) % 10) < 3 or (opts ~= nil and opts.prefersVa == true) then
+			bpjsVaNumber = IdpelFormat.toBpjsVirtualAccount(cleanDigits)
+			prefersVa = true
+		end
+	end
+
+	local operatorName: string? = nil
+	local spokenOperatorName: string? = nil
+	local operatorMismatch: boolean? = nil
+	if prodId == "pulsa" then
+		local op = IdpelFormat.getOperatorByMobile(cleanDigits)
+		if op then
+			operatorName = op.name
+			if not isFraudOrder and servedCount >= 2 and ((seedNum * 7 + seqNum * 13) % 100) < 14 then
+				local wrongOp = IdpelFormat.getDifferentOperator(op.id, seedNum + seqNum)
+				spokenOperatorName = wrongOp.name
+				operatorMismatch = true
+			end
+		end
+	end
+
+	local isPdamPartialMemory = (prodId == "pdam_kota" or prodId == "pdam_kab")
+		and (mediaType == "struk_lecek" or mediaType == "kartu_resmi")
+		and ((seedNum + seqNum) % 2 == 0)
 
 	local writtenName: string? = nil
 	if mediaType == "struk_lecek" or mediaType == "kartu_resmi" or isFirst or servedCount < 2 then
@@ -652,12 +680,24 @@ local function buildPPOBCustomerMeta(
 
 	local spokenIntro: string? = nil
 	if mediaType == "lisan" then
-		local templates = {
-			string.format("Tolong %s ya, nomornya %s.", productNaturalLabel, groupedDigits),
-			string.format("Misi, mau bayar %s, catat nomornya ya: %s.", productNaturalLabel, groupedDigits),
-			string.format("Mas/Mbak, %s nomor %s ya, saya hafal di luar kepala.", productNaturalLabel, groupedDigits),
-		}
-		spokenIntro = templates[((seedNum + seqNum) % #templates) + 1]
+		if prodId == "pulsa" and (spokenOperatorName or operatorName) then
+			local sayOp = spokenOperatorName or operatorName or ""
+			spokenIntro = string.format("Tolong pulsa %s ya, nomornya %s.", sayOp, groupedDigits)
+		elseif prodId == "bpjs" and prefersVa and bpjsVaNumber then
+			spokenIntro = string.format("Bayar BPJS lewat VA ya, nomornya %s.", IdpelFormat.formatForDisplay("bpjs", bpjsVaNumber))
+		else
+			local templates = {
+				string.format("Tolong %s ya, nomornya %s.", productNaturalLabel, groupedDigits),
+				string.format("Misi, mau bayar %s, catat nomornya ya: %s.", productNaturalLabel, groupedDigits),
+				string.format("Mas/Mbak, %s nomor %s ya, saya hafal di luar kepala.", productNaturalLabel, groupedDigits),
+			}
+			spokenIntro = templates[((seedNum + seqNum) % #templates) + 1]
+		end
+	elseif isPdamPartialMemory and #cleanDigits >= 5 then
+		local tailLen = if (seedNum % 2) == 0 then 4 else 5
+		local tail = string.sub(cleanDigits, #cleanDigits - tailLen + 1, #cleanDigits)
+		local docName = if mediaType == "kartu_resmi" then "kartu" else "struk bulan lalu"
+		spokenIntro = string.format("Bayar %s ya, yang belakangnya %s. Lengkapnya ada di %s ini.", productNaturalLabel, tail, docName)
 	end
 
 	local clarifyLine: string
@@ -668,6 +708,21 @@ local function buildPPOBCustomerMeta(
 			ambiguousIndex,
 			realChar,
 			groupedDigits,
+			displayName
+		)
+	elseif operatorMismatch and operatorName and spokenOperatorName then
+		clarifyLine = string.format(
+			"Eh maaf Mas/Mbak, ternyata nomor %s itu kartu %s ya, bukan %s! Prosesin ke %s aja.",
+			groupedDigits,
+			operatorName,
+			spokenOperatorName,
+			operatorName
+		)
+	elseif prodId == "bpjs" and prefersVa and bpjsVaNumber then
+		clarifyLine = string.format(
+			"Kartu BPJS saya %s, kalau lewat VA %s atas nama %s ya.",
+			groupedDigits,
+			IdpelFormat.formatForDisplay("bpjs", bpjsVaNumber),
 			displayName
 		)
 	elseif mediaType == "lisan" then
@@ -717,6 +772,11 @@ local function buildPPOBCustomerMeta(
 		senderJob = job,
 		senderPhone = phone,
 		senderAddress = addr,
+		bpjsVaNumber = bpjsVaNumber,
+		prefersVa = prefersVa,
+		operatorName = operatorName,
+		spokenOperatorName = spokenOperatorName,
+		operatorMismatch = operatorMismatch,
 	}
 end
 
@@ -785,6 +845,9 @@ local function serializeRecord(plotIndex: number, rt: PlotCustomerRuntime): { [s
 			isFraud = rt.isFraud,
 			permenFallbackUsed = rt.permenUsed > 0,
 			permenCount = rt.permenUsed,
+			tokenCode = (rec.order :: any).tokenCode,
+			nominalPokok = if hidePreInquiryAmounts then 0 else (rec.order.nominalPokok or 0),
+			loketAdmin = if hidePreInquiryAmounts then 0 else (rec.order.loketAdmin or 0),
 		},
 		idpelVerified = rec.idpelVerified,
 		billCountMatched = rec.billCountMatched,
@@ -933,7 +996,7 @@ local function computeArchetypeWeight(playerData: Types.PlayerData, owner: any?,
 	if isVip then
 		w += math.floor(vipBonus * 200)
 		if owner ~= nil and MonetizationService.hasPass(owner, "vip_loket") then
-			w *= 2
+			w = math.floor(w * 2.0 + 0.5)
 		end
 	end
 	return math.max(0, w)
@@ -977,6 +1040,52 @@ function CustomerService.getArchetypeWeightForTest(player: any, archetypeId: str
 		end
 	end
 	return 0
+end
+
+local function getOrAssignWargaIdpel(
+	playerData: Types.PlayerData?,
+	wargaName: string,
+	serviceId: string,
+	plotIndex: number?
+): string
+	local prodId = IdpelFormat.canonicalProductId(serviceId)
+	local wKey = string.lower(string.match(tostring(wargaName or "warga"), "^%s*(.-)%s*$") or "warga")
+	if wKey == "" then
+		wKey = "warga"
+	end
+	local gangIdx = if typeof(plotIndex) == "number" and plotIndex >= 1 and plotIndex <= 6 then math.floor(plotIndex) else 1
+
+	if playerData then
+		local anyData: any = playerData
+		if typeof(anyData.wargaIdpels) ~= "table" then
+			anyData.wargaIdpels = {}
+		end
+		local map = anyData.wargaIdpels
+		local existingWarga = map[wKey]
+		if typeof(existingWarga) == "table" and typeof(existingWarga[prodId]) == "string" then
+			local okValid = IdpelFormat.validateInput(prodId, existingWarga[prodId])
+			if okValid then
+				return existingWarga[prodId]
+			end
+		end
+		local fresh = IdpelFormat.generatePersistentIdpel(wargaName, prodId, gangIdx)
+		if typeof(existingWarga) ~= "table" then
+			local count = 0
+			for _ in pairs(map) do
+				count += 1
+			end
+			if count < 64 then
+				existingWarga = {}
+				map[wKey] = existingWarga
+			end
+		end
+		if typeof(existingWarga) == "table" then
+			existingWarga[prodId] = fresh
+		end
+		return fresh
+	end
+
+	return IdpelFormat.generatePersistentIdpel(wargaName, prodId, gangIdx)
 end
 
 local function generateIdpel(prefix: string, totalLength: number): string
@@ -1701,6 +1810,7 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 	end
 
 	local order, tenderedNotes, supportsQris, prefersQris = generateOrder(playerData, arch, isFirst)
+	order.idpel = getOrAssignWargaIdpel(playerData, displayName, tostring(order.serviceId), qState.plotIndex)
 
 	local acLv = tonumber((playerData.upgrades :: any).ac_level) or 0
 	local acCfg = (UpgradesConfig :: any).ac_level
@@ -1760,7 +1870,7 @@ local function spawnCustomerForPlot(qState: PlotQueueState)
 		else rawArchTipMult
 	local appearanceSeed = pickDistinctAppearanceSeed(qState)
 	local overTrait, underTrait = rollCustomerTraits(arch, isFirst)
-	local ppobMeta = buildPPOBCustomerMeta(order, displayName, playerData, appearanceSeed, qState.seq, isFirst, nil)
+	local ppobMeta = buildPPOBCustomerMeta(order, displayName, playerData, appearanceSeed, qState.seq, isFirst, if isFraud then { isFraud = true } else nil)
 	local rt: PlotCustomerRuntime = {
 		spawnedAt = workspace:GetServerTimeNow(),
 		invitedFrom = if guest then guest.source else nil,
@@ -2395,7 +2505,11 @@ function CustomerService.updateOrderTotalWithAdmin(
 		return false
 	end
 	local playerData = EconomyService.getPlayerData(qState.owner)
-	local newTotal = math.max(0, math.floor(nominalPokok + loketAdmin))
+	local cleanPokok = math.max(0, math.floor(nominalPokok))
+	local cleanAdmin = math.max(0, math.floor(loketAdmin))
+	local newTotal = math.max(0, cleanPokok + cleanAdmin)
+	rt.record.order.nominalPokok = cleanPokok
+	rt.record.order.loketAdmin = cleanAdmin
 	rt.record.order.totalBill = newTotal
 	if tostring(rt.record.order.paymentMethod):lower() == "qris" then
 		rt.record.order.paidAmount = newTotal
@@ -2957,6 +3071,9 @@ function CustomerService.spawnTestCustomer(
 	end
 	if typeof(opts.greeting) == "string" and opts.greeting ~= "" then
 		greeting = opts.greeting
+	end
+	if not (typeof(opts.idpel) == "string" and opts.idpel ~= "") then
+		order.idpel = getOrAssignWargaIdpel(playerData, displayName, tostring(order.serviceId), qState.plotIndex)
 	end
 
 	local acLv = tonumber((playerData.upgrades :: any).ac_level) or 0

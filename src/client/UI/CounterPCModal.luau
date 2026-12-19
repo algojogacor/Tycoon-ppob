@@ -38,6 +38,8 @@ local standbyTitle: TextLabel? = nil
 local standbySub: TextLabel? = nil
 local standbyClock: TextLabel? = nil
 local appInstance: PPOBAppUI.AppInstance? = nil
+local returnToPcOverlay: TextButton? = nil
+local returnToPcCallback: (() -> ())? = nil
 
 local activeCustomer: ClientState.ClientCustomer? = nil
 local activeCounter = 1
@@ -56,9 +58,6 @@ local function syncHardwarePowerVisual()
 	local mejaAny: any = MejaPC
 	if typeof(mejaAny.setPowerState) == "function" then
 		pcall(mejaAny.setPowerState, effectiveState)
-	end
-	if typeof(mejaAny.setPowerInteractive) == "function" then
-		pcall(mejaAny.setPowerInteractive, true)
 	end
 
 	if standbyFrame and standbyOffLayer and standbyOnLayer and standbyTitle and standbySub then
@@ -126,6 +125,26 @@ local function buildDisplay()
 	root.SelectionBehaviorRight = Enum.SelectionBehavior.Stop
 	root.Parent = gui
 	rootFrame = root
+
+	local retOverlay = Instance.new("TextButton")
+	retOverlay.Name = "ReturnToPcOverlay"
+	retOverlay.Position = offset(0, 0)
+	retOverlay.Size = offset(1110, 548)
+	retOverlay.BackgroundTransparency = 1
+	retOverlay.BorderSizePixel = 0
+	retOverlay.Text = ""
+	retOverlay.AutoButtonColor = false
+	retOverlay.Active = true
+	retOverlay.Selectable = false
+	retOverlay.ZIndex = 999
+	retOverlay.Visible = false
+	retOverlay.Parent = root
+	retOverlay.Activated:Connect(function()
+		if returnToPcCallback then
+			returnToPcCallback()
+		end
+	end)
+	returnToPcOverlay = retOverlay
 
 	appInstance = PPOBAppUI.mountInto(root, {
 		onPhysicalPowerRequested = function()
@@ -331,15 +350,21 @@ function CounterPCModal.open(index: number, c: ClientState.ClientCustomer?)
 end
 
 function CounterPCModal.openStandalone(index: number?)
-	CounterPCModal.open(index or activeCounter or 1, ClientState.getMyCounterCustomer(index or activeCounter or 1))
+	local idx = index or activeCounter or 1
+	local cust = ClientState.getMyCounterCustomer(idx)
+	if cust and cust.state == "APPROACHING_COUNTER" then
+		cust = nil
+	end
+	CounterPCModal.open(idx, cust)
 end
 
 function CounterPCModal.close()
 	isOpened = false
 	clearGamepadFocus()
 	if surfaceGui and rootFrame and standbyFrame then
-		rootFrame.Interactable = false
-		surfaceGui.Active = false
+		local overlayActive = returnToPcOverlay ~= nil and returnToPcOverlay.Visible
+		rootFrame.Interactable = overlayActive
+		surfaceGui.Active = overlayActive
 		standbyFrame.Visible = true
 	end
 	syncHardwarePowerVisual()
@@ -389,6 +414,10 @@ function CounterPCModal.init(_parentGui: ScreenGui)
 		if not CounterPCModal.isVisible() or processed or GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() then
 			return
 		end
+		local tahap = Players.LocalPlayer:GetAttribute("KasirTahap")
+		if tahap == "berkas" or tahap == "struk" or tahap == "laci" or tahap == "antar" or tahap == "duduk" then
+			return
+		end
 		if input.UserInputType ~= Enum.UserInputType.Keyboard then
 			return
 		end
@@ -427,6 +456,19 @@ function CounterPCModal.init(_parentGui: ScreenGui)
 		else
 			CounterPCModal.close()
 		end
+	end
+end
+
+function CounterPCModal.setReturnToPcOverlay(visible: boolean, onClick: (() -> ())?)
+	returnToPcCallback = onClick
+	if returnToPcOverlay then
+		returnToPcOverlay.Visible = visible
+		returnToPcOverlay.Active = visible
+	end
+	if surfaceGui and rootFrame then
+		local keepActive = isOpened or visible
+		surfaceGui.Active = keepActive
+		rootFrame.Interactable = keepActive
 	end
 end
 

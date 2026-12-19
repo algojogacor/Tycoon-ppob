@@ -19,6 +19,7 @@ local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
 local CustomersConfig = require(ReplicatedStorage.Shared.Config.CustomersConfig)
 local DenominationsConfig = require(ReplicatedStorage.Shared.Config.DenominationsConfig)
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
+local IdpelFormat = require(ReplicatedStorage.Shared.IdpelFormat)
 
 local PlotService = require(script.Parent.PlotService)
 local EconomyService = require(script.Parent.EconomyService)
@@ -227,6 +228,15 @@ local function getOrCreateCustomerTx(customerId: string): CustomerPPOBTx
 	return tx
 end
 
+local function clearPlotCustomerTxStates(plotIndex: number)
+	local prefix = "p" .. tostring(plotIndex) .. "_"
+	for cId in pairs(customerTxStates) do
+		if string.sub(cId, 1, #prefix) == prefix then
+			customerTxStates[cId] = nil
+		end
+	end
+end
+
 local function clearPlotPPOBHardware(plotIndex: number)
 	for cIdx = 1, 3 do
 		local st = getCounterPPOBState(plotIndex, cIdx)
@@ -318,6 +328,7 @@ local function buildPublicInquiryCopy(inq: Types.PPOBInquiryData?): { [string]: 
 		totalTagihan = inq.totalTagihan,
 		depositCost = inq.depositCost,
 		status = inq.status,
+		tokenCode = inq.tokenCode,
 		adminTier = inq.adminTier,
 		transferDetails = if inq.transferDetails then table.clone(inq.transferDetails) else nil,
 		kolektifGroupId = inq.kolektifGroupId,
@@ -475,6 +486,7 @@ function TransactionService.cleanupPlayer(player: Player)
 	if plotIndex then
 		clearPlotActiveTasks(plotIndex)
 		clearPlotPPOBHardware(plotIndex)
+		clearPlotCustomerTxStates(plotIndex)
 	end
 end
 
@@ -675,11 +687,7 @@ local function handleOpenCounter(player: Player, counterIndex: any)
 		return
 	end
 
-	if PlotService.isRestMode(plotIndex) then
-		EconomyService.sendToast(player, "warn", "Loketmu sedang TUTUP! Tap 'BUKA LOKET' dulu untuk melayani.")
-		TransactionService.syncPlayerState(player, plotIndex)
-		return
-	end
+	local isRest = PlotService.isRestMode(plotIndex)
 
 	if cIdx >= 2 then
 		local cFolder = PlotService.getCounterFolder(plotIndex, cIdx)
@@ -689,7 +697,9 @@ local function handleOpenCounter(player: Player, counterIndex: any)
 		end
 	end
 
-	CustomerService.notifyOwnerActiveInLoket(plotIndex, false)
+	if not isRest then
+		CustomerService.notifyOwnerActiveInLoket(plotIndex, false)
+	end
 
 	if DisruptionService.isDisruptionActive(plotIndex, "MCB_JEGLEK") then
 		EconomyService.sendToast(player, "warn", "Listrik loket sedang jeglek! Naikkan saklar MCB di dinding dulu!")
@@ -701,19 +711,17 @@ local function handleOpenCounter(player: Player, counterIndex: any)
 	local customer = CustomerService.getCounterCustomer(plotIndex, cIdx)
 	pushPPOBStateSync(player, plotIndex, nil)
 
-	if not customer then
-		-- Fase 3: pemain tetap bisa duduk di meja kasir untuk menyalakan PC, login NusaBayar, cek Rekap, atau layani WargaChat!
+	if isRest or not customer or customer.state == "APPROACHING_COUNTER" then
+		-- Pemain bebas duduk kapan saja (kosong, pelanggan masih berjalan, atau saat loket TUTUP)
+		if isRest then
+			EconomyService.sendToast(player, "info", "Loket sedang TUTUP — kamu tetap bisa cek PC, laporan & tarif.")
+		end
 		fireFX(player, "open_counter_ui", plotIndex, cIdx, {
 			customerId = nil,
-			state = "IDLE",
+			state = if customer then customer.state else "IDLE",
 			pcState = cState.pcState,
 			printerPowerOn = cState.printerPowerOn,
 		})
-		return
-	end
-
-	if customer.state == "APPROACHING_COUNTER" then
-		EconomyService.sendToast(player, "info", customer.displayName .. " sedang berjalan ke loket...")
 		return
 	end
 
@@ -1521,6 +1529,13 @@ local function handleAskExactCash(player: Player, counterIndex: any, rawAction: 
 		local key = getCounterKey(plotIndex, cIdx)
 		activePcTasks[key] = nil
 		activePrintTasks[key] = nil
+		customerTxStates[customer.id] = nil
+		local cState = getCounterPPOBState(plotIndex, cIdx)
+		if cState.activeInquiry and cState.activeInquiry.customerId == customer.id then
+			cState.activeInquiry = nil
+			cState.inquiryIsWrongTarget = false
+			cState.inquiryError = nil
+		end
 
 		CustomerService.rejectCounterCustomer(plotIndex, cIdx, customer.id, true)
 		QuestService.recordFraudRejected(player, customer.archetypeId)
@@ -1888,8 +1903,16 @@ local function handleHandoverReceipt(player: Player, counterIndex: any)
 			data.reputation = math.max(0, data.reputation - 2)
 			data.tutorialsCompleted += 1
 		end
+		customerTxStates[customer.id] = nil
+		local cState = getCounterPPOBState(plotIndex, cIdx)
+		if cState.activeInquiry and cState.activeInquiry.customerId == customer.id then
+			cState.activeInquiry = nil
+			cState.inquiryIsWrongTarget = false
+			cState.inquiryError = nil
+		end
 		CustomerService.completeCounterCustomer(plotIndex, cIdx, customer.id)
 		TransactionService.syncPlayerState(player, plotIndex)
+		pushPPOBStateSync(player, plotIndex, nil)
 		fireFX(nil, "fraud_scammed", plotIndex, cIdx, {
 			customerId = customer.id,
 			penaltyCash = penaltyCash,
@@ -2409,7 +2432,9 @@ local function findMatchingPhoneOrder(player: Player, productId: string, cleanId
 			if ok and typeof(found) == "table" then
 				local ordIdpel = string.gsub(tostring(found.idpel or ""), "%D", "")
 				local ordProd = PPOBConfig.resolveProductId(found.productId or found.serviceId)
-				if ordIdpel == cleanIdpel and ordProd == productId then
+				local idMatch = (ordIdpel == cleanIdpel)
+					or (productId == "bpjs" and IdpelFormat.isBpjsVaMatch(cleanIdpel, ordIdpel))
+				if idMatch and ordProd == productId then
 					return found
 				end
 			end
@@ -2540,6 +2565,19 @@ local function resolveBankOrATMDistance(player: Player, channel: string): (numbe
 				considerPos(bankInst:GetPivot().Position)
 			elseif bankInst:IsA("BasePart") then
 				considerPos(bankInst.Position)
+			end
+		end
+		local envFolder = mapFolder and mapFolder:FindFirstChild("Environment")
+		local hidupFolder = envFolder and envFolder:FindFirstChild("HidupkanBangunan")
+		local interiorBank = hidupFolder and hidupFolder:FindFirstChild("Interior_BankKampung")
+		if interiorBank then
+			for _, nodeName in ipairs({ "MejaTeller_1", "TopTeller_1", "MejaTeller_2", "TopTeller_2" }) do
+				local node = interiorBank:FindFirstChild(nodeName, true)
+				if node and node:IsA("BasePart") then
+					considerPos(node.Position)
+				elseif node and node:IsA("Model") then
+					considerPos(node:GetPivot().Position)
+				end
 			end
 		end
 		if bestPos == nil then
@@ -2844,6 +2882,11 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 
 	-- 7. Reset Inquiry (Rp0 kerugian bila pemain jeli melihat nama berbeda!)
 	if action == "reset_inquiry" then
+		if cState.activeInquiry and cState.activeInquiry.status == "PROCESSING" then
+			EconomyService.sendToast(player, "warn", "Pembayaran sedang diproses, tunggu sebentar ya.")
+			pushPPOBStateSync(player, plotIndex, "PAY_PROCESSING")
+			return
+		end
 		cState.activeInquiry = nil
 		cState.inquiryIsWrongTarget = false
 		cState.inquiryError = nil
@@ -2891,6 +2934,11 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 
 	-- 8. Inquiry Manual (0 auto-copy!) + Deteksi Salah Ketik IDPEL (~45% NotFound / ~55% WrongTarget) — Item 4 & 11
 	if action == "inquiry" then
+		if cState.activeInquiry and cState.activeInquiry.status == "PROCESSING" then
+			EconomyService.sendToast(player, "warn", "Pembayaran sebelumnya sedang diproses, tunggu selesai dulu ya.")
+			pushPPOBStateSync(player, plotIndex, "PAY_PROCESSING")
+			return
+		end
 		if payload.usedQuickCopy == true then
 			EconomyService.sendToast(player, "error", "Nomor pelanggan perlu diketik langsung sesuai berkas warga.")
 			return
@@ -2905,8 +2953,22 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 			return
 		end
 		local cleanIdpel = string.gsub(payload.idpel, "%D", "")
-		if #cleanIdpel < 6 or #cleanIdpel > 18 then
-			EconomyService.sendToast(player, "error", "Nomor pelanggan atau rekening harus terdiri dari 6 sampai 18 angka.")
+		local customer, rt = CustomerService.getCounterCustomer(plotIndex, cIdx)
+		local counterWaiting = customer ~= nil and rt ~= nil and customer.state == "WAITING_INPUT"
+
+		local fmtOk, fmtCode, fmtCashierMsg, fmtCustLine = IdpelFormat.validateInput(prod.id, payload.idpel)
+		if not fmtOk then
+			cState.activeInquiry = nil
+			cState.inquiryIsWrongTarget = false
+			cState.inquiryError = {
+				code = fmtCode or "FORMAT_INVALID",
+				message = fmtCashierMsg or "Format nomor pelanggan belum sesuai. Periksa lagi catatan warga ya.",
+			}
+			EconomyService.sendToast(player, "warn", cState.inquiryError.message)
+			if counterWaiting and customer and typeof(fmtCustLine) == "string" and fmtCustLine ~= "" then
+				CustomerService.emitCustomerReaction(plotIndex, customer.id, "clarify_idpel", fmtCustLine)
+			end
+			pushPPOBStateSync(player, plotIndex, fmtCode or "FORMAT_INVALID")
 			return
 		end
 
@@ -2922,9 +2984,9 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 				EconomyService.sendToast(player, "error", "Pilih bank tujuan yang tersedia (BKH, BNU, BWS, atau BSM).")
 				return
 			end
-			local city = cleanSafeText(payload.transferCity or payload.city or "Kota Harapan", 40)
+			local city = cleanSafeText(payload.transferCity or payload.city or "Surabaya", 40)
 			if city == "" then
-				city = "Kota Harapan"
+				city = "Surabaya"
 			end
 			local berita = cleanSafeText(payload.transferBerita or payload.berita or "Transfer Loket", PPOBConfig.TransferBeritaMaxLen)
 			local rawAmt = payload.transferAmount
@@ -2952,15 +3014,16 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 			then payload.phoneOrderId
 			else nil
 
-		local customer, rt = CustomerService.getCounterCustomer(plotIndex, cIdx)
-		local counterWaiting = customer ~= nil and rt ~= nil and customer.state == "WAITING_INPUT"
-
 		-- Cek kecocokan terhadap pelanggan meja aktif (kecuali eksplisit source == "phone")
 		local matchedCounter = false
 		if reqSource ~= "phone" and counterWaiting and customer then
 			local targetIdpel = string.gsub(customer.order.idpel, "%D", "")
-			local targetProdId = PPOBConfig.resolveProductId(customer.order.serviceId) or "pln_prepaid"
-			if cleanIdpel == targetIdpel and prod.id == targetProdId then
+			local targetProdId = (rt and rt.ppobMeta and PPOBConfig.resolveProductId(rt.ppobMeta.productId))
+				or PPOBConfig.resolveProductId(customer.order.serviceId)
+				or "pln_prepaid"
+			local idMatches = (cleanIdpel == targetIdpel)
+				or (prod.id == "bpjs" and IdpelFormat.isBpjsVaMatch(cleanIdpel, targetIdpel))
+			if idMatches and prod.id == targetProdId then
 				matchedCounter = true
 			end
 		end
@@ -2998,6 +3061,7 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 				local custSvcAny: any = CustomerService
 				if overrides and typeof(overrides.adminReaction) == "string" then
 					if overrides.adminReaction == "walkout" and tierEval.tier == "kemahalan" then
+						customerTxStates[customer.id] = nil
 						if typeof(custSvcAny.walkoutCounterCustomer) == "function" then
 							custSvcAny.walkoutCounterCustomer(plotIndex, cIdx, PPOBConfig.AdminReaction.WalkoutLines[1], true)
 						else
@@ -3021,6 +3085,7 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 				elseif typeof(custSvcAny.evaluateAdminFeeReaction) == "function" then
 					local adminRes = custSvcAny.evaluateAdminFeeReaction(plotIndex, cIdx, tierEval.tier, loketAdmin, baseAdmin, true)
 					if adminRes and adminRes.walkedOut then
+						customerTxStates[customer.id] = nil
 						cState.activeInquiry = nil
 						cState.inquiryIsWrongTarget = false
 						cState.inquiryError = {
@@ -3085,13 +3150,6 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 				createdAt = os.clock(),
 			}
 			cState.inquiryIsWrongTarget = false
-			customer.idpelVerified = true
-			local custSvcAny2: any = CustomerService
-			if typeof(custSvcAny2.updateOrderTotalWithAdmin) == "function" then
-				custSvcAny2.updateOrderTotalWithAdmin(plotIndex, cIdx, nominalPokok, loketAdmin)
-			else
-				CustomerService.broadcastCustomer(plotIndex, customer.id)
-			end
 			EconomyService.markLearningMastered(player, "read_media")
 			AnalyticsService.logOnboardingStep(player, 3, "InputIdpelPertama", {
 				serviceId = prod.id,
@@ -3145,13 +3203,6 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 				createdAt = os.clock(),
 			}
 			cState.inquiryIsWrongTarget = false
-			customer.idpelVerified = true
-			local custSvcAny2: any = CustomerService
-			if typeof(custSvcAny2.updateOrderTotalWithAdmin) == "function" then
-				custSvcAny2.updateOrderTotalWithAdmin(plotIndex, cIdx, nominalPokok, loketAdmin)
-			else
-				CustomerService.broadcastCustomer(plotIndex, customer.id)
-			end
 			EconomyService.markLearningMastered(player, "read_media")
 			AnalyticsService.logOnboardingStep(player, 3, "InputIdpelPertama", {
 				serviceId = prod.id,
@@ -3172,6 +3223,39 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 			EconomyService.sendToast(player, "error", cState.inquiryError.message)
 			pushPPOBStateSync(player, plotIndex, "ERROR_NOT_FOUND")
 			return
+		end
+
+		if counterWaiting and customer and rt and rt.ppobMeta and typeof(rt.ppobMeta.ambiguousIndex) == "number" and rt.ppobMeta.clarified ~= true then
+			local targetIdpel = string.gsub(customer.order.idpel, "%D", "")
+			local targetProdId = (rt.ppobMeta and PPOBConfig.resolveProductId(rt.ppobMeta.productId))
+				or PPOBConfig.resolveProductId(customer.order.serviceId)
+				or "pln_prepaid"
+			local ambIdx = math.floor(rt.ppobMeta.ambiguousIndex)
+			local pairCh = tostring(rt.ppobMeta.ambiguousPair or "")
+			if prod.id == targetProdId and ambIdx >= 1 and ambIdx <= #targetIdpel and #pairCh == 1 then
+				local swappedIdpel = string.sub(targetIdpel, 1, ambIdx - 1) .. pairCh .. string.sub(targetIdpel, ambIdx + 1)
+				if cleanIdpel == swappedIdpel then
+					local realCh = string.sub(targetIdpel, ambIdx, ambIdx)
+					cState.activeInquiry = nil
+					cState.inquiryIsWrongTarget = false
+					cState.inquiryError = {
+						code = "ERROR_AMBIGUOUS_DIGIT",
+						message = string.format(
+							"Angka ke-%d di kertas coretan samar (mirip %s atau %s). Klik 'Lihat Berkas' lalu 'Tanya Pelanggan'!",
+							ambIdx,
+							realCh,
+							pairCh
+						),
+					}
+					EconomyService.sendToast(
+						player,
+						"warn",
+						"Angka coretan di kertas agak samar! Klik 'Lihat Berkas' lalu 'Tanya Pelanggan' dulu ya."
+					)
+					pushPPOBStateSync(player, plotIndex, "ERROR_AMBIGUOUS_DIGIT")
+					return
+				end
+			end
 		end
 
 		local wrongRoll = if overrides and isFiniteNumber(overrides.wrongIdpelRoll)
@@ -3237,6 +3321,11 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 
 	-- 9. Inquiry Kolektif Warga/RT (tab KOLEKTIF seperti video 04:11–05:06, maks 1x/hari/grup)
 	if action == "kolektif_inquiry" then
+		if cState.activeInquiry and cState.activeInquiry.status == "PROCESSING" then
+			EconomyService.sendToast(player, "warn", "Pembayaran sebelumnya sedang diproses, tunggu selesai dulu ya.")
+			pushPPOBStateSync(player, plotIndex, "PAY_PROCESSING")
+			return
+		end
 		local group = PPOBConfig.getKolektifGroup(payload.groupId)
 		if not group then
 			EconomyService.sendToast(player, "error", "Kelompok kolektif RT tidak ditemukan.")
@@ -3331,6 +3420,36 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 		if payload.inquiryId ~= nil and payload.inquiryId ~= inq.inquiryId then
 			EconomyService.sendToast(player, "warn", "Data tagihan berubah, silakan cek ulang.")
 			return
+		end
+		if inq.source == "kolektif" and inq.kolektifGroupId then
+			local dayIdx = getCurrentWorldDayIndex()
+			local settledMap = settledKolektifByPlayer[player]
+			if settledMap and settledMap[inq.kolektifGroupId] == dayIdx then
+				cState.activeInquiry = nil
+				cState.inquiryIsWrongTarget = false
+				EconomyService.sendToast(
+					player,
+					"info",
+					(inq.kolektifGroupName or "Kolektif RT") .. " sudah dilunasi hari ini! Tunggu besok pagi."
+				)
+				pushPPOBStateSync(player, plotIndex, "KOLEKTIF_ALREADY_SETTLED")
+				return
+			end
+			for tryC = 1, 3 do
+				if tryC ~= cIdx then
+					local otherState = getCounterPPOBState(plotIndex, tryC)
+					if
+						otherState.activeInquiry
+						and otherState.activeInquiry.status == "PROCESSING"
+						and otherState.activeInquiry.source == "kolektif"
+						and otherState.activeInquiry.kolektifGroupId == inq.kolektifGroupId
+					then
+						EconomyService.sendToast(player, "warn", "Pelunasan kolektif grup ini sedang diproses di meja lain.")
+						pushPPOBStateSync(player, plotIndex, "KOLEKTIF_PROCESSING")
+						return
+					end
+				end
+			end
 		end
 
 		-- Pengampunan cerita untuk kesalahan PERTAMA menekan BAYAR pada WRONG_TARGET (Rp0 potong deposit!)
@@ -3496,6 +3615,11 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 			txRecapSeq += 1
 			local txId = string.format("NB-%05d", txRecapSeq)
 			local netProfit = math.max(0, capturedInq.loketAdmin - capturedInq.baseAdmin)
+			local generatedToken20: string? = nil
+			if capturedInq.productId == "pln_prepaid" then
+				generatedToken20 = IdpelFormat.generatePlnToken20(txId .. "_" .. capturedInq.idpel .. "_" .. tostring(capturedInq.nominalPokok))
+				capturedInq.tokenCode = generatedToken20
+			end
 
 			EconomyService.recordDailyRecapEntry(player, {
 				txId = txId,
@@ -3516,6 +3640,9 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 			if capturedInq.source == "counter" then
 				local customer, rt = CustomerService.getCounterCustomer(plotIndex, cIdx)
 				if customer and rt and customer.id == capturedInq.customerId then
+					if generatedToken20 then
+						(customer.order :: any).tokenCode = generatedToken20
+					end
 					local txMeta = getOrCreateCustomerTx(customer.id)
 					txMeta.ppobPaid = true
 					txMeta.productId = capturedInq.productId
@@ -3545,6 +3672,7 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 					loketAdmin = capturedInq.loketAdmin,
 					totalCustomerPay = capturedInq.totalTagihan,
 					receiptRef = txId,
+					tokenCode = generatedToken20,
 				}
 				local phoneSvc = getPhoneOrderService()
 				if phoneSvc and typeof(phoneSvc.markOrderPaid) == "function" then
@@ -3568,6 +3696,7 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 					loketAdmin = capturedInq.loketAdmin,
 					totalCustomerPay = capturedInq.totalTagihan,
 					receiptRef = txId,
+					tokenCode = generatedToken20,
 				}
 				EconomyService.sendToast(
 					player,
@@ -3634,6 +3763,9 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 			loketName = if data then data.loketName else "",
 		})
 		task.delay(1.4, function()
+			if not player.Parent or PlotService.getPlayerPlotIndex(player) ~= plotIndex then
+				return
+			end
 			PlotService.setPrinterVisualState(plotIndex, cIdx, if cState.printerPowerOn then "ok" else "off")
 		end)
 		EconomyService.sendToast(player, "success", "Mencetak lembaran REKAP HARIAN LOKET di printer!")
@@ -3675,6 +3807,9 @@ local function handlePPOBAction(player: Player, arg1: any, arg2: any)
 			loketName = if data then data.loketName else "",
 		})
 		task.delay(1.2, function()
+			if not player.Parent or PlotService.getPlayerPlotIndex(player) ~= plotIndex then
+				return
+			end
 			PlotService.setPrinterVisualState(plotIndex, cIdx, if cState.printerPowerOn then "ok" else "off")
 		end)
 		EconomyService.sendToast(player, "success", "Mencetak ulang struk " .. chosen.customerName .. "!")
@@ -3714,10 +3849,12 @@ local function handleDepositAction(player: Player, arg1: any, arg2: any)
 	local rawChannel: any
 	local rawAmount: any
 	local rawSource: any = nil
+	local reqUseCoupon = false
 	if typeof(arg1) == "table" then
 		rawChannel = arg1.channel
 		rawAmount = arg1.amount
 		rawSource = arg1.source
+		reqUseCoupon = arg1.useCoupon == true
 	else
 		rawChannel = arg1
 		rawAmount = arg2
@@ -3802,9 +3939,15 @@ local function handleDepositAction(player: Player, arg1: any, arg2: any)
 
 	local now = os.clock()
 	local overrides = if RunService:IsStudio() then testForceOverrides[player] else nil
+	local usingBankCoupon = false
+	if reqUseCoupon and MonetizationService.consumeBankSkipCoupon(player) then
+		usingBankCoupon = true
+	elseif reqUseCoupon then
+		EconomyService.sendToast(player, "warn", "Kupon Jalur Cepat Bank sedang kosong.")
+	end
 
 	if channel == "atm" then
-		if now < atmErrorUntil then
+		if now < atmErrorUntil and not usingBankCoupon then
 			local rem = math.max(1, math.ceil(atmErrorUntil - now))
 			local msg = string.format(
 				"Mesin ATM sedang gangguan (%s). Uangmu aman, silakan setor lewat Teller di dalam bank.",
@@ -3826,7 +3969,9 @@ local function handleDepositAction(player: Player, arg1: any, arg2: any)
 		taskSeq += 1
 		local jobToken = taskSeq
 		activeDepositJobs[player] = jobToken
-		local dur = if overrides and isFiniteNumber(overrides.depositDurationSec)
+		local dur = if usingBankCoupon
+			then 0.45
+			elseif overrides and isFiniteNumber(overrides.depositDurationSec)
 			then math.max(0.05, overrides.depositDurationSec)
 			else cfg.AtmProcessSec
 
@@ -3857,7 +4002,9 @@ local function handleDepositAction(player: Player, arg1: any, arg2: any)
 				return
 			end
 
-			local errRoll = if overrides and isFiniteNumber(overrides.atmErrorRoll)
+			local errRoll = if usingBankCoupon
+				then 1.0
+				elseif overrides and isFiniteNumber(overrides.atmErrorRoll)
 				then overrides.atmErrorRoll
 				else rng:NextNumber()
 
@@ -3890,7 +4037,7 @@ local function handleDepositAction(player: Player, arg1: any, arg2: any)
 				return
 			end
 
-			local depOk, depErr, res = EconomyService.depositToNusaBayar(player, amount, sourceStr)
+			local depOk, depErr, res = EconomyService.depositToNusaBayar(player, amount, sourceStr, "atm")
 			if not depOk or not res then
 				fireDepositEvent(player, {
 					status = "REJECTED",
@@ -3902,11 +4049,21 @@ local function handleDepositAction(player: Player, arg1: any, arg2: any)
 			end
 
 			EconomyService.markLearningMastered(player, "low_deposit")
-			local okMsg = string.format("Setor ATM berhasil! Saldo deposit bertambah %s.", FormatUtil.formatRupiah(amount))
+			local okMsg = string.format(
+				"Setor ATM berhasil: Setor %s, admin bank %s, deposit bertambah %s (saldo %s -> %s).",
+				FormatUtil.formatRupiah(res.amount),
+				FormatUtil.formatRupiah(res.adminFee),
+				FormatUtil.formatRupiah(res.netDeposit),
+				FormatUtil.formatRupiah(res.previousDepositBalance),
+				FormatUtil.formatRupiah(res.newDepositBalance)
+			)
 			fireDepositEvent(player, {
 				status = "SUCCESS",
 				channel = "atm",
-				amount = amount,
+				amount = res.amount,
+				adminFee = res.adminFee,
+				netDeposit = res.netDeposit,
+				previousDepositBalance = res.previousDepositBalance,
 				message = okMsg,
 				newDepositBalance = res.newDepositBalance,
 				newKasSetor = res.newKasSetor,
@@ -3930,15 +4087,18 @@ local function handleDepositAction(player: Player, arg1: any, arg2: any)
 		else rng:NextNumber()
 	local queueAhead = 0
 	local dur = cfg.TellerNoQueueSec
-	if qRoll < cfg.TellerQueueChance then
+	if usingBankCoupon then
+		queueAhead = 0
+		dur = 0.45
+	elseif qRoll < cfg.TellerQueueChance then
 		if overrides and isFiniteWholeNumber(overrides.tellerQueueAhead) then
-			queueAhead = math.clamp(overrides.tellerQueueAhead, 1, 3)
+			queueAhead = math.clamp(overrides.tellerQueueAhead, 1, 4)
 		else
 			queueAhead = rng:NextInteger(cfg.TellerQueueMinAhead, cfg.TellerQueueMaxAhead)
 		end
 		dur = queueAhead * cfg.TellerSecPerAhead
 	end
-	if overrides and isFiniteNumber(overrides.depositDurationSec) then
+	if not usingBankCoupon and overrides and isFiniteNumber(overrides.depositDurationSec) then
 		dur = math.max(0.05, overrides.depositDurationSec)
 	end
 
@@ -3976,7 +4136,7 @@ local function handleDepositAction(player: Player, arg1: any, arg2: any)
 			return
 		end
 
-		local depOk, depErr, res = EconomyService.depositToNusaBayar(player, amount, sourceStr)
+		local depOk, depErr, res = EconomyService.depositToNusaBayar(player, amount, sourceStr, "teller")
 		if not depOk or not res then
 			fireDepositEvent(player, {
 				status = "REJECTED",
@@ -3988,11 +4148,21 @@ local function handleDepositAction(player: Player, arg1: any, arg2: any)
 		end
 
 		EconomyService.markLearningMastered(player, "low_deposit")
-		local okMsg = string.format("Setor tunai di Teller berhasil! Saldo deposit bertambah %s tanpa potongan.", FormatUtil.formatRupiah(amount))
+		local okMsg = string.format(
+			"Setor Teller berhasil: Setor %s, admin bank %s (gratis), deposit bertambah %s (saldo %s -> %s).",
+			FormatUtil.formatRupiah(res.amount),
+			FormatUtil.formatRupiah(res.adminFee),
+			FormatUtil.formatRupiah(res.netDeposit),
+			FormatUtil.formatRupiah(res.previousDepositBalance),
+			FormatUtil.formatRupiah(res.newDepositBalance)
+		)
 		fireDepositEvent(player, {
 			status = "SUCCESS",
 			channel = "teller",
-			amount = amount,
+			amount = res.amount,
+			adminFee = res.adminFee,
+			netDeposit = res.netDeposit,
+			previousDepositBalance = res.previousDepositBalance,
 			queueAhead = 0,
 			message = okMsg,
 			newDepositBalance = res.newDepositBalance,
@@ -4313,6 +4483,7 @@ function TransactionService.init(remotes: Folder)
 		if resolvedPlot then
 			clearPlotActiveTasks(resolvedPlot)
 			clearPlotPPOBHardware(resolvedPlot)
+			clearPlotCustomerTxStates(resolvedPlot)
 			DisruptionService.clearAllDisruptions(resolvedPlot)
 			CustomerService.clearPlotCustomers(resolvedPlot, 1.2)
 			for cIdx = 1, 3 do

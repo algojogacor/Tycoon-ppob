@@ -220,7 +220,7 @@ PPOBConfig.Products = {
 		fairMax = 5000,
 		priceyMax = 6500,
 		idpelLength = 11,
-		idpelPrefix = "321",
+		idpelPrefix = "54101",
 		unitLabel = "Token",
 		decoyAmounts = { 20000, 50000, 100000 },
 		legacyServiceId = "token_listrik",
@@ -239,17 +239,17 @@ PPOBConfig.Products = {
 		fairMax = 5500,
 		priceyMax = 7500,
 		idpelLength = 12,
-		idpelPrefix = "521",
+		idpelPrefix = "54101",
 		unitLabel = "Bulan",
 		decoyAmounts = { 48000, 65000, 85000, 112000 },
 		legacyServiceId = "tagihan_pln",
 	},
 	pdam_kota = {
 		id = "pdam_kota",
-		displayName = "PDAM Kota",
-		shortLabel = "PDAM KOTA",
+		displayName = "PDAM Kota Surabaya",
+		shortLabel = "PDAM SBY",
 		category = "Air (PDAM)",
-		searchKeywords = "pdam kota air bersih ledeng pam",
+		searchKeywords = "pdam kota surabaya air bersih ledeng pam surya sembada",
 		baseAdmin = 2000,
 		defaultAdmin = 5000,
 		minAdmin = 2000,
@@ -257,18 +257,18 @@ PPOBConfig.Products = {
 		cheapMax = 3500,
 		fairMax = 5500,
 		priceyMax = 7500,
-		idpelLength = 10,
-		idpelPrefix = "770",
+		idpelLength = 8,
+		idpelPrefix = "01",
 		unitLabel = "Bulan",
 		decoyAmounts = { 38000, 55000, 72000, 95000 },
 		legacyServiceId = "pdam",
 	},
 	pdam_kab = {
 		id = "pdam_kab",
-		displayName = "PDAM Kabupaten",
-		shortLabel = "PDAM KAB",
+		displayName = "PDAM Kab. Malang",
+		shortLabel = "PDAM MLG",
 		category = "Air (PDAM)",
-		searchKeywords = "pdam kabupaten desa air bersih ledeng",
+		searchKeywords = "pdam kabupaten malang kanjuruhan desa air bersih ledeng",
 		baseAdmin = 2000,
 		defaultAdmin = 5000,
 		minAdmin = 2000,
@@ -276,8 +276,8 @@ PPOBConfig.Products = {
 		cheapMax = 3500,
 		fairMax = 5500,
 		priceyMax = 7500,
-		idpelLength = 10,
-		idpelPrefix = "771",
+		idpelLength = 7,
+		idpelPrefix = "04",
 		unitLabel = "Bulan",
 		decoyAmounts = { 32000, 46000, 64000, 82000 },
 		legacyServiceId = "pdam_kab",
@@ -303,10 +303,10 @@ PPOBConfig.Products = {
 	},
 	wifi = {
 		id = "wifi",
-		displayName = "Internet & WiFi Rumah",
-		shortLabel = "WIFI",
+		displayName = "Internet & WiFi (IndiRumah)",
+		shortLabel = "INDIRUMAH",
 		category = "Internet & TV",
-		searchKeywords = "wifi internet rumah fiber broadband tagihan net",
+		searchKeywords = "wifi internet rumah indirumah fiber broadband tagihan net",
 		baseAdmin = 2500,
 		defaultAdmin = 6000,
 		minAdmin = 3000,
@@ -325,7 +325,7 @@ PPOBConfig.Products = {
 		displayName = "Pulsa & Paket Data",
 		shortLabel = "PULSA",
 		category = "Pulsa & Data",
-		searchKeywords = "pulsa paket data kuota hp seluler",
+		searchKeywords = "pulsa paket data kuota hp seluler telkomsip indosatya xlink trisel smartpren aksis",
 		baseAdmin = 1000,
 		defaultAdmin = 3000,
 		minAdmin = 1000,
@@ -334,7 +334,7 @@ PPOBConfig.Products = {
 		fairMax = 4000,
 		priceyMax = 5500,
 		idpelLength = 12,
-		idpelPrefix = "081",
+		idpelPrefix = "0812",
 		unitLabel = "Paket",
 		decoyAmounts = { 10000, 20000, 25000, 50000 },
 		legacyServiceId = "pulsa",
@@ -373,7 +373,7 @@ PPOBConfig.Products = {
 		fairMax = 6500,
 		priceyMax = 8500,
 		idpelLength = 12,
-		idpelPrefix = "532",
+		idpelPrefix = "54101",
 		unitLabel = "Tagihan",
 		decoyAmounts = { 35000, 48000, 62000 },
 		isCollective = true,
@@ -400,10 +400,10 @@ PPOBConfig.Products = {
 	},
 	pbb = {
 		id = "pbb",
-		displayName = "PBB Kabupaten",
+		displayName = "PBB Kab. Malang",
 		shortLabel = "PBB",
 		category = "Pajak Daerah",
-		searchKeywords = "pbb pajak bumi bangunan kabupaten daerah",
+		searchKeywords = "pbb pajak bumi bangunan kabupaten malang daerah",
 		baseAdmin = 2500,
 		defaultAdmin = 6000,
 		minAdmin = 3000,
@@ -412,7 +412,7 @@ PPOBConfig.Products = {
 		fairMax = 6500,
 		priceyMax = 8500,
 		idpelLength = 14,
-		idpelPrefix = "320",
+		idpelPrefix = "3507",
 		unitLabel = "SPPT",
 		decoyAmounts = { 45000, 65000, 90000 },
 		legacyServiceId = "pbb",
@@ -431,7 +431,7 @@ PPOBConfig.Products = {
 		fairMax = 5000,
 		priceyMax = 6500,
 		idpelLength = 12,
-		idpelPrefix = "089",
+		idpelPrefix = "0812",
 		unitLabel = "Top-Up",
 		decoyAmounts = { 20000, 30000, 50000, 100000 },
 		legacyServiceId = "topup_ewallet",
@@ -538,6 +538,8 @@ PPOBConfig.Deposit = {
 	MinAmount = 10000,
 	MaxAmount = 50000000,
 	StepAmount = 1000,
+	AtmAdminFee = 6000, -- biaya admin bank per setor lewat mesin ATM
+	TellerAdminFee = 0, -- gratis biaya admin lewat Meja Teller
 	MaxDistanceStuds = 24,
 	MaxQueueDistanceStuds = 32,
 	AtmProcessSec = 2.0,
@@ -546,10 +548,10 @@ PPOBConfig.Deposit = {
 	AtmErrorCode = "E-91",
 	AtmFallbackPosition = Vector3.new(64.2, 0.65, 78.6),
 	TellerFallbackPosition = Vector3.new(52.0, 2.85, 76.0),
-	TellerQueueChance = 0.65, -- ~65% antre 1-3 nasabah (4-12 dtk nyata)
-	TellerQueueMinAhead = 1,
-	TellerQueueMaxAhead = 3,
-	TellerSecPerAhead = 4.0,
+	TellerQueueChance = 0.95, -- ~95% antre 2-4 nasabah (7-14 dtk nyata, beda jelas dari ATM instan)
+	TellerQueueMinAhead = 2,
+	TellerQueueMaxAhead = 4,
+	TellerSecPerAhead = 3.5,
 	TellerNoQueueSec = 1.8,
 }
 
@@ -561,10 +563,10 @@ PPOBConfig.KolektifGroups = {
 		collectorName = "Ibu Mamih (Pengepul RT 01)",
 		rtLabel = "RT 01 / RW 02",
 		items = {
-			{ idpel = "532310459022", customerName = "IBU RUQOYAH", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 32000 },
-			{ idpel = "532310543347", customerName = "BPK. ENENG KOSIM", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 55000 },
-			{ idpel = "532313944285", customerName = "BPK. MAMAN", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 45000 },
-			{ idpel = "532314005746", customerName = "IBU ENOK NURKAMILAH", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 48000 },
+			{ idpel = "541010459022", customerName = "IBU RUQOYAH", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 32000 },
+			{ idpel = "541010543347", customerName = "BPK. ENENG KOSIM", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 55000 },
+			{ idpel = "541013944285", customerName = "BPK. MAMAN", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 45000 },
+			{ idpel = "541014005746", customerName = "IBU ENOK NURKAMILAH", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 48000 },
 		},
 	},
 	{
@@ -573,10 +575,10 @@ PPOBConfig.KolektifGroups = {
 		collectorName = "Pak Dadan (Ketua RT 02)",
 		rtLabel = "RT 02 / RW 02",
 		items = {
-			{ idpel = "532310548584", customerName = "IBU MUTMAINNAH", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 68000 },
-			{ idpel = "532310519876", customerName = "IBU ROKAYAH", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 41000 },
-			{ idpel = "770412008812", customerName = "BPK. ADE SUPARMAN", productId = "pdam_kota", period = "DES/2026", nominalPokok = 36000 },
-			{ idpel = "770412009944", customerName = "IBU IMAS SITI", productId = "pdam_kota", period = "DES/2026", nominalPokok = 42000 },
+			{ idpel = "541020548584", customerName = "IBU MUTMAINNAH", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 68000 },
+			{ idpel = "541020519876", customerName = "IBU ROKAYAH", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 41000 },
+			{ idpel = "4986601", customerName = "BPK. ADE SUPARMAN", productId = "pdam_kota", period = "DES/2026", nominalPokok = 36000 },
+			{ idpel = "4986619", customerName = "IBU IMAS SITI", productId = "pdam_kota", period = "DES/2026", nominalPokok = 42000 },
 		},
 	},
 	{
@@ -585,9 +587,9 @@ PPOBConfig.KolektifGroups = {
 		collectorName = "Ibu Yanti (Koordinator RT 03)",
 		rtLabel = "RT 03 / RW 02",
 		items = {
-			{ idpel = "532318802114", customerName = "BPK. UJANG SAEPUL", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 52000 },
-			{ idpel = "532318802290", customerName = "IBU NENGSIH", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 39000 },
-			{ idpel = "771005412018", customerName = "BPK. KARMAN", productId = "pdam_kab", period = "DES/2026", nominalPokok = 34000 },
+			{ idpel = "542018802114", customerName = "BPK. UJANG SAEPUL", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 52000 },
+			{ idpel = "542018802290", customerName = "IBU NENGSIH", productId = "pln_postpaid", period = "DES/2026", nominalPokok = 39000 },
+			{ idpel = "0412839", customerName = "BPK. KARMAN", productId = "pdam_kab", period = "DES/2026", nominalPokok = 34000 },
 		},
 	},
 } :: { KolektifGroup }
@@ -595,15 +597,15 @@ PPOBConfig.KolektifGroups = {
 PPOBConfig.NaturalProductLabels = {
 	pln_prepaid = "Token Listrik",
 	pln_postpaid = "Tagihan Listrik",
-	pdam_kota = "Air PDAM Kota",
-	pdam_kab = "Air PDAM Kab.",
+	pdam_kota = "Air PDAM Surabaya",
+	pdam_kab = "Air PDAM Kab. Malang",
 	bpjs = "Iuran BPJS",
-	wifi = "WiFi Rumah",
+	wifi = "WiFi IndiRumah",
 	pulsa = "Pulsa HP",
 	transfer_bank = "Transfer Bank",
 	kolektif = "Tagihan Kolektif RT",
 	cicilan = "Cicilan Kendaraan",
-	pbb = "Pajak PBB",
+	pbb = "Pajak PBB Kab. Malang",
 	topup_ewallet = "Isi Dompet Digital",
 } :: { [string]: string }
 
@@ -677,11 +679,16 @@ function PPOBConfig.clampAdminFee(productId: string, rawFee: number): number
 	return math.clamp(rounded, prod.minAdmin, prod.maxAdmin)
 end
 
-function PPOBConfig.evaluateAdminFee(productId: string, loketAdmin: number): AdminTierEval
+function PPOBConfig.evaluateAdminFee(productId: string, loketAdmin: number, bonusFairCeiling: number?): AdminTierEval
 	local prod = PPOBConfig.getProduct(productId) or PPOBConfig.Products.pln_prepaid
 	local fee = PPOBConfig.clampAdminFee(prod.id, loketAdmin)
 	local margin = math.max(0, fee - prod.baseAdmin)
 	local react = PPOBConfig.AdminReaction
+	local extraFair = if typeof(bonusFairCeiling) == "number" and bonusFairCeiling > 0
+		then math.floor(bonusFairCeiling)
+		else 0
+	local effFairMax = prod.fairMax + extraFair
+	local effPriceyMax = prod.priceyMax + extraFair
 
 	if fee <= prod.cheapMax then
 		return {
@@ -696,7 +703,7 @@ function PPOBConfig.evaluateAdminFee(productId: string, loketAdmin: number): Adm
 			repPenalty = 0,
 			tipMult = react.MurahTipMult,
 		}
-	elseif fee <= prod.fairMax then
+	elseif fee <= effFairMax then
 		return {
 			tier = "wajar",
 			label = "Wajar",
@@ -709,7 +716,7 @@ function PPOBConfig.evaluateAdminFee(productId: string, loketAdmin: number): Adm
 			repPenalty = 0,
 			tipMult = react.WajarTipMult,
 		}
-	elseif fee <= prod.priceyMax then
+	elseif fee <= effPriceyMax then
 		return {
 			tier = "agak_mahal",
 			label = "Agak Mahal",

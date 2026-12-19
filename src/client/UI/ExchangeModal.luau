@@ -50,7 +50,7 @@ local FALLBACK_POINTS: { [string]: PointSpec } = {
 		description = "Seberang bundaran. Pas buat pecah Rp50k / Rp100k ke 5k, 10k, 20k.",
 		allowedReceive = { 5000, 10000, 20000 },
 		maxValuePerVisit = 200000,
-		fee = 0,
+		fee = 500,
 		cooldownSec = 10,
 		minPlotExpand = 0,
 	},
@@ -60,7 +60,7 @@ local FALLBACK_POINTS: { [string]: PointSpec } = {
 		description = "Jalan utama. Stok pecahan besar untuk loket ramai.",
 		allowedReceive = { 5000, 10000, 20000, 50000 },
 		maxValuePerVisit = 500000,
-		fee = 0,
+		fee = 1000,
 		cooldownSec = 5,
 		minPlotExpand = 0,
 	},
@@ -206,6 +206,13 @@ local function computeBatchNotesAndValue(point: PointSpec, denom: number): (numb
 	return defaultNotes, defaultNotes * denom
 end
 
+local function computeMaxBatches(point: PointSpec, denom: number): number
+	local _, valuePerBatch = computeBatchNotesAndValue(point, denom)
+	local maxBatchesByLimit = math.max(1, math.floor(point.maxValuePerVisit / math.max(1000, valuePerBatch)))
+	local cfgCap = if point.maxBatches and point.maxBatches >= 1 then math.floor(point.maxBatches) else maxBatchesByLimit
+	return math.max(1, math.min(maxBatchesByLimit, cfgCap))
+end
+
 local function cleanExchangeCopy(raw: string): string
 	local s = string.gsub(raw, "—", "-")
 	s = string.gsub(s, "–", "-")
@@ -245,16 +252,27 @@ local function refreshUI()
 		selectedDenom = point.allowedReceive[1] or 5000
 	end
 
+	local isNarrow = cardFrame ~= nil and cardFrame.Size.X.Offset < 480
 	local isBankPoint = (activePointId == "pos_bank_lokal")
 	if switchDepositBtn then
 		switchDepositBtn.Visible = isBankPoint
+		if isNarrow then
+			switchDepositBtn.Size = UDim2.fromOffset(112, 40)
+			switchDepositBtn.Text = "Setor Bank"
+			switchDepositBtn.Position = UDim2.new(1, -58, 0.5, 0)
+		else
+			switchDepositBtn.Size = UDim2.fromOffset(146, 44)
+			switchDepositBtn.Text = "Setor Deposit"
+			switchDepositBtn.Position = UDim2.new(1, -60, 0.5, 0)
+		end
 	end
+	local headerRightReserve = if isBankPoint then (if isNarrow then -178 else -222) else -72
 	if headerTitleLabel then
-		headerTitleLabel.Size = UDim2.new(1, if isBankPoint then -222 else -72, 0, 23)
+		headerTitleLabel.Size = UDim2.new(1, headerRightReserve, 0, 23)
 		headerTitleLabel.Text = "TUKAR PECAHAN - " .. string.upper(cleanExchangeCopy(point.displayName))
 	end
 	if headerSubLabel then
-		headerSubLabel.Size = UDim2.new(1, if isBankPoint then -222 else -72, 0, 19)
+		headerSubLabel.Size = UDim2.new(1, headerRightReserve, 0, 19)
 		headerSubLabel.Text = cleanExchangeCopy(point.description)
 	end
 	if metaInfoLabel then
@@ -278,7 +296,7 @@ local function refreshUI()
 			local qty = stock[key] or 0
 			local chip = Instance.new("Frame")
 			chip.Name = "StockChip_" .. key
-			chip.Size = UDim2.new(0.135, 0, 1, 0)
+			chip.Size = if isNarrow then UDim2.fromOffset(72, 28) else UDim2.fromOffset(96, 30)
 			chip.BackgroundColor3 = if qty <= 2 and val <= 10000 then Theme.Colors.DangerSoft else Theme.Colors.SurfaceWhite
 			chip.BorderSizePixel = 0
 			chip.LayoutOrder = idx
@@ -294,15 +312,15 @@ local function refreshUI()
 			lbl.TextColor3 = if qty <= 2 and val <= 10000 then Theme.Colors.Danger else Theme.Colors.TextMain
 			lbl.Font = Theme.Fonts.Heading
 			lbl.TextSize = 13
+			lbl.TextTruncate = Enum.TextTruncate.AtEnd
 			lbl.Parent = chip
+			Theme.addPadding(lbl, 0, 0, 4, 4)
 		end
 	end
 
 	-- 2. Refresh pilihan pecahan yang ditawarkan titik tukar ini
 	local notesPerBatch, valuePerBatch = computeBatchNotesAndValue(point, selectedDenom)
-	local maxBatchesByLimit = math.max(1, math.floor(point.maxValuePerVisit / math.max(1000, valuePerBatch)))
-	local cfgCap = if point.maxBatches and point.maxBatches >= 1 then math.floor(point.maxBatches) else maxBatchesByLimit
-	local maxBatches = math.clamp(math.min(maxBatchesByLimit, cfgCap), 1, 15)
+	local maxBatches = computeMaxBatches(point, selectedDenom)
 	selectedBatch = math.clamp(selectedBatch, 1, maxBatches)
 
 	if denomGridHolder then
@@ -315,8 +333,13 @@ local function refreshUI()
 		local countDenoms = #point.allowedReceive
 		local grid = denomGridHolder:FindFirstChildOfClass("UIGridLayout")
 		if grid then
-			local cellW = math.clamp((1 - (countDenoms - 1) * 0.015) / math.max(1, countDenoms), 0.145, 0.31)
-			grid.CellSize = UDim2.new(cellW, 0, 1, 0)
+			local cols = if isNarrow
+				then (if countDenoms <= 2 then math.max(1, countDenoms) elseif countDenoms == 4 then 2 else 3)
+				else math.clamp(countDenoms, 1, 6)
+			local padX = 8
+			grid.FillDirectionMaxCells = cols
+			grid.CellPadding = UDim2.fromOffset(padX, 8)
+			grid.CellSize = UDim2.new(1 / cols, -math.ceil(padX * (cols - 1) / cols) - 1, 0, 96)
 		end
 
 		for idx, denomVal in ipairs(point.allowedReceive) do
@@ -344,12 +367,13 @@ local function refreshUI()
 			Theme.addPadding(btn, 7, 7, 6, 6)
 
 			local shortLbl = Instance.new("TextLabel")
-			shortLbl.Size = UDim2.new(0.65, 0, 0, 24)
+			shortLbl.Size = UDim2.new(1, if isPicked then -32 else 0, 0, 24)
 			shortLbl.BackgroundTransparency = 1
 			shortLbl.Text = DenominationsConfig.Labels[key] or key
 			shortLbl.TextColor3 = Theme.Colors.TextInverse
 			shortLbl.Font = Theme.Fonts.Heading
-			shortLbl.TextSize = if countDenoms > 4 then 17 else 20
+			shortLbl.TextSize = if isNarrow then 16 elseif countDenoms > 4 then 17 else 20
+			shortLbl.TextTruncate = Enum.TextTruncate.AtEnd
 			shortLbl.TextXAlignment = Enum.TextXAlignment.Left
 			shortLbl.Parent = btn
 
@@ -399,10 +423,10 @@ local function refreshUI()
 		end
 	end
 
-	-- 3. Ringkasan jumlah tukar & validasi lokal
+	-- 3. Ringkasan jumlah tukar & validasi lokal (biaya admin flat 1x per kunjungan sesuai EconomyService)
 	local totalNotes = notesPerBatch * selectedBatch
 	local totalValue = valuePerBatch * selectedBatch
-	local totalFee = point.fee * selectedBatch
+	local totalFee = point.fee
 	local largerAvail = computeAvailableLargerValue(stock, selectedDenom)
 	local hasFundsForFee = state.cash >= totalFee
 
@@ -431,10 +455,25 @@ local function refreshUI()
 		elseif not hasFundsForFee then
 			lockBanner.Visible = true
 			lockBannerLabel.Text = "Uang di kas belum cukup untuk membayar potongan jasa penukaran."
-		elseif largerAvail < valuePerBatch and state.cash < valuePerBatch then
+		elseif largerAvail < selectedDenom then
 			lockBanner.Visible = true
-			lockBannerLabel.Text =
-				"Catatan: Lembaran besar di laci tipis, penukaran akan memakai uang tunai di tanganmu."
+			lockBannerLabel.Text = string.format(
+				"Uang pecahan besar (>%s) di laci kas kosong. Penukaran memakai isi laci kas 1:1 (uang di tangan hanya untuk potongan jasa).",
+				FormatUtil.formatRupiah(selectedDenom)
+			)
+		elseif largerAvail < totalValue then
+			lockBanner.Visible = true
+			lockBannerLabel.Text = if selectedBatch == 1
+				then string.format(
+					"Info: Uang besar di laci (%s) kurang dari 1 paket penuh, penukaran akan memecah 1:1 sesuai stok laci yang ada.",
+					FormatUtil.formatRupiah(largerAvail)
+				)
+				else string.format(
+					"Stok uang besar di laci (%s) kurang untuk %d paket (%s). Kurangi jumlah paket atau layani pelanggan dulu.",
+					FormatUtil.formatRupiah(largerAvail),
+					selectedBatch,
+					FormatUtil.formatRupiah(totalValue)
+				)
 		else
 			lockBanner.Visible = false
 		end
@@ -445,6 +484,7 @@ local function refreshUI()
 		confirmBtn.Active = enabled
 		confirmBtn.BackgroundColor3 = if enabled then Theme.Colors.Primary else Theme.Colors.SurfaceSubtle
 		confirmBtn.TextColor3 = if enabled then Theme.Colors.TextInverse else Theme.Colors.TextMuted
+		confirmBtn.TextSize = if isNarrow then 14 else 15
 		confirmBtn.Text = if isLocked
 			then "PERLUAS RUKO DULU"
 			else string.format(
@@ -622,68 +662,89 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	body.Parent = card
 	Theme.scrollBody(body, 384)
 
+	local bodyScroller = card:FindFirstChild("Isi")
+	if bodyScroller and bodyScroller:IsA("ScrollingFrame") then
+		bodyScroller.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		bodyScroller.CanvasSize = UDim2.fromOffset(0, 0)
+		Theme.addPadding(bodyScroller, 0, 6, 0, 0)
+	end
+	body.Size = UDim2.new(1, -12, 0, 0)
+	body.AutomaticSize = Enum.AutomaticSize.Y
+
+	local bodyLayout = Instance.new("UIListLayout")
+	bodyLayout.FillDirection = Enum.FillDirection.Vertical
+	bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	bodyLayout.Padding = UDim.new(0, 6)
+	bodyLayout.Parent = body
+
 	-- Meta info bar (admin fee, limit, cooldown)
 	local metaLbl = Instance.new("TextLabel")
-	metaLbl.Size = UDim2.new(1, 0, 0, 20)
+	metaLbl.Size = UDim2.new(1, 0, 0, 0)
+	metaLbl.AutomaticSize = Enum.AutomaticSize.Y
 	metaLbl.BackgroundTransparency = 1
 	metaLbl.AutoLocalize = false
 	metaLbl.Text = "Potongan Jasa: Tanpa Potongan   •   Batas Sekali Tukar: Rp50.000"
 	metaLbl.TextColor3 = Theme.Colors.GoldText
 	metaLbl.Font = Theme.Fonts.SemiBold
 	metaLbl.TextSize = 13
+	metaLbl.TextWrapped = true
 	metaLbl.TextXAlignment = Enum.TextXAlignment.Left
+	metaLbl.LayoutOrder = 1
 	metaLbl.Parent = body
 	metaInfoLabel = metaLbl
 
 	-- Ringkasan stok laci pemain saat ini
 	local stockCap = Instance.new("TextLabel")
 	stockCap.Size = UDim2.new(1, 0, 0, 17)
-	stockCap.Position = UDim2.new(0, 0, 0, 23)
 	stockCap.BackgroundTransparency = 1
 	stockCap.Text = "STOK LACI KAS KAMU SAAT INI:"
 	stockCap.TextColor3 = Theme.Colors.TextMuted
 	stockCap.Font = Theme.Fonts.Heading
 	stockCap.TextSize = 12
 	stockCap.TextXAlignment = Enum.TextXAlignment.Left
+	stockCap.LayoutOrder = 2
 	stockCap.Parent = body
 
 	local summaryRow = Instance.new("Frame")
 	summaryRow.Name = "DrawerStockStrip"
-	summaryRow.Size = UDim2.new(1, 0, 0, 32)
-	summaryRow.Position = UDim2.new(0, 0, 0, 42)
+	summaryRow.Size = UDim2.new(1, 0, 0, 0)
+	summaryRow.AutomaticSize = Enum.AutomaticSize.Y
 	summaryRow.BackgroundTransparency = 1
+	summaryRow.LayoutOrder = 3
 	summaryRow.Parent = body
 	drawerSummaryRow = summaryRow
 
 	local sumLayout = Instance.new("UIListLayout")
 	sumLayout.FillDirection = Enum.FillDirection.Horizontal
-	sumLayout.Padding = UDim.new(0.009, 0)
+	sumLayout.Wraps = true
+	sumLayout.Padding = UDim.new(0, 6)
 	sumLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	sumLayout.Parent = summaryRow
 
 	-- 1. Pilih pecahan yang ditawarkan
 	local offerCap = Instance.new("TextLabel")
 	offerCap.Size = UDim2.new(1, 0, 0, 18)
-	offerCap.Position = UDim2.new(0, 0, 0, 80)
 	offerCap.BackgroundTransparency = 1
 	offerCap.Text = "1. PILIH PECAHAN YANG INGIN DITERIMA:"
 	offerCap.TextColor3 = Theme.Colors.TextMain
 	offerCap.Font = Theme.Fonts.Heading
 	offerCap.TextSize = 12
 	offerCap.TextXAlignment = Enum.TextXAlignment.Left
+	offerCap.LayoutOrder = 4
 	offerCap.Parent = body
 
 	local offerGrid = Instance.new("Frame")
 	offerGrid.Name = "OfferedDenomsGrid"
-	offerGrid.Size = UDim2.new(1, 0, 0, 108)
-	offerGrid.Position = UDim2.new(0, 0, 0, 100)
+	offerGrid.Size = UDim2.new(1, 0, 0, 0)
+	offerGrid.AutomaticSize = Enum.AutomaticSize.Y
 	offerGrid.BackgroundTransparency = 1
+	offerGrid.LayoutOrder = 5
 	offerGrid.Parent = body
 	denomGridHolder = offerGrid
 
 	local gridLayout = Instance.new("UIGridLayout")
-	gridLayout.CellSize = UDim2.new(0.238, 0, 1, 0)
-	gridLayout.CellPadding = UDim2.new(0.015, 0, 0, 0)
+	gridLayout.CellSize = UDim2.new(0.238, 0, 0, 96)
+	gridLayout.CellPadding = UDim2.fromOffset(8, 8)
 	gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	gridLayout.Parent = offerGrid
 
@@ -691,13 +752,13 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	local batchRow = Instance.new("Frame")
 	batchRow.Name = "BatchStepperRow"
 	batchRow.Size = UDim2.new(1, 0, 0, 48)
-	batchRow.Position = UDim2.new(0, 0, 0, 216)
 	batchRow.BackgroundColor3 = Theme.Colors.SurfaceWhite
 	batchRow.BorderSizePixel = 0
+	batchRow.LayoutOrder = 6
 	batchRow.Parent = body
 	Theme.addCorner(batchRow, 10)
 	Theme.addStroke(batchRow, Theme.Colors.Border, 1.4)
-	Theme.addPadding(batchRow, 0, 0, 8, 5)
+	local batchPad = Theme.addPadding(batchRow, 0, 0, 8, 5)
 
 	local batchTitle = Instance.new("TextLabel")
 	batchTitle.Size = UDim2.new(0, 102, 1, 0)
@@ -751,11 +812,15 @@ function ExchangeModal.init(parentGui: ScreenGui)
 		Parent = batchRow,
 	})
 	plusBtn.Activated:Connect(function()
-		selectedBatch = math.min(10, selectedBatch + 1)
+		local limit = if activePointId
+			then computeMaxBatches(resolvePointSpec(activePointId), selectedDenom)
+			else 15
+		selectedBatch = math.min(limit, selectedBatch + 1)
 		refreshUI()
 	end)
 
-	-- Quick preset 1x / 2x / 5x di kanan stepper
+	-- Quick preset 1x / 2x / 5x di kanan stepper (di bawah 480px menumpuk rapi ke baris ke-2)
+	local presetBatchBtns: { { idx: number, btn: TextButton } } = {}
 	for pIdx, mult in ipairs({ 1, 2, 5 }) do
 		local qBtn = Theme.createButton({
 			Name = "PresetBatch_" .. tostring(mult),
@@ -774,40 +839,44 @@ function ExchangeModal.init(parentGui: ScreenGui)
 			selectedBatch = mult
 			refreshUI()
 		end)
+		table.insert(presetBatchBtns, { idx = pIdx, btn = qBtn })
 	end
 
 	-- Preview hasil tukar
 	local prevLbl = Instance.new("TextLabel")
 	prevLbl.Name = "ExchangePreview"
-	prevLbl.Size = UDim2.new(1, 0, 0, 24)
-	prevLbl.Position = UDim2.new(0, 0, 0, 270)
+	prevLbl.Size = UDim2.new(1, 0, 0, 0)
+	prevLbl.AutomaticSize = Enum.AutomaticSize.Y
 	prevLbl.BackgroundTransparency = 1
 	prevLbl.AutoLocalize = false
 	prevLbl.Text = "Terima: 4 x Rp5.000 = Rp20.000 | Tanpa potongan jasa"
 	prevLbl.TextColor3 = Theme.Colors.PrimaryDark
 	prevLbl.Font = Theme.Fonts.SemiBold
 	prevLbl.TextSize = 14
-	prevLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	prevLbl.TextWrapped = true
 	prevLbl.TextXAlignment = Enum.TextXAlignment.Left
+	prevLbl.LayoutOrder = 7
 	prevLbl.Parent = body
 	previewSummaryLabel = prevLbl
 
 	-- Lock/Warning banner opsional
 	local warnFrame = Instance.new("Frame")
 	warnFrame.Name = "ExchangeWarnBanner"
-	warnFrame.Size = UDim2.new(1, 0, 0, 32)
-	warnFrame.Position = UDim2.new(0, 0, 0, 297)
+	warnFrame.Size = UDim2.new(1, 0, 0, 0)
+	warnFrame.AutomaticSize = Enum.AutomaticSize.Y
 	warnFrame.BackgroundColor3 = Theme.Colors.WarnSoft
 	warnFrame.BorderSizePixel = 0
 	warnFrame.Visible = false
+	warnFrame.LayoutOrder = 8
 	warnFrame.Parent = body
 	Theme.addCorner(warnFrame, 7)
 	Theme.addStroke(warnFrame, Theme.Colors.Warn, 1)
-	Theme.addPadding(warnFrame, 2, 2, 8, 8)
+	Theme.addPadding(warnFrame, 5, 5, 8, 8)
 	lockBanner = warnFrame
 
 	local warnLbl = Instance.new("TextLabel")
-	warnLbl.Size = UDim2.fromScale(1, 1)
+	warnLbl.Size = UDim2.new(1, 0, 0, 0)
+	warnLbl.AutomaticSize = Enum.AutomaticSize.Y
 	warnLbl.BackgroundTransparency = 1
 	warnLbl.AutoLocalize = false
 	warnLbl.Text = ""
@@ -815,7 +884,6 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	warnLbl.Font = Theme.Fonts.SemiBold
 	warnLbl.TextSize = 13
 	warnLbl.TextWrapped = true
-	warnLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	warnLbl.TextXAlignment = Enum.TextXAlignment.Left
 	warnLbl.Parent = warnFrame
 	lockBannerLabel = warnLbl
@@ -823,9 +891,8 @@ function ExchangeModal.init(parentGui: ScreenGui)
 	-- Tombol bawah
 	local bottomRow = Instance.new("Frame")
 	bottomRow.Size = UDim2.new(1, 0, 0, 44)
-	bottomRow.Position = UDim2.new(0, 0, 1, 0)
-	bottomRow.AnchorPoint = Vector2.new(0, 1)
 	bottomRow.BackgroundTransparency = 1
+	bottomRow.LayoutOrder = 9
 	bottomRow.Parent = body
 
 	local cancelBtn = Theme.createButton({
@@ -858,6 +925,8 @@ function ExchangeModal.init(parentGui: ScreenGui)
 		Parent = bottomRow,
 	})
 	doBtn.AutoLocalize = false
+	doBtn.TextWrapped = true
+	Theme.addPadding(doBtn, 2, 2, 6, 6)
 	doBtn.Activated:Connect(function()
 		if not doBtn.Active or not activePointId then
 			return
@@ -865,6 +934,56 @@ function ExchangeModal.init(parentGui: ScreenGui)
 		ClientState.requestExchangeCash(activePointId, selectedDenom, selectedBatch)
 	end)
 	confirmBtn = doBtn
+
+	local function applyExchangeResponsiveLayout()
+		local narrow = card.Size.X.Offset < 480
+		if narrow then
+			batchRow.Size = UDim2.new(1, 0, 0, 98)
+			batchPad.PaddingTop = UDim.new(0, 4)
+			batchPad.PaddingBottom = UDim.new(0, 4)
+			batchPad.PaddingLeft = UDim.new(0, 8)
+			batchPad.PaddingRight = UDim.new(0, 8)
+			batchTitle.Size = UDim2.new(1, -174, 0, 44)
+			batchTitle.Position = UDim2.fromOffset(0, 0)
+			plusBtn.AnchorPoint = Vector2.new(1, 0)
+			plusBtn.Position = UDim2.new(1, 0, 0, 0)
+			batchLbl.AnchorPoint = Vector2.new(1, 0)
+			batchLbl.Position = UDim2.new(1, -48, 0, 5)
+			batchLbl.Size = UDim2.fromOffset(74, 34)
+			minusBtn.AnchorPoint = Vector2.new(1, 0)
+			minusBtn.Position = UDim2.new(1, -126, 0, 0)
+			for _, rec in ipairs(presetBatchBtns) do
+				rec.btn.AnchorPoint = Vector2.new(0, 0)
+				rec.btn.Size = UDim2.new(1 / 3, -4, 0, 44)
+				rec.btn.Position = UDim2.new((rec.idx - 1) / 3, (rec.idx - 1) * 2, 0, 46)
+			end
+		else
+			batchRow.Size = UDim2.new(1, 0, 0, 48)
+			batchPad.PaddingTop = UDim.new(0, 0)
+			batchPad.PaddingBottom = UDim.new(0, 0)
+			batchPad.PaddingLeft = UDim.new(0, 8)
+			batchPad.PaddingRight = UDim.new(0, 5)
+			batchTitle.Size = UDim2.new(0, 102, 1, 0)
+			batchTitle.Position = UDim2.fromOffset(0, 0)
+			minusBtn.AnchorPoint = Vector2.new(0, 0.5)
+			minusBtn.Position = UDim2.new(0, 106, 0.5, 0)
+			batchLbl.AnchorPoint = Vector2.new(0, 0.5)
+			batchLbl.Position = UDim2.new(0, 152, 0.5, 0)
+			batchLbl.Size = UDim2.fromOffset(82, 34)
+			plusBtn.AnchorPoint = Vector2.new(0, 0.5)
+			plusBtn.Position = UDim2.new(0, 236, 0.5, 0)
+			for _, rec in ipairs(presetBatchBtns) do
+				rec.btn.AnchorPoint = Vector2.new(1, 0.5)
+				rec.btn.Size = UDim2.fromOffset(50, 44)
+				rec.btn.Position = UDim2.new(1, -(3 - rec.idx) * 55, 0.5, 0)
+			end
+		end
+		if ExchangeModal.isVisible() and activePointId then
+			refreshUI()
+		end
+	end
+	applyExchangeResponsiveLayout()
+	card:GetPropertyChangedSignal("Size"):Connect(applyExchangeResponsiveLayout)
 
 	ClientState.onStateChanged(function(st)
 		if not ExchangeModal.isVisible() or not activePointId then

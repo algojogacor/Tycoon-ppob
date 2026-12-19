@@ -21,6 +21,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
+local IdpelFormat = require(ReplicatedStorage.Shared.IdpelFormat)
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
 local Audio = require(script.Parent.Parent.AudioController)
 local ClientState = require(script.Parent.Parent.ClientState)
@@ -980,6 +981,12 @@ local function buildMainPortalUI(ui: { [string]: any }, st: { [string]: any })
 	ui.inqStatusBanner = inqStatusBanner
 	ui.inqStatusIconHolder = makeFrame(inqStatusBanner, "StatusIconBox", 10, 9, 18, 18, hex("000000"), 0, 26, 1)
 	ui.inqStatusLbl = makeLabel(inqStatusBanner, "TeksStatusInquiry", 36, 0, 766, 36, 22, BLUE_DARK, F.Heading, "Masukkan nomor pelanggan, pilih layanan, lalu klik OK", Enum.TextXAlignment.Left, 26)
+	ui.inqStatusLbl.TextWrapped = true
+	ui.inqStatusLbl.TextScaled = true
+	local inqStatusCon = Instance.new("UITextSizeConstraint")
+	inqStatusCon.MaxTextSize = 20
+	inqStatusCon.MinTextSize = 11
+	inqStatusCon.Parent = ui.inqStatusLbl
 
 	local inqNameStrip = makeFrame(inquiryCard, "StripNamaPelanggan", 12, 50, 814, 46, hex("FFFFFF"), 7, 25)
 	ui.inqNameStrip = inqNameStrip
@@ -1367,6 +1374,7 @@ function PPOBAppUI.mountInto(
 		captchaTyped = "",
 		idpelTyped = "",
 		selectedProductId = "pln_prepaid",
+		manualProductSelected = false,
 		dropdownOpen = false,
 		transferModalOpen = false,
 		confirmPayOpen = false,
@@ -1591,6 +1599,7 @@ function PPOBAppUI.mountInto(
 				rowBtn.Activated:Connect(function()
 					Audio.play("sfx_ui_click")
 					st.selectedProductId = prod.id
+					st.manualProductSelected = true
 					st.dropdownOpen = false
 					if prod.id == "transfer_bank" then
 						st.transferModalOpen = true
@@ -2186,15 +2195,40 @@ function PPOBAppUI.mountInto(
 
 			if typeof(inqErr) == "table" and tostring(inqErr.message or "") ~= "" then
 				local errClean = sanitizeDiegeticText(tostring(inqErr.message))
-				ui.inquiryCard.BackgroundColor3 = hex("FEF2F2")
-				ui.inqStatusBanner.BackgroundColor3 = ROW_ERR
-				ui.inqStatusLbl.TextColor3 = hex("991B1B")
-				ui.inqStatusLbl.Text = errClean
-				ui.inqNameStrip.BackgroundColor3 = hex("FFFFFF")
-				ui.inqNameAccent.BackgroundColor3 = hex("DC2626")
-				ui.inqCustomerNameLbl.Text = "Data nomor tujuan tidak ditemukan"
-				ui.inqCustomerNameLbl.TextColor3 = hex("991B1B")
-				ui.inqDetailLeftLbl.Text = "Periksa kembali nomor tujuan dan layanan yang dipilih,\nlalu tekan OK untuk mengecek ulang."
+				local errCode = tostring(inqErr.code or "")
+				local isAmbiguous = errCode == "ERROR_AMBIGUOUS_DIGIT"
+				local isFormatErr = string.sub(errCode, 1, 7) == "FORMAT_"
+				if isAmbiguous then
+					ui.inquiryCard.BackgroundColor3 = hex("FFFBEB")
+					ui.inqStatusBanner.BackgroundColor3 = hex("FEF3C7")
+					ui.inqStatusLbl.TextColor3 = hex("92400E")
+					ui.inqStatusLbl.Text = errClean
+					ui.inqNameStrip.BackgroundColor3 = hex("FFFFFF")
+					ui.inqNameAccent.BackgroundColor3 = hex("D97706")
+					ui.inqCustomerNameLbl.Text = "Angka di kertas coretan kurang jelas"
+					ui.inqCustomerNameLbl.TextColor3 = hex("92400E")
+					ui.inqDetailLeftLbl.Text = "Klik 'Lihat Berkas' lalu tombol 'Tanya Pelanggan'\nagar warga menyebutkan angka aslinya dengan jelas."
+				elseif isFormatErr then
+					ui.inquiryCard.BackgroundColor3 = hex("FFFBEB")
+					ui.inqStatusBanner.BackgroundColor3 = hex("FEF3C7")
+					ui.inqStatusLbl.TextColor3 = hex("92400E")
+					ui.inqStatusLbl.Text = errClean
+					ui.inqNameStrip.BackgroundColor3 = hex("FFFFFF")
+					ui.inqNameAccent.BackgroundColor3 = hex("D97706")
+					ui.inqCustomerNameLbl.Text = "Periksa Format Nomor Pelanggan"
+					ui.inqCustomerNameLbl.TextColor3 = hex("92400E")
+					ui.inqDetailLeftLbl.Text = "Cocokkan jumlah angka & layanan dengan kertas/kartu warga,\nlalu tekan OK kembali."
+				else
+					ui.inquiryCard.BackgroundColor3 = hex("FEF2F2")
+					ui.inqStatusBanner.BackgroundColor3 = ROW_ERR
+					ui.inqStatusLbl.TextColor3 = hex("991B1B")
+					ui.inqStatusLbl.Text = errClean
+					ui.inqNameStrip.BackgroundColor3 = hex("FFFFFF")
+					ui.inqNameAccent.BackgroundColor3 = hex("DC2626")
+					ui.inqCustomerNameLbl.Text = "Data nomor tujuan tidak ditemukan"
+					ui.inqCustomerNameLbl.TextColor3 = hex("991B1B")
+					ui.inqDetailLeftLbl.Text = "Periksa kembali nomor tujuan dan layanan yang dipilih,\nlalu tekan OK untuk mengecek ulang."
+				end
 				ui.finRow1Key.Text = "Potong Deposit"
 				ui.finRow1Val.Text = "Rp0"
 				ui.finRow2Key.Text = "Total Tagihan"
@@ -2206,7 +2240,7 @@ function PPOBAppUI.mountInto(
 				ui.bayarBtn.BackgroundColor3 = hex("94A3B8")
 				ui.bayarBtn.Text = "BAYAR"
 				wantedStatusIcon = "cross"
-				statusIconCol = hex("DC2626")
+				statusIconCol = if isAmbiguous or isFormatErr then hex("D97706") else hex("DC2626")
 			elseif typeof(activeInq) == "table" then
 				local stInq = tostring(activeInq.status or "INQUIRY_READY")
 				local isPaid = (stInq == "SUKSES" or stInq == "PAID")
@@ -2239,11 +2273,15 @@ function PPOBAppUI.mountInto(
 				local depCut = tonumber(activeInq.depositCost) or (pokok + bAdm)
 				local netProfit = math.max(0, lAdm - bAdm)
 
+				local descLine = sanitizeDiegeticText(tostring(activeInq.description or ("Tagihan Pokok " .. FormatUtil.formatRupiah(pokok))))
+				if typeof(activeInq.tokenCode) == "string" and activeInq.tokenCode ~= "" then
+					descLine = "TOKEN: " .. activeInq.tokenCode .. " | " .. descLine
+				end
 				ui.inqDetailLeftLbl.Text = string.format(
 					"%s\nNomor Tujuan: %s\n%s",
 					sanitizeDiegeticText(tostring(activeInq.productName or curProd.name)),
-					FormatUtil.formatIdpelGrouped(tostring(activeInq.idpel or st.idpelTyped)),
-					sanitizeDiegeticText(tostring(activeInq.description or ("Tagihan Pokok " .. FormatUtil.formatRupiah(pokok))))
+					IdpelFormat.formatForDisplay(tostring(activeInq.productId or st.selectedProductId), tostring(activeInq.idpel or st.idpelTyped)),
+					descLine
 				)
 
 				ui.finRow1Key.Text = "Potong Deposit"
@@ -2377,10 +2415,21 @@ function PPOBAppUI.mountInto(
 		else
 			if d == "Clr" then
 				st.idpelTyped = ""
+				st.manualProductSelected = false
 			elseif d == "Del" then
 				st.idpelTyped = string.sub(st.idpelTyped, 1, -2)
+				if st.idpelTyped == "" then
+					st.manualProductSelected = false
+				end
 			elseif #st.idpelTyped < 16 then
 				st.idpelTyped ..= d
+			end
+			-- Deteksi otomatis layanan dari prefix nomor ala portal PPOB asli (7 digit PDAM dibiarkan manual)
+			if not st.manualProductSelected and #st.idpelTyped >= 4 then
+				local detected = IdpelFormat.detectProductFromInput(st.idpelTyped, st.selectedProductId)
+				if detected and detected ~= st.selectedProductId then
+					st.selectedProductId = detected
+				end
 			end
 		end
 		refreshAll()
@@ -2401,8 +2450,8 @@ function PPOBAppUI.mountInto(
 	end
 
 	local function submitInquiryNow()
-		if #st.idpelTyped < 5 then
-			st.localStatusBanner = "Nomor pelanggan belum lengkap"
+		if #st.idpelTyped < 3 then
+			st.localStatusBanner = "Nomornya kurang digit, ketik minimal 3 angka dulu ya"
 			st.localStatusIsErr = true
 			Audio.play("sfx_pc_lag")
 			refreshAll()
@@ -2655,6 +2704,7 @@ function PPOBAppUI.mountInto(
 	ui.inquiryResetBtn.Activated:Connect(function()
 		Audio.play("sfx_ui_click")
 		st.idpelTyped = ""
+		st.manualProductSelected = false
 		st.transferAmountDigits = ""
 		st.localStatusBanner = ""
 		st.localStatusIsErr = false
@@ -2805,6 +2855,7 @@ function PPOBAppUI.mountInto(
 			st.stalledFlag = isStalled
 			if switchedToDifferentCustomer or customerLeftCounter then
 				st.idpelTyped = ""
+				st.manualProductSelected = false
 				st.transferAmountDigits = ""
 				st.confirmPayOpen = false
 				st.transferModalOpen = false

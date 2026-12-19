@@ -53,6 +53,32 @@ local FALLBACK_KAMPUNG_EVENTS: { [string]: NormalizedEventDef } = {
 		enabled = true,
 		inRotation = true,
 	},
+	ramai_tanggal_16 = {
+		id = "ramai_tanggal_16",
+		displayName = "Ramai Tanggal 16",
+		description = "Awal jatuh tempo PDAM (16-30) & jelang batas PLN! Warga ramai bayar tagihan air & listrik.",
+		durationSec = 240,
+		billTrafficMult = 1.50,
+		ewalletMult = 1.15,
+		disruptionRateMult = 1.0,
+		tipMult = 1.20,
+		commissionMult = 1.10,
+		enabled = true,
+		inRotation = true,
+	},
+	ramai_tanggal_30 = {
+		id = "ramai_tanggal_30",
+		displayName = "Ramai Tanggal 30",
+		description = "Batas akhir jatuh tempo PDAM & tutup bulan! Warga berbondong-bondong bayar sebelum kena denda.",
+		durationSec = 240,
+		billTrafficMult = 1.60,
+		ewalletMult = 1.10,
+		disruptionRateMult = 1.0,
+		tipMult = 1.25,
+		commissionMult = 1.15,
+		enabled = true,
+		inRotation = true,
+	},
 	tanggal_tua = {
 		id = "tanggal_tua",
 		displayName = "Tanggal Tua",
@@ -96,7 +122,9 @@ local FALLBACK_KAMPUNG_EVENTS: { [string]: NormalizedEventDef } = {
 
 local DEFAULT_ROTATION_ORDER: { string } = {
 	"awal_bulan",
+	"ramai_tanggal_16",
 	"tanggal_tua",
+	"ramai_tanggal_30",
 	"mati_lampu_massal",
 	"jumat_berkah",
 }
@@ -418,7 +446,40 @@ function EventService.getActiveEventBannerNote(): string
 	if not ev then
 		return ""
 	end
-	return string.format("Kampung sedang ramai (%s): ambil HP Loket WargaChat!", ev.displayName)
+	return string.format("Kampung sedang ramai (%s): peluang tip & antrean warga meningkat!", ev.displayName)
+end
+
+function EventService.startServerBlessingEvent(sponsorName: string, durationRealSec: number?): Types.ActiveSeasonalEvent
+	local def = catalogById["jumat_berkah"] or FALLBACK_KAMPUNG_EVENTS.jumat_berkah
+	local dur = if isFinitePositive(durationRealSec) then math.max(60, math.floor(durationRealSec :: number)) else 600
+	local safeSponsor = if typeof(sponsorName) == "string" and sponsorName ~= ""
+		then string.sub(sponsorName, 1, 32)
+		else "Warga Dermawan"
+	local customDef: NormalizedEventDef = {
+		id = def.id,
+		displayName = "Selamatan Berkah (" .. safeSponsor .. ")",
+		description = string.format(
+			"Syukuran dari %s! Tip warga lebih ramah & alat jarang gangguan selama %d menit waktu asli.",
+			safeSponsor,
+			math.floor(dur / 60)
+		),
+		durationSec = dur,
+		billTrafficMult = 1.25,
+		ewalletMult = 1.30,
+		disruptionRateMult = 0.55,
+		tipMult = 1.40,
+		commissionMult = 1.0,
+		enabled = true,
+		inRotation = false,
+	}
+	if activeRuntime then
+		if activeRuntime.def.id == "jumat_berkah" and os.clock() < activeRuntime.endsAtClock then
+			local remain = math.max(0, activeRuntime.endsAtClock - os.clock())
+			return startEventInternal(customDef, remain + dur, true)
+		end
+		activeRuntime = nil
+	end
+	return startEventInternal(customDef, dur, true)
 end
 
 function EventService.setActiveEventForTest(eventId: string, durationSec: number?): (boolean, Types.ActiveSeasonalEvent?)

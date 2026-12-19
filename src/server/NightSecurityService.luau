@@ -12,6 +12,7 @@ local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
+local MonetizationConfig = require(ReplicatedStorage.Shared.Config.MonetizationConfig)
 local NightConfig = require(ReplicatedStorage.Shared.Config.NightConfig)
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
 
@@ -19,6 +20,42 @@ local DataService = require(script.Parent.DataService)
 local EconomyService = require(script.Parent.EconomyService)
 local PlotService = require(script.Parent.PlotService)
 local WorldCycleService = require(script.Parent.WorldCycleService)
+
+local cachedMonetizationService: any = nil
+local function getMonetizationService(): any
+	if not cachedMonetizationService then
+		local mod = script.Parent:FindFirstChild("MonetizationService")
+		if mod and mod:IsA("ModuleScript") then
+			local ok, svc = pcall(require, mod)
+			if ok and typeof(svc) == "table" then
+				cachedMonetizationService = svc
+			end
+		end
+	end
+	return cachedMonetizationService
+end
+
+local function isCoffeeBuffActive(player: Player): boolean
+	local mon = getMonetizationService()
+	if mon and typeof(mon.getCoffeeBuffRemainingSec) == "function" then
+		local ok, rem = pcall(mon.getCoffeeBuffRemainingSec, player)
+		if ok and typeof(rem) == "number" and rem > 0 then
+			return true
+		end
+	end
+	return (tonumber(player:GetAttribute("CoffeeBuffExpiresAt")) or 0) > os.time()
+end
+
+local function hasRollingAutoPass(player: Player): boolean
+	local mon = getMonetizationService()
+	if mon and typeof(mon.hasPass) == "function" then
+		local ok, res = pcall(mon.hasPass, player, "rolling_auto")
+		if ok and res == true then
+			return true
+		end
+	end
+	return player:GetAttribute("HasRollingAuto") == true
+end
 
 local NightSecurityService = {}
 
@@ -233,11 +270,59 @@ local function applyPlayerWalkSpeed(player: Player, tiredLevel: number)
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if hum and hum.Health > 0 then
-		local targetSpeed = if tiredLevel > 0
-			then NightConfig.Tired.TiredWalkSpeed
+		local targetSpeed = if isCoffeeBuffActive(player)
+			then 19.2
+			elseif tiredLevel > 0 then NightConfig.Tired.TiredWalkSpeed
 			else NightConfig.Tired.NormalWalkSpeed
 		hum.WalkSpeed = targetSpeed
 	end
+end
+
+function NightSecurityService.refreshPlayerCoffeeState(player: Player)
+	if not isRealPlayer(player) or not player.Parent then
+		return
+	end
+	local rt = playerRuntime[player]
+	if isCoffeeBuffActive(player) then
+		if rt and rt.tiredLevel > 0 then
+			rt.tiredLevel = 0
+			player:SetAttribute("TiredLevel", 0)
+			local plotIndex = PlotService.getPlayerPlotIndex(player)
+			syncNightStateToEconomy(player, rt, plotIndex)
+			local txSvc = getTransactionService()
+			if txSvc and typeof(txSvc.onPlayerTiredChanged) == "function" then
+				pcall(txSvc.onPlayerTiredChanged, player, 0)
+			end
+			fireNightStateSync(player, nil)
+		end
+		applyPlayerWalkSpeed(player, 0)
+	else
+		applyPlayerWalkSpeed(player, if rt then rt.tiredLevel else 0)
+	end
+end
+
+function NightSecurityService.applyRollingDoorColor(plotIndex: number, colorKey: string)
+	local rig = plotDoors[plotIndex]
+	if not rig or not rig.model.Parent then
+		return
+	end
+	local opt = MonetizationConfig.getRollingColor(colorKey)
+	for _, bay in ipairs(rig.bayOrder) do
+		if bay.boxPart and bay.boxPart.Parent then
+			bay.boxPart.Color = opt.boxCream
+		end
+		for idx, slat in ipairs(bay.slats) do
+			if slat.Parent then
+				slat.Color = if idx % 2 == 0 then opt.slatLight else opt.slatShade
+			end
+		end
+		for _, bp in ipairs(bay.bottomParts) do
+			if bp.Parent and bp.Name ~= "Gembok" then
+				bp.Color = opt.trim
+			end
+		end
+	end
+	rig.model:SetAttribute("RollingColorKey", opt.key)
 end
 
 local function syncNightStateToEconomy(player: Player, rt: PlayerNightRuntime, plotIndex: number?)
@@ -2158,6 +2243,111 @@ local function buildATMBankKampung(): ATMRig?
 	return rig
 end
 
+local function setupBankKampungInterior()
+	local mapFolder = Workspace:FindFirstChild("Map")
+	local envFolder = mapFolder and mapFolder:FindFirstChild("Environment")
+	local hidupFolder = envFolder and envFolder:FindFirstChild("HidupkanBangunan")
+	local interior = hidupFolder and hidupFolder:FindFirstChild("Interior_BankKampung")
+	if not interior then
+		return
+	end
+
+	local topTeller1 = interior:FindFirstChild("TopTeller_1", true)
+	local mejaTeller1 = interior:FindFirstChild("MejaTeller_1", true)
+	local teller1Target: BasePart? = if topTeller1 and topTeller1:IsA("BasePart")
+		then topTeller1
+		elseif mejaTeller1 and mejaTeller1:IsA("BasePart")
+		then mejaTeller1
+		else nil
+
+	-- 1. Geser NPC statis NasabahBank_Antre bila masih menutupi tengah jalur Teller 1
+	local npcAntre = interior:FindFirstChild("NasabahBank_Antre", true)
+	local mejaSlip = interior:FindFirstChild("MejaSlipBank", true)
+	if npcAntre and teller1Target then
+		local npcPos = if npcAntre:IsA("Model")
+			then npcAntre:GetPivot().Position
+			elseif npcAntre:IsA("BasePart")
+			then npcAntre.Position
+			else nil
+		if npcPos and (npcPos - teller1Target.Position).Magnitude < 6.5 then
+			local slipPos = if mejaSlip and mejaSlip:IsA("BasePart")
+				then mejaSlip.Position
+				elseif mejaSlip and mejaSlip:IsA("Model")
+				then mejaSlip:GetPivot().Position
+				else Vector3.new(60.0, 3.8, 90.0)
+			local targetPos = Vector3.new(slipPos.X - 2.4, npcPos.Y, slipPos.Z + 1.2)
+			local lookTarget = Vector3.new(slipPos.X, npcPos.Y, slipPos.Z)
+			local newCf = CFrame.lookAt(targetPos, lookTarget)
+			if npcAntre:IsA("Model") then
+				npcAntre:PivotTo(newCf)
+			elseif npcAntre:IsA("BasePart") then
+				npcAntre.CFrame = newCf
+			end
+		end
+	end
+
+	-- 2. Pasang TellerDepositPrompt pada Teller 1 (Gratis Admin Rp0, antre 2-4 nasabah)
+	if teller1Target then
+		local oldP = teller1Target:FindFirstChild("TellerDepositPrompt")
+		if oldP then
+			oldP:Destroy()
+		end
+		local tPrompt = Instance.new("ProximityPrompt")
+		tPrompt.Name = "TellerDepositPrompt"
+		tPrompt.ActionText = "Setor Tunai (Gratis Rp0)"
+		tPrompt.ObjectText = "Teller 1 • Setor Deposit"
+		tPrompt.KeyboardKeyCode = Enum.KeyCode.E
+		tPrompt.HoldDuration = 0
+		tPrompt.MaxActivationDistance = 11
+		tPrompt.ClickablePrompt = true
+		tPrompt.RequiresLineOfSight = false
+		tPrompt.Enabled = true
+		tPrompt.Parent = teller1Target
+	end
+
+	-- 3. Pasang ExchangePrompt pada Teller 2 untuk Tukar Pecahan (pos_bank_lokal)
+	local topTeller2 = interior:FindFirstChild("TopTeller_2", true)
+	local mejaTeller2 = interior:FindFirstChild("MejaTeller_2", true)
+	local teller2Target: BasePart? = if topTeller2 and topTeller2:IsA("BasePart")
+		then topTeller2
+		elseif mejaTeller2 and mejaTeller2:IsA("BasePart")
+		then mejaTeller2
+		else nil
+	if teller2Target then
+		local oldM = interior:FindFirstChild("Teller2_TukarPecahan")
+		if oldM then
+			oldM:Destroy()
+		end
+		local model = Instance.new("Model")
+		model.Name = "Teller2_TukarPecahan"
+		model:SetAttribute("ExchangePointId", "pos_bank_lokal")
+		model.Parent = interior
+
+		local anchor = Instance.new("Part")
+		anchor.Name = "Teller2PromptAnchor"
+		anchor.Size = Vector3.new(1.5, 1.5, 1.5)
+		anchor.CFrame = CFrame.new(teller2Target.Position + Vector3.new(0, 0.8, -1.6))
+		anchor.Anchored = true
+		anchor.CanCollide = false
+		anchor.CanQuery = false
+		anchor.Transparency = 1
+		anchor.CastShadow = false
+		anchor.Parent = model
+
+		local ePrompt = Instance.new("ProximityPrompt")
+		ePrompt.Name = "ExchangePrompt"
+		ePrompt.ActionText = "Tukar Pecahan (Gratis)"
+		ePrompt.ObjectText = "Teller 2 • Tukar Uang Receh"
+		ePrompt.KeyboardKeyCode = Enum.KeyCode.E
+		ePrompt.HoldDuration = 0
+		ePrompt.MaxActivationDistance = 11
+		ePrompt.ClickablePrompt = true
+		ePrompt.RequiresLineOfSight = false
+		ePrompt.Enabled = true
+		ePrompt.Parent = anchor
+	end
+end
+
 -- =============================================================================
 -- 4. API PUBLIK UNTUK @ppob, @warga, @studio & LOGIKA KEAMANAN MALAM
 -- =============================================================================
@@ -2436,6 +2626,16 @@ function NightSecurityService.handleSleepRequest(
 	end
 
 	local isDoorClosed = plotDoorClosed[plotIndex] == true
+	-- Perk Motor Rolling Door Otomatis: menutup rapat otomatis sebelum tidur sehingga 0% risiko kemalingan!
+	if not isDoorClosed and hasRollingAutoPass(player) then
+		local doorRig = plotDoors[plotIndex]
+		if doorRig then
+			applyRollingDoorStaticState(doorRig, true)
+			PlotService.setRestMode(plotIndex, true)
+			isDoorClosed = true
+			EconomyService.sendToast(player, "info", "Motor Rolling Door Otomatis menutup rapat loketmu sebelum istirahat.")
+		end
+	end
 	local doorWasOpen = not isDoorClosed
 	-- Catatan #167/#168: langsung tidur tanpa popup peringatan pintu terbuka; rolling door dibiarkan apa adanya sampai pagi!
 	local _ = forceOpenDoorSleep
@@ -2862,8 +3062,9 @@ function NightSecurityService.init(remotes: Folder)
 		end
 	end
 
-	-- 2. Bangun prop 3D ATM_BankKampung di teras kanan Bank Kampung Harapan
+	-- 2. Bangun prop 3D ATM_BankKampung di teras kanan Bank Kampung Harapan & siapkan Teller 1/2
 	buildATMBankKampung()
+	setupBankKampungInterior()
 
 	-- 3. Hubungkan RemoteEvent RequestNightAction
 	local nightRemote = remotes:FindFirstChild(RemotesContract.ClientToServer.RequestNightAction)
@@ -2871,15 +3072,52 @@ function NightSecurityService.init(remotes: Folder)
 		nightRemote.OnServerEvent:Connect(handleNightActionRemote)
 	end
 
+	local function setDoorAuto(plotIndex: number, player: Player, shouldClose: boolean)
+		local rig = plotDoors[plotIndex]
+		if not rig or rig.closed == shouldClose then
+			return
+		end
+		applyRollingDoorStaticState(rig, shouldClose)
+		PlotService.setRestMode(plotIndex, shouldClose)
+		local rt = playerRuntime[player]
+		if rt then
+			syncNightStateToEconomy(player, rt, plotIndex)
+		end
+		fireNightStateSync(player, nil)
+		EconomyService.sendToast(
+			player,
+			"info",
+			if shouldClose
+				then "Motor Rolling Door Otomatis menutup loket malam ini (aman 100%)."
+				else "Motor Rolling Door Otomatis membuka loket di pagi hari."
+		)
+	end
+
 	-- 4. Hubungkan sinyal melewati subuh (05:30) dari WorldCycleService
 	WorldCycleService.onDawnCrossed(function(newCycleDay: number, newDayIndex: number, clockTime: number)
+		for player, rt in pairs(playerRuntime) do
+			if player.Parent and isCoffeeBuffActive(player) then
+				rt.lastRestedCycleDay = newCycleDay
+			end
+		end
 		handleDawnCrossed(newCycleDay, newDayIndex, clockTime, false)
 	end)
 
-	-- 5. Sinkronkan status canSleepNow ke klien saat fase waktu berubah (mis. masuk 19:30 malam)
+	-- 5. Sinkronkan status canSleepNow & jalankan Motor Rolling Door Otomatis saat malam/pagi
 	WorldCycleService.onCycleChanged(function()
+		local clockNow = WorldCycleService.getClockTime()
 		for player in pairs(playerRuntime) do
 			if player.Parent then
+				if hasRollingAutoPass(player) then
+					local pIdx = PlotService.getPlayerPlotIndex(player)
+					if pIdx then
+						if clockNow >= NightConfig.Schedule.SleepWindowStartHour or clockNow < NightConfig.Schedule.DawnTiredHour then
+							setDoorAuto(pIdx, player, true)
+						elseif clockNow >= NightConfig.Schedule.MorningWakeHour and clockNow < 18.5 then
+							setDoorAuto(pIdx, player, false)
+						end
+					end
+				end
 				fireNightStateSync(player, nil)
 			end
 		end

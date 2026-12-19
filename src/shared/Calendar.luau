@@ -4,6 +4,7 @@ local Calendar = {}
 local WIB = 7 * 3600
 local DAY = 86400
 Calendar.months = {"Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"}
+Calendar.monthShort = {"JAN","FEB","MAR","APR","MEI","JUN","JUL","AGU","SEP","OKT","NOV","DES"}
 Calendar.days = {"Senin","Selasa","Rabu","Kamis","Jumat","Sabtu","Minggu"}
 
 function Calendar.at(unix: number)
@@ -26,8 +27,23 @@ end
 
 type ReturnType = typeof(Calendar.at(0))
 
+function Calendar.getPpobPeakKind(date: ReturnType): ("tanggal_16" | "tanggal_30" | "window_jatuh_tempo")?
+	if date.day == 16 then
+		return "tanggal_16"
+	end
+	if date.day == 30 or (date.count < 30 and date.day == date.count) then
+		return "tanggal_30"
+	end
+	if (date.day >= 17 and date.day <= 20) or date.day == 29 then
+		return "window_jatuh_tempo"
+	end
+	return nil
+end
+
 function Calendar.eligible(id: string, date: ReturnType): boolean
 	if id == "awal_bulan" then return date.day <= 5 end
+	if id == "ramai_tanggal_16" then return date.day == 16 end
+	if id == "ramai_tanggal_30" then return date.day == 30 or (date.count < 30 and date.day == date.count) end
 	if id == "tanggal_tua" then return date.day >= 25 end
 	if id == "jumat_berkah" then return date.weekday == 5 end
 	return true

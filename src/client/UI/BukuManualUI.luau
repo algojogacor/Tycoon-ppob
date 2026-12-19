@@ -936,6 +936,33 @@ function BukuManualUI.open(initialSectionId: string?)
 		bookGui.Enabled = true
 	end
 	if coverFrame then
+		local existingBtn = coverFrame:FindFirstChild("OpenKatalogMitraFromBookBtn")
+		if not existingBtn then
+			local b = Theme.createButton({
+				Name = "OpenKatalogMitraFromBookBtn",
+				Text = "Catatan Mitra & Milikku",
+				Parent = coverFrame,
+				BgColor = C.Gold,
+				TextColor = C.TextMain,
+				Size = UDim2.fromOffset(186, 36),
+				Position = UDim2.new(1, -112, 0, 10),
+				AnchorPoint = Vector2.new(1, 0),
+				TextSize = 13,
+				Radius = 8,
+			})
+			b.ZIndex = 20
+			Theme.addStroke(b, C.PrimaryDark, 1.8)
+			b.Activated:Connect(function()
+				BukuManualUI.close()
+				local mod = script.Parent:FindFirstChild("KatalogMitraModal")
+				if mod and mod:IsA("ModuleScript") then
+					local okMod, kat = pcall(require, mod)
+					if okMod and typeof(kat) == "table" and typeof(kat.open) == "function" then
+						kat.open("milikku", "buku_manual")
+					end
+				end
+			end)
+		end
 		coverFrame.Visible = true
 	end
 	AudioController.play("sfx_ui_click")

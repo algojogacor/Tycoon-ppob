@@ -49,6 +49,7 @@ type Callbacks = {
 	onOpenQuestModal: (() -> ())?,
 	onTrackMission: ((string) -> ())?,
 	onAbandonMission: (() -> ())?,
+	onRecoverStuck: (() -> ())?,
 	onReplayProlog: (() -> ())?,
 }
 
@@ -103,13 +104,20 @@ local trackerHiddenByMode = false
 -- 5. Story Journal Modal (Catatan Cerita)
 local journalBackdrop: TextButton? = nil
 local journalCard: Frame? = nil
+local journalHeaderLbl: TextLabel? = nil
 local journalTitleBadge: TextLabel? = nil
+local journalTabRow: ScrollingFrame? = nil
+local journalTabLayout: UIListLayout? = nil
 local journalContent: Frame? = nil
+local journalFooter: Frame? = nil
+local journalReplayBtn: TextButton? = nil
+local journalRecoverBtn: TextButton? = nil
 local journalAbandonBtn: TextButton? = nil
 local journalTabBtns: { [string]: TextButton } = {}
 local journalActiveTab: string = "bab1"
 local journalOpen = false
 local latestState: StoryClientState? = nil
+local layoutJournalModalFn: (() -> ())? = nil
 
 local function makeLabel(parent: Instance, name: string, font: Enum.Font, size: number, color: Color3): TextLabel
 	local t = Instance.new("TextLabel")
@@ -342,19 +350,19 @@ local function buildDialogueCard(hudRoot: Frame)
 
 	local spk = makeLabel(card, "SpeakerName", F.Heading, 18, C.PrimaryDark)
 	spk.Position = UDim2.fromOffset(56, 8)
-	spk.Size = UDim2.new(1, -240, 0, 22)
+	spk.Size = UDim2.new(1, -122, 0, 22)
 	dialogSpeakerLbl = spk
 
 	local role = makeLabel(card, "SpeakerRole", F.SemiBold, 13, C.GoldText)
 	role.Position = UDim2.fromOffset(56, 29)
-	role.Size = UDim2.new(1, -240, 0, 17)
+	role.Size = UDim2.new(1, -122, 0, 17)
 	dialogRoleLbl = role
 
 	local pageLbl = makeLabel(card, "PageBadge", F.Heading, 13, C.TextMuted)
 	pageLbl.TextXAlignment = Enum.TextXAlignment.Right
 	pageLbl.AnchorPoint = Vector2.new(1, 0)
-	pageLbl.Position = UDim2.new(1, -174, 0, 10)
-	pageLbl.Size = UDim2.fromOffset(60, 18)
+	pageLbl.Position = UDim2.new(1, -12, 0, 10)
+	pageLbl.Size = UDim2.fromOffset(48, 18)
 	dialogPageLbl = pageLbl
 
 	local scroll = Instance.new("ScrollingFrame")
@@ -410,7 +418,22 @@ local function buildDialogueCard(hudRoot: Frame)
 	Theme.addStroke(altBtn, C.PrimaryDark, 1.4)
 	dialogAltBtn = altBtn
 
+	local function layoutDialogueCard()
+		local cardW = if card.Size.X.Offset > 0 then card.Size.X.Offset else 700
+		local narrow = cardW < 460
+		local btnW = if narrow then 116 else 152
+		nextBtn.Size = UDim2.fromOffset(btnW, 44)
+		altBtn.Size = UDim2.fromOffset(btnW, 44)
+		scroll.Size = UDim2.new(1, -(btnW + 32), 1, -56)
+		spk.TextSize = if narrow then 16 else 18
+		spk.Size = UDim2.new(1, -122, 0, 22)
+		role.Size = UDim2.new(1, -122, 0, 17)
+		pageLbl.Position = UDim2.new(1, -12, 0, 10)
+		pageLbl.Size = UDim2.fromOffset(48, 18)
+	end
+
 	local function renderCurrentLine()
+		layoutDialogueCard()
 		local line = dialogLines[dialogIndex]
 		if not line then
 			StoryUI.closeDialogue(true)
@@ -485,6 +508,8 @@ local function buildDialogueCard(hudRoot: Frame)
 		end
 	end)
 
+	card:GetPropertyChangedSignal("Size"):Connect(layoutDialogueCard)
+	layoutDialogueCard()
 	card:SetAttribute("RenderHookReady", true)
 	renderDialogLineFn = renderCurrentLine
 end
@@ -667,12 +692,15 @@ local function layoutTrackerPill()
 	trackerBtn.Position = UDim2.new(1, -pad, 0, topY)
 	trackerBtn.Size = UDim2.fromOffset(rightColW, pillH)
 
+	local distW = if compact then 38 else 44
+	local distPad = if compact then 6 else 8
+
 	trackerTag.Position = UDim2.fromOffset(10, 4)
-	trackerTag.Size = UDim2.new(1, -54, 0, 16)
+	trackerTag.Size = UDim2.new(1, -(14 + distPad + distW), 0, 16)
 	trackerTag.TextSize = if compact then 12 else 13
 
-	trackerDist.Position = UDim2.new(1, -8, 0, 4)
-	trackerDist.Size = UDim2.fromOffset(44, 16)
+	trackerDist.Position = UDim2.new(1, -distPad, 0, 4)
+	trackerDist.Size = UDim2.fromOffset(distW, 16)
 	trackerDist.TextSize = if compact then 12 else 13
 
 	trackerGoal.Position = UDim2.fromOffset(10, 20)
@@ -820,6 +848,9 @@ local function renderJournalTab()
 	end
 	if journalAbandonBtn then
 		journalAbandonBtn.Visible = activeId ~= ""
+	end
+	if layoutJournalModalFn then
+		layoutJournalModalFn()
 	end
 	if journalTitleBadge then
 		journalTitleBadge.Text = StoryConfig.getBestUnlockedTitleLabel(unlockedTitles)
@@ -1103,13 +1134,14 @@ local function buildJournalModal(hudRoot: Frame)
 	journalCard = card
 
 	local header = makeLabel(card, "HeaderTitle", F.Heading, 18, C.PrimaryDark)
-	header.Position = UDim2.fromOffset(16, 6)
-	header.Size = UDim2.new(1, -240, 0, 22)
+	header.Position = UDim2.fromOffset(10, 6)
+	header.Size = UDim2.new(1, -66, 0, 22)
 	header.Text = "CATATAN CERITA KAMPUNG"
+	journalHeaderLbl = header
 
 	local titleBadge = makeLabel(card, "TitleBadge", F.Heading, 13, C.GoldText)
-	titleBadge.Position = UDim2.fromOffset(16, 27)
-	titleBadge.Size = UDim2.new(1, -240, 0, 17)
+	titleBadge.Position = UDim2.fromOffset(10, 27)
+	titleBadge.Size = UDim2.new(1, -66, 0, 17)
 	journalTitleBadge = titleBadge
 
 	local closeBtn = Theme.createButton({
@@ -1127,12 +1159,19 @@ local function buildJournalModal(hudRoot: Frame)
 		StoryUI.closeJournal()
 	end)
 
-	local tabRow = Instance.new("Frame")
+	local tabRow = Instance.new("ScrollingFrame")
 	tabRow.Name = "TabRow"
 	tabRow.BackgroundTransparency = 1
-	tabRow.Position = UDim2.fromOffset(14, 42)
-	tabRow.Size = UDim2.new(1, -28, 0, 44)
+	tabRow.BorderSizePixel = 0
+	tabRow.Position = UDim2.fromOffset(12, 50)
+	tabRow.Size = UDim2.new(1, -24, 0, 44)
+	tabRow.ScrollingDirection = Enum.ScrollingDirection.X
+	tabRow.AutomaticCanvasSize = Enum.AutomaticSize.X
+	tabRow.CanvasSize = UDim2.fromOffset(0, 0)
+	tabRow.ScrollBarThickness = 2
+	tabRow.ScrollBarImageColor3 = C.Primary
 	tabRow.Parent = card
+	journalTabRow = tabRow
 
 	local tabLayout = Instance.new("UIListLayout")
 	tabLayout.FillDirection = Enum.FillDirection.Horizontal
@@ -1140,6 +1179,7 @@ local function buildJournalModal(hudRoot: Frame)
 	tabLayout.Padding = UDim.new(0, 8)
 	tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	tabLayout.Parent = tabRow
+	journalTabLayout = tabLayout
 
 	local tabDefs: { { id: string, label: string, width: number } } = {}
 	for _, ch in ipairs(StoryConfig.Chapters) do
@@ -1173,8 +1213,8 @@ local function buildJournalModal(hudRoot: Frame)
 	local content = Instance.new("Frame")
 	content.Name = "JournalContent"
 	content.BackgroundTransparency = 1
-	content.Position = UDim2.fromOffset(12, 88)
-	content.Size = UDim2.new(1, -24, 1, -140)
+	content.Position = UDim2.fromOffset(12, 98)
+	content.Size = UDim2.new(1, -24, 1, -152)
 	content.Parent = card
 	journalContent = content
 
@@ -1182,14 +1222,15 @@ local function buildJournalModal(hudRoot: Frame)
 	footer.Name = "JournalFooter"
 	footer.BackgroundTransparency = 1
 	footer.AnchorPoint = Vector2.new(0, 1)
-	footer.Position = UDim2.new(0, 14, 1, -6)
-	footer.Size = UDim2.new(1, -28, 0, 44)
+	footer.Position = UDim2.new(0, 12, 1, -6)
+	footer.Size = UDim2.new(1, -24, 0, 44)
 	footer.Parent = card
+	journalFooter = footer
 
 	local replayBtn = Theme.createButton({
 		Name = "ReplayPrologBtn",
 		Text = "Putar Ulang Prolog",
-		Size = UDim2.fromOffset(172, 44),
+		Size = UDim2.fromOffset(162, 44),
 		Position = UDim2.fromOffset(0, 0),
 		BgColor = C.SurfaceWhite,
 		TextColor = C.PrimaryDark,
@@ -1204,6 +1245,27 @@ local function buildJournalModal(hudRoot: Frame)
 			callbacks.onReplayProlog()
 		end
 	end)
+	journalReplayBtn = replayBtn
+
+	local recoverBtn = Theme.createButton({
+		Name = "RecoverStuckMissionBtn",
+		Text = "Misi Nyangkut?",
+		Size = UDim2.fromOffset(146, 44),
+		Position = UDim2.fromOffset(170, 0),
+		BgColor = C.GoldSoft,
+		TextColor = C.TextMain,
+		TextSize = 14,
+		Radius = 9,
+		Parent = footer,
+	})
+	Theme.addStroke(recoverBtn, C.GoldPressed, 1.5)
+	recoverBtn.Activated:Connect(function()
+		StoryUI.closeJournal()
+		if callbacks.onRecoverStuck then
+			callbacks.onRecoverStuck()
+		end
+	end)
+	journalRecoverBtn = recoverBtn
 
 	local abandonBtn = Theme.createButton({
 		Name = "AbandonMissionBtn",
@@ -1226,6 +1288,50 @@ local function buildJournalModal(hudRoot: Frame)
 		end
 	end)
 	journalAbandonBtn = abandonBtn
+
+	local function layoutJournalModal()
+		local cardW = if card.Size.X.Offset > 0 then card.Size.X.Offset else 760
+		local narrow = cardW < 480
+		if journalHeaderLbl then
+			journalHeaderLbl.TextSize = if narrow then 16 else 18
+		end
+		if journalTabLayout then
+			journalTabLayout.Padding = UDim.new(0, if narrow then 4 else 8)
+		end
+		for id, tb in pairs(journalTabBtns) do
+			local w = if narrow then (if id == "kenangan" then 86 else 72) else (if id == "kenangan" then 122 else 104)
+			tb.Size = UDim2.fromOffset(w, 44)
+			tb.TextSize = if narrow then 14 else 15
+		end
+		local hasAbandon = abandonBtn.Visible
+		if narrow then
+			replayBtn.Position = UDim2.fromOffset(0, 0)
+			replayBtn.Size = UDim2.new(0.5, -4, 0, 44)
+			recoverBtn.Position = UDim2.new(0.5, 4, 0, 0)
+			recoverBtn.Size = UDim2.new(0.5, -4, 0, 44)
+			abandonBtn.AnchorPoint = Vector2.new(0, 0)
+			abandonBtn.Position = UDim2.fromOffset(0, 50)
+			abandonBtn.Size = UDim2.new(1, 0, 0, 44)
+			local footerH = if hasAbandon then 94 else 44
+			footer.Size = UDim2.new(1, -24, 0, footerH)
+			content.Position = UDim2.fromOffset(12, 98)
+			content.Size = UDim2.new(1, -24, 1, -(98 + footerH + 10))
+		else
+			replayBtn.Position = UDim2.fromOffset(0, 0)
+			replayBtn.Size = UDim2.fromOffset(162, 44)
+			recoverBtn.Position = UDim2.fromOffset(170, 0)
+			recoverBtn.Size = UDim2.fromOffset(146, 44)
+			abandonBtn.AnchorPoint = Vector2.new(1, 0)
+			abandonBtn.Position = UDim2.new(1, 0, 0, 0)
+			abandonBtn.Size = UDim2.fromOffset(156, 44)
+			footer.Size = UDim2.new(1, -24, 0, 44)
+			content.Position = UDim2.fromOffset(12, 98)
+			content.Size = UDim2.new(1, -24, 1, -152)
+		end
+	end
+	layoutJournalModalFn = layoutJournalModal
+	card:GetPropertyChangedSignal("Size"):Connect(layoutJournalModal)
+	layoutJournalModal()
 end
 
 function StoryUI.openJournal(tab: string?)
@@ -1289,6 +1395,10 @@ end
 
 function StoryUI.isJournalOpen(): boolean
 	return journalOpen
+end
+
+function StoryUI.isAnyOpen(): boolean
+	return journalOpen or dialogOpen or cinematicVisible
 end
 
 function StoryUI.updateState(st: StoryClientState)

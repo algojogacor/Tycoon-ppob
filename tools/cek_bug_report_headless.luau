@@ -18,11 +18,11 @@ local function check(cond: boolean, label: string)
 	end
 end
 
--- 1. Konstanta & 5 Kategori wajib
+-- 1. Konstanta & 10 Kategori wajib
 check(BugReportConfig.DataStoreName == "BugReports_SoftLaunch_v1", "DataStoreName sesuai kontrak")
 check(BugReportConfig.MaxReports >= 50 and BugReportConfig.MaxReports <= 100, "MaxReports di rentang 50-100")
 check(BugReportConfig.CooldownSec == 60, "Cooldown 60 detik")
-check(BugReportConfig.MaxMessageLength == 200, "Batas teks 200 karakter")
+check(BugReportConfig.MaxMessageLength == 500, "Batas teks 500 karakter")
 check(BugReportConfig.LogWindowSec == 300, "Jendela dual-log 5 menit (300 detik)")
 check(BugReportConfig.MaxLogEntries == 5, "Maks 5 entri log per sisi")
 check(BugReportConfig.BreadcrumbWindowSec == 300, "Jendela breadcrumb 5 menit (300 detik)")
@@ -33,9 +33,14 @@ local expectedCats = {
 	"PC/IDPEL/Printer",
 	"Uang/Kembalian",
 	"Tampilan HP",
+	"Cerita/Quest",
+	"Progres/Simpan Data",
+	"Kontrol/Kamera",
+	"Suara",
 	"Saran/Ide",
+	"Lainnya",
 }
-check(#BugReportConfig.Categories == 5, "Tepat 5 kategori cepat")
+check(#BugReportConfig.Categories == 10, "Tepat 10 kategori cepat")
 for i, cat in ipairs(expectedCats) do
 	check(BugReportConfig.Categories[i] == cat, "Kategori #" .. tostring(i) .. " = " .. cat)
 	check(BugReportConfig.isValidCategory(cat), "isValidCategory true: " .. cat)
@@ -62,19 +67,19 @@ do
 end
 
 do
-	local ok200, _, res200 = BugReportConfig.validateSubmitPayload({
-		category = "Saran/Ide",
-		message = string.rep("a", 200),
+	local ok500, _, res500 = BugReportConfig.validateSubmitPayload({
+		category = "Cerita/Quest",
+		message = string.rep("a", 500),
 		device = "PC",
 	})
-	check(ok200 == true and res200 ~= nil and #res200.message == 200, "Tepat 200 karakter diterima")
+	check(ok500 == true and res500 ~= nil and #res500.message == 500, "Tepat 500 karakter diterima")
 
-	local ok201 = BugReportConfig.validateSubmitPayload({
-		category = "Saran/Ide",
-		message = string.rep("a", 201),
+	local ok501 = BugReportConfig.validateSubmitPayload({
+		category = "Lainnya",
+		message = string.rep("a", 501),
 		device = "PC",
 	})
-	check(not ok201, "201 karakter ditolak")
+	check(not ok501, "501 karakter ditolak")
 
 	local okShort = BugReportConfig.validateSubmitPayload({
 		category = "Antrean/NPC",
@@ -198,6 +203,72 @@ check(BugReportConfig.isCreatorUser(999999, 123456, false) == false, "Live: pema
 check(BugReportConfig.isCreatorUser(0, 0, false) == false, "Live: CreatorId=0 & UserId=0 tetap DITOLAK")
 check(BugReportConfig.isCreatorUser(-1, -1, false) == false, "Live: ID negatif DITOLAK")
 check(BugReportConfig.isCreatorUser(999999, 0, true) == true, "Studio: aktif untuk testing pengembang")
+
+-- 7. Regresi UTF-8 tidak valid & pesan error batas 500 karakter (bukan 200)
+do
+	local badUtf8 = "Printer " .. string.char(0xFF, 0xFE, 0x80) .. " error"
+
+	-- truncateUtf8 & sanitizeLine aman terhadap byte UTF-8 rusak maupun potong multi-byte
+	check(BugReportConfig.truncateUtf8(badUtf8, 20) == "", "truncateUtf8 mengembalikan string kosong untuk UTF-8 rusak")
+	check(BugReportConfig.truncateUtf8("éééé", 2) == "éé", "truncateUtf8 memotong di batas karakter multi-byte UTF-8")
+	check(BugReportConfig.sanitizeLine(badUtf8) == nil, "sanitizeLine menolak sequence UTF-8 tidak valid")
+	check(BugReportConfig.sanitizeLine("  Baris log normal  ") == "Baris log normal", "sanitizeLine mempertahankan teks valid")
+
+	local longMultiByte = string.rep("é", 1005) -- 2010 byte (> 2000 byte raw cap)
+	local cleanLong = BugReportConfig.sanitizeLine(longMultiByte, 40)
+	check(cleanLong ~= nil and utf8.len(cleanLong :: string) == 40, "sanitizeLine memotong >2000 byte di batas UTF-8 dengan bersih")
+
+	-- validateSubmitPayload menolak message dengan UTF-8 tidak valid
+	local okBadMsg, errBadMsg, resBadMsg = BugReportConfig.validateSubmitPayload({
+		category = "PC/IDPEL/Printer",
+		message = badUtf8,
+		device = "PC",
+	})
+	check(okBadMsg == false and typeof(errBadMsg) == "string" and resBadMsg == nil, "validateSubmitPayload menolak message UTF-8 rusak")
+
+	-- validateSubmitPayload membuang entri clientLogs UTF-8 rusak tanpa menggagalkan laporan valid
+	local okMixedLogs, _, resMixedLogs = BugReportConfig.validateSubmitPayload({
+		category = "Tampilan HP",
+		message = "Teks valid dengan log campuran",
+		device = "Mobile",
+		clientLogs = {
+			badUtf8,
+			"[10s lalu][ERR] error valid",
+			string.char(0xC3, 0x28),
+		},
+	})
+	check(okMixedLogs == true and resMixedLogs ~= nil, "validateSubmitPayload menerima laporan saat clientLogs disanitasi")
+	if resMixedLogs then
+		check(#resMixedLogs.clientLogs == 1 and resMixedLogs.clientLogs[1] == "[10s lalu][ERR] error valid", "Entri clientLogs UTF-8 rusak dibuang bersih")
+	end
+
+	-- Pesan error batas > 500 karakter dan > MaxRawMessageBytes wajib menyebut "500" (bukan "200")
+	local ok501, err501 = BugReportConfig.validateSubmitPayload({
+		category = "Lainnya",
+		message = string.rep("a", 501),
+		device = "PC",
+	})
+	check(
+		ok501 == false
+			and typeof(err501) == "string"
+			and string.find(err501 :: string, "500", 1, true) ~= nil
+			and string.find(err501 :: string, "200", 1, true) == nil,
+		"Pesan penolakan >500 karakter menyebut 500 (bukan 200)"
+	)
+
+	local okRawCap, errRawCap = BugReportConfig.validateSubmitPayload({
+		category = "Lainnya",
+		message = string.rep("é", 1001), -- 2002 byte (> MaxRawMessageBytes = 2000)
+		device = "PC",
+	})
+	check(
+		okRawCap == false
+			and typeof(errRawCap) == "string"
+			and string.find(errRawCap :: string, "500", 1, true) ~= nil
+			and string.find(errRawCap :: string, "200", 1, true) == nil,
+		"Pesan penolakan >MaxRawMessageBytes menyebut 500 (bukan 200)"
+	)
+end
 
 print(string.format("BUG_REPORT_HEADLESS_RESULT: %d PASSED, %d FAILED", passed, failed))
 if failed > 0 then

@@ -49,11 +49,11 @@ PhoneOrderConfig.FictionalBanks = {
 } :: { TransferBankDef }
 
 PhoneOrderConfig.FictionalCities = {
-	"Kota Harapan",
-	"Kab. Sawah Indah",
-	"Kota Dermaga",
-	"Kab. Lembah Hijau",
-	"Kota Pasar Baru",
+	"Surabaya",
+	"Kab. Malang",
+	"Sidoarjo",
+	"Gresik",
+	"Pasuruan",
 } :: { string }
 
 PhoneOrderConfig.FictionalTransferNotes = {
@@ -130,7 +130,7 @@ PhoneOrderConfig.Products = {
 		productId = "pln_prepaid",
 		productLabel = "PLN Prabayar (Token)",
 		category = "Listrik",
-		idpelPrefix = "5321",
+		idpelPrefix = "54101",
 		idpelLength = 11,
 		nominals = { 20000, 50000, 100000 },
 		minRep = 0,
@@ -144,7 +144,7 @@ PhoneOrderConfig.Products = {
 		productId = "pln_postpaid",
 		productLabel = "PLN Pascabayar",
 		category = "Listrik",
-		idpelPrefix = "5410",
+		idpelPrefix = "54101",
 		idpelLength = 12,
 		nominals = { 65000, 95000, 135000 },
 		minRep = 0,
@@ -158,8 +158,8 @@ PhoneOrderConfig.Products = {
 		productId = "pulsa",
 		productLabel = "Pulsa & Paket Data",
 		category = "Pulsa",
-		idpelPrefix = "0813",
-		idpelLength = 11,
+		idpelPrefix = "0812",
+		idpelLength = 12,
 		nominals = { 25000, 50000, 100000 },
 		minRep = 0,
 		weight = 22,
@@ -170,28 +170,28 @@ PhoneOrderConfig.Products = {
 	},
 	{
 		productId = "pdam_kota",
-		productLabel = "PDAM Kota",
+		productLabel = "PDAM Kota Surabaya",
 		category = "Air",
-		idpelPrefix = "3102",
-		idpelLength = 10,
+		idpelPrefix = "49",
+		idpelLength = 7,
 		nominals = { 45000, 70000, 110000 },
 		minRep = 0,
 		weight = 14,
 		requestTemplates = {
-			"Minta tolong bayarin tagihan PDAM Kota nomor {idpel} dong (sekitar {nominal}). Nanti kirim foto struk di chat ya biar langsung kutransfer!",
+			"Minta tolong bayarin tagihan PDAM Kota Surabaya nomor {idpel} dong (sekitar {nominal}). Nanti kirim foto struk di chat ya biar langsung kutransfer!",
 		},
 	},
 	{
 		productId = "pdam_kab",
-		productLabel = "PDAM Kabupaten",
+		productLabel = "PDAM Kab. Malang",
 		category = "Air",
-		idpelPrefix = "3208",
-		idpelLength = 10,
+		idpelPrefix = "04",
+		idpelLength = 7,
 		nominals = { 40000, 65000, 90000 },
 		minRep = 0,
 		weight = 10,
 		requestTemplates = {
-			"Halo loket, tolong bayarin air PDAM Kabupaten nomor {idpel} ya. Kalau sudah sukses & dicetak, kirim foto struknya di sini!",
+			"Halo loket, tolong bayarin air PDAM Kab. Malang nomor {idpel} ya. Kalau sudah sukses & dicetak, kirim foto struknya di sini!",
 		},
 	},
 	{
@@ -209,22 +209,22 @@ PhoneOrderConfig.Products = {
 	},
 	{
 		productId = "wifi",
-		productLabel = "Internet & WiFi Rumah",
+		productLabel = "Internet & WiFi (IndiRumah)",
 		category = "Internet",
-		idpelPrefix = "1224",
-		idpelLength = 11,
+		idpelPrefix = "122",
+		idpelLength = 12,
 		nominals = { 120000, 175000 },
 		minRep = 2,
 		weight = 12,
 		requestTemplates = {
-			"Halo loket, WiFi rumah mau jatuh tempo nih! Tolong bayarin nomor pelanggan {idpel} ({nominal}) ya, foto struknya kirim sini biar langsung kutransfer!",
+			"Halo loket, WiFi IndiRumah mau jatuh tempo nih! Tolong bayarin nomor pelanggan {idpel} ({nominal}) ya, foto struknya kirim sini biar langsung kutransfer!",
 		},
 	},
 	{
 		productId = "transfer_bank",
 		productLabel = "Transfer Bank",
 		category = "Transfer",
-		idpelPrefix = "7701",
+		idpelPrefix = "880",
 		idpelLength = 10,
 		nominals = { 100000, 150000, 200000 },
 		minRep = 3,
@@ -253,12 +253,23 @@ PhoneOrderConfig.ExpireReplyTemplates = {
 	"Kayaknya loket lagi sibuk banget ya, nanti sore aku mampir langsung aja deh. Makasih!",
 }
 
--- Teks banner klaim HP saat keramaian kampung sedang berlangsung
+-- Syarat progres menerima HP Titipan Pak RT (murni berbasis misi cerita, tanpa hardcode hari)
+PhoneOrderConfig.UnlockRequirements = {
+	RequiredStoryMissionId = "b1_m4_rapat_balai_rt", -- Misi 1.4: Restu Balai Warga RW 02 (Penutup Bab 1 bersama Pak RT)
+	RequiredStoryMissionTitle = "Restu Balai Warga RW 02 (Penutup Bab 1)",
+	MinPlayerDay = 0, -- Tidak dikunci hari; terbuka segera setelah misi Pak RT selesai
+	MinServedCustomers = 0,
+	MinStoryMissionsCompleted = 0,
+	RequireActiveEvent = false,
+}
+
+-- Teks banner klaim HP Titipan Pak RT
 PhoneOrderConfig.EventUnlockBanner = {
-	title = "TITIPAN PENGURUS WARGA",
-	subtitle = "Ambil HP Meja Loket (WargaChat) titipan warga selagi kampung sedang ramai!",
+	title = "TITIPAN PAK RT",
+	subtitle = "Ambil HP Meja Loket (WargaChat) titipan Pak RT sebagai hadiah menuntaskan Bab 1!",
+	toastEligible = "Pak RT menitipkan HP Meja Loket (WargaChat) setelah kamu menuntaskan Bab 1! Klik 'HP Titipan Pak RT' untuk mengambilnya.",
 	toastClaimed = "HP Meja Loket sudah menyala! Tetangga yang sibuk kini bisa titip bayar tagihan lewat WargaChat.",
-	toastNeedEvent = "HP Meja Loket baru dibagikan pengurus warga saat ada hari keramaian khusus di kampung.",
+	toastNeedEvent = "Selesaikan misi 'Restu Balai Warga RW 02' (Penutup Bab 1) bersama Pak RT dulu untuk membuka HP Meja Loket (WargaChat).",
 }
 
 local productById: { [string]: PhoneProductTemplate } = {}

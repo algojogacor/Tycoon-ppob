@@ -18,6 +18,7 @@ local AudioController = require(script.Parent.AudioController)
 local ClientState = require(script.Parent.ClientState)
 local View = require(script.Parent.CashierView)
 local BukuManualUI = require(script.Parent.UI.BukuManualUI)
+local BugReportUI = require(script.Parent.UI.BugReportUI)
 local CounterPCModal = require(script.Parent.UI.CounterPCModal)
 local DepositBankModal = require(script.Parent.UI.DepositBankModal)
 local ExchangeModal = require(script.Parent.UI.ExchangeModal)
@@ -26,6 +27,7 @@ local LoketNameModal = require(script.Parent.UI.LoketNameModal)
 local PaymentModal = require(script.Parent.UI.PaymentModal)
 local ReceiptModal = require(script.Parent.UI.ReceiptModal)
 local ShopModal = require(script.Parent.UI.ShopModal)
+local StoryUI = require(script.Parent.UI.StoryUI)
 
 local InteractionController = {}
 
@@ -297,8 +299,17 @@ local function openExchangePointModal(pointId: string)
 	if ShopModal.isVisible() then
 		ShopModal.close()
 	end
+	if DepositBankModal.isVisible() then
+		DepositBankModal.close()
+	end
 	if LoketNameModal.isVisible() then
 		LoketNameModal.close()
+	end
+	if BukuManualUI.isOpen() then
+		BukuManualUI.close()
+	end
+	if BugReportUI.isOpen() then
+		BugReportUI.close()
 	end
 	AudioController.play("sfx_ui_click")
 	ExchangeModal.open(pointId)
@@ -334,7 +345,7 @@ local function updateExchangePointsProximity()
 
 		if dist > EXCHANGE_REARM_DIST then
 			dismissedExchangeVisit[pointId] = nil
-		elseif dist <= EXCHANGE_AUTO_OPEN_DIST and not dismissedExchangeVisit[pointId] and not HUDController.isAnyModalOpen() then
+		elseif dist <= EXCHANGE_AUTO_OPEN_DIST and not dismissedExchangeVisit[pointId] and not HUDController.isAnyModalOpen() and not BugReportUI.isOpen() and not StoryUI.isAnyOpen() then
 			dismissedExchangeVisit[pointId] = true
 			openExchangePointModal(pointId)
 		end
@@ -499,6 +510,15 @@ function InteractionController.init()
 			if ExchangeModal.isVisible() then
 				ExchangeModal.close()
 			end
+			if DepositBankModal.isVisible() then
+				DepositBankModal.close()
+			end
+			if BukuManualUI.isOpen() then
+				BukuManualUI.close()
+			end
+			if BugReportUI.isOpen() then
+				BugReportUI.close()
+			end
 			closeAllTransactionModals()
 			AudioController.play("sfx_ui_click")
 			if questPromptCallback then
@@ -546,6 +566,9 @@ function InteractionController.init()
 
 		local kc = input.KeyCode
 		if kc == Enum.KeyCode.ButtonB or (activeCounterIndex and kc == Enum.KeyCode.Q) then
+			if kc == Enum.KeyCode.ButtonB and (BugReportUI.isOpen() or StoryUI.isAnyOpen()) then
+				return
+			end
 			if BukuManualUI.isOpen() then
 				BukuManualUI.close()
 			elseif ShopModal.isVisible() then
@@ -567,9 +590,12 @@ function InteractionController.init()
 		end
 
 		if kc == Enum.KeyCode.B then
-			if not HUDController.isTransactionModalOpen() and not LoketNameModal.isVisible() then
+			if ShopModal.isVisible() then
 				AudioController.play("sfx_ui_click")
-				ShopModal.toggle()
+				ShopModal.close()
+			elseif not HUDController.isAnyModalOpen() and not BugReportUI.isOpen() and not StoryUI.isAnyOpen() then
+				AudioController.play("sfx_ui_click")
+				ShopModal.open()
 			end
 		elseif kc == Enum.KeyCode.F then
 			if not CounterPCModal.isVisible() then
@@ -706,6 +732,19 @@ function InteractionController.init()
 
 	ClientState.onCustomerChanged(function(evtKind, cust, removedInfo)
 		if not activeCustomerId then
+			if
+				evtKind ~= "removed"
+				and activeCounterIndex ~= nil
+				and cust
+				and cust.nodeType == "counter"
+				and cust.counterIndex == activeCounterIndex
+				and cust.state == "WAITING_INPUT"
+				and (CounterPCModal.isVisible() or View.getCurrentPhase() == "pc" or View.getCurrentPhase() == "berkas")
+			then
+				activeCustomerId = cust.id
+				CounterPCModal.open(activeCounterIndex, cust)
+				View.refresh(activeCounterIndex)
+			end
 			return
 		end
 

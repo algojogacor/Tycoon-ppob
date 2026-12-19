@@ -34,6 +34,7 @@ local RemotesContract = {
 		RequestNightAction = "RequestNightAction",
 		RequestPhoneAction = "RequestPhoneAction",
 		RequestBugReportAction = "RequestBugReportAction",
+		RequestMonetizationAction = "RequestMonetizationAction",
 	},
 
 	ServerToClient = {
@@ -51,6 +52,7 @@ local RemotesContract = {
 		NightStateSync = "NightStateSync",
 		PhoneOrderSync = "PhoneOrderSync",
 		BugReportSync = "BugReportSync",
+		MonetizationSync = "MonetizationSync",
 	},
 }
 

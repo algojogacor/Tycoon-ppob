@@ -196,19 +196,30 @@ local function layoutHudButton()
 		return
 	end
 	local compact = s.X < 970 or s.Y < 510
-	local pad = if compact then 4 else 16
-	local colW = if not compact then 218 elseif s.X < 625 then 116 else 142
-	local btnH = if compact then 44 else 48
+	local inCashier = player:GetAttribute("KasirTahap") ~= nil
+	local pad = if inCashier then 6 elseif compact then 4 else 16
+	local colW = if inCashier
+		then (if not compact then 192 elseif s.X < 625 then 118 else 132)
+		elseif not compact then 218
+		elseif s.X < 625 then 116
+		else 142
+	local btnH = if inCashier then (if compact then 42 else 46) elseif compact then 44 else 48
 
 	-- Cek apakah StoryTrackerBtn sedang tampil; bila tidak tampil, naik mengisi slot atas agar rapi
 	local storyTracker = if hudRootRef then hudRootRef:FindFirstChild("StoryTrackerBtn") else nil
 	local trackerUp = storyTracker ~= nil and storyTracker:IsA("GuiObject") and storyTracker.Visible
-	local inCashier = player:GetAttribute("KasirTahap") ~= nil
 
 	local topY: number
 	if inCashier then
-		-- Saat duduk di kamera FP kasir, pojok kanan atas bersih sehingga tombol WargaChat tetap mudah dijangkau
-		topY = if compact then 8 else 18
+		-- Ikuti batas bawah tumpukan tombol kanan Kasir (Keluar / Buku Catatan / Lihat Berkas) agar 0 tumpang tindih
+		local stackBottomAttr = player:GetAttribute("KasirRightStackBottom")
+		topY = if typeof(stackBottomAttr) == "number"
+			then (math.floor(stackBottomAttr) + (if compact then 6 else 8))
+			else (if compact then 134 else 164)
+	elseif compact and s.X < 500 then
+		-- Pada potret sempit (360x640), ObjectivePill penuh di Y=110..156;
+		-- taruh WargaChatBtn di kanan baris Y=160..204 di atas SeasonalEventText (Y=208+).
+		topY = 160
 	elseif compact then
 		topY = if trackerUp then 110 else 54
 	else
@@ -217,18 +228,25 @@ local function layoutHudButton()
 
 	hudBtn.Position = UDim2.new(1, -pad, 0, topY)
 	hudBtn.Size = UDim2.fromOffset(colW, btnH)
-	hudTitleLbl.Position = UDim2.fromOffset(12, if compact then 3 else 5)
-	hudTitleLbl.Size = UDim2.new(1, -44, 0, if compact then 18 else 20)
-	hudTitleLbl.TextSize = if compact then 14 else 15
+	hudTitleLbl.Position = UDim2.fromOffset(if inCashier and compact then 10 else 12, if compact then 3 else 5)
+	hudTitleLbl.Size = UDim2.new(1, if inCashier and compact then -42 else -44, 0, if compact then 18 else 20)
+	hudTitleLbl.TextSize = if inCashier and compact then 13 elseif compact then 14 else 15
 
-	hudSubLbl.Position = UDim2.fromOffset(12, if compact then 21 else 25)
-	hudSubLbl.Size = UDim2.new(1, -18, 0, if compact then 18 else 19)
+	hudSubLbl.Position = UDim2.fromOffset(if inCashier and compact then 10 else 12, if compact then 21 else 25)
+	hudSubLbl.Size = UDim2.new(1, -16, 0, if compact then 18 else 19)
 	hudSubLbl.TextSize = if compact then 12 else 13
 
 	if stickyNote then
 		local noteY = topY + btnH + 6
 		stickyNote.Position = UDim2.new(1, -pad, 0, noteY)
-		stickyNote.Size = UDim2.fromOffset(if compact then math.min(200, s.X - 24) else 248, if compact then 62 else 70)
+		if inCashier then
+			stickyNote.Size = UDim2.fromOffset(
+				if compact then math.clamp(math.floor(s.X * 0.22), 124, 152) else 220,
+				if compact then 54 else 68
+			)
+		else
+			stickyNote.Size = UDim2.fromOffset(if compact then math.min(200, s.X - 24) else 248, if compact then 62 else 70)
+		end
 	end
 end
 
@@ -1110,6 +1128,7 @@ function PhoneChatUI.init(mainGui: ScreenGui)
 	buildHudControls(root)
 
 	mainGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutHudButton)
+	player:GetAttributeChangedSignal("KasirRightStackBottom"):Connect(layoutHudButton)
 
 	UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
 		if gameProcessed or UserInputService:GetFocusedTextBox() ~= nil or GuiService.MenuIsOpen then

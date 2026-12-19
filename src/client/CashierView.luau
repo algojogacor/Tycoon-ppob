@@ -14,6 +14,7 @@ local Printer = require(script.Parent.UI.ReceiptModal)
 local Theme = require(script.Parent.UI.Theme)
 local ClientState = require(script.Parent.ClientState)
 local Tangan = require(script.Parent.TanganKasir)
+local VoiceDict = require(script.Parent.VoiceDictationController)
 local pl = Players.LocalPlayer
 local View = {}
 local BIND = "PPOB_KameraKasir"
@@ -26,13 +27,23 @@ local layer: ScreenGui? = nil
 local subject: Humanoid? = nil
 local usedBangku = false
 local nextButton: TextButton? = nil
+local exitBtn: TextButton? = nil
 local deskSwitchBtn: TextButton? = nil
 local bookBtn: TextButton? = nil
 local docZoomBtn: TextButton? = nil
 local berkasActionBar: Frame? = nil
 local spokenBar: Frame? = nil
+local spokenHeaderLbl: TextLabel? = nil
+local spokenAudioBadge: TextLabel? = nil
+local spokenDigitsLbl: TextLabel? = nil
+local spokenDigitsConstraint: UITextSizeConstraint? = nil
 local spokenTextLbl: TextLabel? = nil
 local spokenAskBtn: TextButton? = nil
+local spokenCloseBtn: TextButton? = nil
+local lastPhaseSwitchAt = 0
+local lastLisanCustomerId = ""
+local lastActiveCustomerId = ""
+local lastClarifySpokenSeq = 0
 local phase = ""
 local desired = ""
 local activeCounterIdx = 1
@@ -49,8 +60,7 @@ local hidden: {[BasePart]: ConcealedPartState} = {}
 local chairHidden: {[BasePart]: number} = {}
 local disabled: {[LayerCollector]: boolean} = {}
 local conns: {RBXScriptConnection} = {}
-local promptState, mouseState = true,true
-local behavior = Enum.MouseBehavior.Default
+local promptState = true
 local function calm(): boolean
 	return Gui.ReducedMotionEnabled or pl:GetAttribute("KasirTanpaGerak")==true
 end
@@ -165,44 +175,206 @@ end
 local function updateSpokenBanner()
 	local bar = spokenBar
 	local lbl = spokenTextLbl
+	local dLbl = spokenDigitsLbl
+	local hLbl = spokenHeaderLbl
+	local aBadge = spokenAudioBadge
 	if not bar or not lbl then
 		return
 	end
-	if not desk or (phase ~= "pc" and phase ~= "duduk" and phase ~= "berkas") or Tangan.isBusyHandover() then
+	if not desk or (phase ~= "pc" and phase ~= "berkas") or Tangan.isBusyHandover() then
 		bar.Visible = false
 		return
 	end
-	local showSpoken, speakerName, quoteText, remainFrac = Berkas.getSpokenBannerState()
+	local isLisan, custId, speakerName, serviceLabel, rawDigits, packed = Berkas.getSpokenInfo()
+	local showSpoken, bSpeaker, quoteText = Berkas.getSpokenBannerState()
 	if not showSpoken then
 		bar.Visible = false
 		return
 	end
 	local cam = workspace.CurrentCamera
-	local vp = if cam then cam.ViewportSize else Vector2.new(1280, 720)
+	local vp = if layer and layer.AbsoluteSize.X > 0 and layer.AbsoluteSize.Y > 0
+		then layer.AbsoluteSize
+		elseif cam then cam.ViewportSize
+		else Vector2.new(1280, 720)
+	local isNarrow = vp.X < 520
 	local isCompact = vp.Y < 500 or vp.X < 900
-	bar.Size = UDim2.fromOffset(if isCompact then 346 else 486, 48)
-	bar.Position = UDim2.new(0.5, if isCompact then -26 else -16, 0, 5)
+
+	local sep = string.find(packed, "|", 1, true)
+	local grouped = if sep then string.sub(packed, 1, sep - 1) else Berkas.formatSpokenGroups(rawDigits)
+	local lineText = if sep then string.sub(packed, sep + 1) else quoteText
+
+	-- Baik dikte `lisan` maupun balasan klarifikasi berkas fisik tampil di BAWAH (menutupi area keyboard 3D),
+	-- agar tidak pernah menutupi layar monitor NusaBayar di HP maupun PC.
+	local bottomOffset = if phase == "berkas" then (if isCompact then -54 else -64) else -4
+	local maxW = if isNarrow
+		then math.max(260, vp.X - 16)
+		elseif isCompact then math.min(580, vp.X - 24)
+		else math.clamp(vp.X - 240, 460, 760)
+	local cardH = if phase == "berkas" and isCompact then 74 elseif isNarrow then 98 elseif isCompact then 82 else 116
+	bar.AnchorPoint = Vector2.new(0.5, 1)
+	bar.Size = UDim2.fromOffset(maxW, cardH)
+	bar.Position = UDim2.new(0.5, 0, 1, bottomOffset)
 	bar.Visible = true
-	lbl.Text = speakerName .. ": " .. quoteText
-	lbl.TextTransparency = if remainFrac <= 0 then 0.35 else math.clamp((1 - remainFrac) * 0.42, 0, 0.42)
-	if spokenAskBtn then
-		spokenAskBtn.Visible = Berkas.isSpokenOrder()
+
+	local padX = if isCompact then 12 else 16
+	local badgeW = if isNarrow then 86 else 100
+	local rightReserve: number
+	local btnTopReserve: number
+
+	if isLisan then
+		local askBtnW = if isNarrow then 100 elseif isCompact then 112 else 142
+		local askBtnH = if isCompact then 40 else 48
+		if spokenCloseBtn then
+			spokenCloseBtn.Visible = false
+		end
+		if spokenAskBtn then
+			spokenAskBtn.Visible = true
+			spokenAskBtn.Text = "Minta Ulang"
+			spokenAskBtn.Size = UDim2.fromOffset(askBtnW, askBtnH)
+			spokenAskBtn.TextSize = if isNarrow then 13 elseif isCompact then 14 else 16
+			if isNarrow then
+				spokenAskBtn.AnchorPoint = Vector2.new(1, 0)
+				spokenAskBtn.Position = UDim2.new(1, -10, 0, 28)
+			else
+				spokenAskBtn.AnchorPoint = Vector2.new(1, 0.5)
+				spokenAskBtn.Position = UDim2.new(1, -10, 0.5, 0)
+			end
+		end
+		rightReserve = askBtnW + 20
+		btnTopReserve = if isNarrow then badgeW + 20 else rightReserve + badgeW + 10
+	else
+		local closeW = if isNarrow then 52 elseif isCompact then 60 else 76
+		local askBtnW = if isNarrow then 66 elseif isCompact then 74 else 92
+		local btnH = if isCompact then 38 else 46
+		local btnGap = if isCompact then 6 else 8
+		if spokenCloseBtn then
+			spokenCloseBtn.Visible = true
+			spokenCloseBtn.Text = "Tutup"
+			spokenCloseBtn.Size = UDim2.fromOffset(closeW, btnH)
+			spokenCloseBtn.TextSize = if isCompact then 13 else 14
+			spokenCloseBtn.AnchorPoint = Vector2.new(1, 0.5)
+			spokenCloseBtn.Position = UDim2.new(1, -10, 0.5, 0)
+		end
+		if spokenAskBtn then
+			spokenAskBtn.Visible = true
+			spokenAskBtn.Text = "Ulangi"
+			spokenAskBtn.Size = UDim2.fromOffset(askBtnW, btnH)
+			spokenAskBtn.TextSize = if isCompact then 13 else 15
+			spokenAskBtn.AnchorPoint = Vector2.new(1, 0.5)
+			spokenAskBtn.Position = UDim2.new(1, -(10 + closeW + btnGap), 0.5, 0)
+		end
+		rightReserve = closeW + askBtnW + btnGap + 20
+		btnTopReserve = if isNarrow then badgeW + 20 else rightReserve + badgeW + 10
+	end
+
+	local headerH = if phase == "berkas" and isCompact then 16 elseif isCompact then 18 else 22
+	local headerY = if phase == "berkas" and isCompact then 4 elseif isCompact then 5 else 6
+	local digitsY = headerY + headerH
+	local digitsH = if phase == "berkas" and isCompact then 34 elseif isNarrow then 46 elseif isCompact then 36 else 54
+	local subH = if phase == "berkas" and isCompact then 16 elseif isNarrow then 20 elseif isCompact then 18 else 24
+	local subY = math.min(cardH - subH - (if isCompact then 4 else 6), digitsY + digitsH)
+
+	if aBadge then
+		local voiceReady = VoiceDict.isVoiceAvailable()
+		aBadge.Text = if voiceReady then "SUARA DIKTE" else "TEKS SAJA"
+		aBadge.BackgroundColor3 = if voiceReady then Theme.Colors.Gold else Theme.Colors.SurfaceSubtle
+		aBadge.TextColor3 = if voiceReady then Theme.Colors.TextMain else Theme.Colors.TextMuted
+		aBadge.Size = UDim2.fromOffset(badgeW, if phase == "berkas" and isCompact then 16 else 18)
+		aBadge.TextSize = if isNarrow or isCompact then 11 else 12
+		aBadge.Position = if isNarrow
+			then UDim2.new(1, -10, 0, headerY)
+			else UDim2.new(1, -rightReserve, 0, headerY)
+		aBadge.Visible = true
+	end
+	if hLbl then
+		local svc = if serviceLabel ~= "" then ("  ·  " .. serviceLabel) else ""
+		local baseSpeaker = if speakerName ~= "" then speakerName else bSpeaker
+		hLbl.Text = baseSpeaker .. svc
+		hLbl.Position = UDim2.fromOffset(padX, headerY)
+		hLbl.Size = UDim2.new(1, -(btnTopReserve + padX), 0, headerH)
+		hLbl.TextSize = if isNarrow then 12 elseif isCompact then 13 else 15
+		hLbl.Visible = true
+	end
+	if dLbl then
+		dLbl.Text = if grouped ~= "" then grouped else lineText
+		dLbl.Position = UDim2.fromOffset(padX, digitsY)
+		dLbl.Size = UDim2.new(1, -(rightReserve + padX), 0, digitsH)
+		dLbl.TextSize = if isNarrow then 24 elseif isCompact then 26 else 36
+		if spokenDigitsConstraint then
+			spokenDigitsConstraint.MinTextSize = 18
+			spokenDigitsConstraint.MaxTextSize = if isCompact then 28 else 38
+		end
+		dLbl.Visible = true
+	end
+	lbl.Text = if isLisan then lineText else ("\"" .. lineText .. "\"")
+	lbl.TextWrapped = false
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextYAlignment = Enum.TextYAlignment.Center
+	lbl.TextSize = if isNarrow then 11 elseif isCompact then 12 else 14
+	lbl.TextTransparency = 0
+	lbl.Position = UDim2.fromOffset(padX, subY)
+	lbl.Size = UDim2.new(1, -((if isNarrow then 12 else rightReserve) + padX), 0, subH)
+
+	if isLisan then
+		if phase == "pc" and custId ~= "" and custId ~= lastLisanCustomerId and rawDigits ~= "" then
+			lastLisanCustomerId = custId
+			VoiceDict.playDictation(custId, speakerName, rawDigits, false)
+		end
+	else
+		local cSeq = Berkas.getClarifySeq()
+		if cSeq > 0 and cSeq ~= lastClarifySpokenSeq and rawDigits ~= "" then
+			lastClarifySpokenSeq = cSeq
+			VoiceDict.playDictation(custId, speakerName, rawDigits, true)
+		end
 	end
 end
 
 local function updateDeskSwitchButton()
 	local btn = deskSwitchBtn
 	local cam = workspace.CurrentCamera
-	local vp = if cam then cam.ViewportSize else Vector2.new(1280, 720)
+	local vp = if layer and layer.AbsoluteSize.X > 0 and layer.AbsoluteSize.Y > 0
+		then layer.AbsoluteSize
+		elseif cam then cam.ViewportSize
+		else Vector2.new(1280, 720)
 	local isCompact = vp.Y < 500 or vp.X < 900
 	local busy = not desk or phase == "laci" or phase == "antar" or Tangan.isBusyHandover()
 
+	local padR = 6
+	local topRowY = 6
+	local rowH = if isCompact then 36 else 44
+	local gapY = if isCompact then 6 else 8
+	local exitW = if isCompact then 74 else 76
+	local switchW = if isCompact then 100 else 106
+	local toolW = if isCompact then 108 else 128
+
+	if exitBtn then
+		exitBtn.Size = UDim2.fromOffset(exitW, rowH)
+		exitBtn.Position = UDim2.new(1, -padR, 0, topRowY)
+		exitBtn.TextSize = if isCompact then 15 else 16
+	end
+	if btn then
+		btn.Size = UDim2.fromOffset(switchW, rowH)
+		btn.Position = UDim2.new(1, -(padR + exitW + 6), 0, topRowY)
+		btn.TextSize = if isCompact then 14 else 15
+	end
+
+	-- Susun tombol alat meja di rel kanan luar monitor agar layar NusaBayar di HP tidak tertutup.
+	local nextY = topRowY + rowH + gapY
 	if bookBtn then
-		bookBtn.Visible = (not busy) and phase ~= "struk"
+		local showBook = (not busy) and phase ~= "struk"
+		bookBtn.Visible = showBook
+		if showBook then
+			bookBtn.AnchorPoint = Vector2.new(1, 0)
+			bookBtn.Size = UDim2.fromOffset(toolW, rowH)
+			bookBtn.Position = UDim2.new(1, -padR, 0, nextY)
+			bookBtn.TextSize = if isCompact then 13 else 14
+			nextY += rowH + gapY
+		end
 	end
 	if docZoomBtn then
 		local hasDoc = Berkas.hasPhysicalDocument()
-		docZoomBtn.Visible = (not busy) and hasDoc and (phase == "pc" or phase == "duduk" or phase == "berkas")
+		local showDoc = (not busy) and hasDoc and (phase == "pc" or phase == "duduk" or phase == "berkas")
+		docZoomBtn.Visible = showDoc
 		if phase == "berkas" then
 			docZoomBtn.Text = "Ke Layar PC"
 			docZoomBtn.BackgroundColor3 = Theme.Colors.PrimarySoft
@@ -212,8 +384,20 @@ local function updateDeskSwitchButton()
 			docZoomBtn.BackgroundColor3 = Color3.fromHex("FFF6D6")
 			docZoomBtn.TextColor3 = Theme.Colors.TextMain
 		end
+		if showDoc then
+			docZoomBtn.AnchorPoint = Vector2.new(1, 0)
+			docZoomBtn.Size = UDim2.fromOffset(toolW, rowH)
+			docZoomBtn.Position = UDim2.new(1, -padR, 0, nextY)
+			docZoomBtn.TextSize = if isCompact then 13 else 14
+			nextY += rowH + gapY
+		end
 	end
+	pl:SetAttribute("KasirRightStackBottom", nextY - gapY)
+
 	if berkasActionBar then
+		local barH = if isCompact then 42 else 48
+		berkasActionBar.Size = UDim2.fromOffset(332, barH)
+		berkasActionBar.Position = UDim2.new(0.5, 0, 1, if isCompact then -6 else -10)
 		berkasActionBar.Visible = (not busy) and phase == "berkas" and Berkas.hasPhysicalDocument()
 	end
 	updateSpokenBanner()
@@ -252,9 +436,28 @@ local function switch(name: string, seconds: number)
 	duration,startAt = if calm() then 0 else seconds,os.clock()
 	pl:SetAttribute("KasirTahap",name)
 	Tangan.setPhase(name)
+	MejaPC.setPowerInteractive(desk ~= nil and (name == "pc" or name == "duduk"))
 	if name == "struk" then
 		Printer.syncPhoneOrderOnPrinterView()
 	end
+	local pcAny: any = PC
+	if typeof(pcAny.setReturnToPcOverlay) == "function" then
+		pcAny.setReturnToPcOverlay(name == "berkas", function()
+			if not desk or Tangan.isBusyHandover() then
+				return
+			end
+			if os.clock() - lastPhaseSwitchAt < 0.18 then
+				return
+			end
+			if phase == "berkas" then
+				if not PC.isVisible() and typeof(pcAny.openStandalone) == "function" then
+					pcall(pcAny.openStandalone, activeCounterIdx)
+				end
+				View.phase("pc")
+			end
+		end)
+	end
+	lastPhaseSwitchAt = os.clock()
 	updateDeskSwitchButton()
 end
 
@@ -275,15 +478,15 @@ local function framing(cam: Camera): (CFrame,number,Vector3)
 	if phase=="struk" then return Printer.view() end
 	if phase=="berkas" then return Berkas.view(base, cam) end
 	if phase=="pc" then
-		-- Bingkai workstation monitor + tombol daya dagu + ujung keyboard & mouse ergonomis di depan layar.
+		-- Bingkai workstation monitor + tombol daya dagu + berkas warga di kanan agar selalu terlihat & bisa diklik.
 		local screenCenter = Vector3.new(-2.65, 1.38, -0.92)
-		local depth = 3.28
-		local height = 2.46
-		local width = 4.25
-		local visible = math.max(height / .86, width / (aspect * (if size.Y < 500 then .815 else .88)))
-		local fov = math.deg(2 * math.atan(visible / (2 * depth)))
-		local eye = base:PointToWorldSpace(Vector3.new(screenCenter.X, screenCenter.Y + 0.14, screenCenter.Z + depth))
-		local aim = base:PointToWorldSpace(Vector3.new(screenCenter.X, screenCenter.Y - 0.16, screenCenter.Z))
+		local depth = 3.52
+		local height = 2.58
+		local width = 5.18
+		local visible = math.max(height / .86, width / (aspect * (if size.Y < 500 then .84 else .90)))
+		local fov = math.min(98, math.deg(2 * math.atan(visible / (2 * depth))))
+		local eye = base:PointToWorldSpace(Vector3.new(-2.30, screenCenter.Y + 0.14, screenCenter.Z + depth))
+		local aim = base:PointToWorldSpace(Vector3.new(-2.26, screenCenter.Y - 0.16, screenCenter.Z))
 		return CFrame.lookAt(eye, aim), fov, aim
 	end
 	if phase=="laci" then
@@ -357,6 +560,23 @@ function View.refresh(index: number)
 	local buyer = ClientState.getMyCounterCustomer(index)
 	Tangan.setCustomer(if buyer then buyer.id else nil, index)
 	Berkas.setCustomer(index, buyer)
+	if buyer then
+		VoiceDict.preloadVoiceForCustomer(buyer.id, buyer.displayName)
+	end
+	local newActiveId = if buyer then buyer.id else ""
+	if lastActiveCustomerId ~= "" and newActiveId ~= lastActiveCustomerId then
+		lastClarifySpokenSeq = 0
+		VoiceDict.stop()
+	end
+	lastActiveCustomerId = newActiveId
+	if lastLisanCustomerId ~= "" and (not buyer or buyer.id ~= lastLisanCustomerId) then
+		lastLisanCustomerId = ""
+		VoiceDict.stop()
+		VoiceDict.resetAutoDictation()
+	elseif not buyer then
+		lastLisanCustomerId = ""
+		lastClarifySpokenSeq = 0
+	end
 	if phase == "berkas" and not Berkas.hasPhysicalDocument() then
 		View.phase(if buyer then "pc" else "duduk")
 	end
@@ -427,9 +647,19 @@ function View.leave()
 	MejaPC.setPowerInteractive(false)
 	Printer.setPowerInteractive(false)
 	Berkas.setSeated(false)
+	VoiceDict.stop()
+	VoiceDict.resetAutoDictation()
+	lastLisanCustomerId = ""
+	lastActiveCustomerId = ""
+	lastClarifySpokenSeq = 0
+	pl:SetAttribute("KasirRightStackBottom", nil)
+	local pcAnyLeave: any = PC
+	if typeof(pcAnyLeave.setReturnToPcOverlay) == "function" then
+		pcAnyLeave.setReturnToPcOverlay(false, nil)
+	end
 	restoreCashierChair()
 	if layer then layer:Destroy() end
-	layer,nextButton,deskSwitchBtn,bookBtn,docZoomBtn,berkasActionBar,spokenBar,spokenTextLbl,spokenAskBtn=nil,nil,nil,nil,nil,nil,nil,nil,nil
+	layer,nextButton,exitBtn,deskSwitchBtn,bookBtn,docZoomBtn,berkasActionBar,spokenBar,spokenHeaderLbl,spokenAudioBadge,spokenDigitsLbl,spokenDigitsConstraint,spokenTextLbl,spokenAskBtn,spokenCloseBtn=nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil
 	if usedBangku then
 		usedBangku = false
 		local bangku = getBangku()
@@ -443,11 +673,13 @@ function View.leave()
 	end
 	subject=nil
 	Prompts.Enabled = promptState
-	Input.MouseBehavior,Input.MouseIconEnabled=behavior,mouseState
+	-- Jangan pernah mengembalikan MouseBehavior terkunci atau MouseIconEnabled = false saat keluar ke free roam!
+	Input.MouseBehavior = Enum.MouseBehavior.Default
+	Input.MouseIconEnabled = true
 	pl:SetAttribute("KasirTahap",nil)
 	local c=workspace.CurrentCamera
 	if c then
-		c.CFrame,c.Focus,c.FieldOfView=original,originalFocus,oldFov
+		c.CFrame,c.Focus,c.FieldOfView=original,originalFocus,if oldFov > 10 then oldFov else 70
 		local h=pl.Character and pl.Character:FindFirstChildOfClass("Humanoid")
 		if h then c.CameraSubject=h end
 		c.CameraType=Enum.CameraType.Custom
@@ -466,8 +698,10 @@ function View.enter(index:number, stand:()->(), serve:()->()):boolean
 	bin.Name="MejaPemain"
 	bin.Parent=workspace
 	desk=bin
-	promptState,mouseState,behavior=Prompts.Enabled,Input.MouseIconEnabled,Input.MouseBehavior
+	promptState=Prompts.Enabled
 	Prompts.Enabled=false
+	Input.MouseBehavior = Enum.MouseBehavior.Default
+	Input.MouseIconEnabled = true
 	original,originalFocus,oldFov = cam.CFrame,cam.Focus,cam.FieldOfView
 	subject=hum
 	usedBangku = false
@@ -504,13 +738,15 @@ function View.enter(index:number, stand:()->(), serve:()->()):boolean
 	gui.Name="PPOB_Kursi"
 	gui.ResetOnSpawn=false
 	gui.DisplayOrder=42
-	gui.ScreenInsets=Enum.ScreenInsets.DeviceSafeInsets
+	gui.ScreenInsets=Enum.ScreenInsets.CoreUISafeInsets
 	gui.Parent=pl:WaitForChild("PlayerGui")
 	layer=gui
+	table.insert(conns, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateDeskSwitchButton))
 	local exit=Theme.createButton({Name="BerdiriBtn",Text="Keluar",Parent=gui,BgColor=Theme.Colors.SurfaceWhite,
 		TextColor=Theme.Colors.PrimaryDark,Size=UDim2.fromOffset(76,44),Position=UDim2.new(1,-6,0,6),AnchorPoint=Vector2.new(1,0),TextSize=16})
 	Theme.addStroke(exit,Theme.Colors.PrimaryDark,2)
 	exit.Modal=true
+	exitBtn=exit
 	exit.Activated:Connect(stand)
 	local switchDesk=Theme.createButton({Name="DeskSwitchBtn",Text="Ke Printer",Parent=gui,BgColor=Theme.Colors.SurfaceWhite,
 		TextColor=Theme.Colors.PrimaryDark,Size=UDim2.fromOffset(106,44),Position=UDim2.new(1,-88,0,6),AnchorPoint=Vector2.new(1,0),TextSize=15})
@@ -529,16 +765,17 @@ function View.enter(index:number, stand:()->(), serve:()->()):boolean
 		end
 	end)
 
-	-- Tombol diegetik Buku Catatan Paman Hendra & Lihat Berkas Warga di margin kiri luar monitor
+	-- Tombol diegetik Buku Catatan Paman Hendra & Lihat Berkas Warga di rel kanan luar monitor
 	local manualBtn = Theme.createButton({
 		Name = "BukuCatatanBtn",
 		Text = "Buku Catatan",
 		Parent = gui,
 		BgColor = Color3.fromHex("FAF0D4"),
 		TextColor = Theme.Colors.PrimaryDark,
-		Size = UDim2.fromOffset(106, 44),
-		Position = UDim2.new(0, 6, 0, 54),
-		TextSize = 14,
+		Size = UDim2.fromOffset(108, 36),
+		Position = UDim2.new(1, -6, 0, 48),
+		AnchorPoint = Vector2.new(1, 0),
+		TextSize = 13,
 	})
 	Theme.addStroke(manualBtn, Color3.fromHex("8C5E2A"), 2)
 	bookBtn = manualBtn
@@ -553,9 +790,10 @@ function View.enter(index:number, stand:()->(), serve:()->()):boolean
 		Parent = gui,
 		BgColor = Color3.fromHex("FFF6D6"),
 		TextColor = Theme.Colors.TextMain,
-		Size = UDim2.fromOffset(106, 44),
-		Position = UDim2.new(0, 6, 0, 104),
-		TextSize = 14,
+		Size = UDim2.fromOffset(108, 36),
+		Position = UDim2.new(1, -6, 0, 90),
+		AnchorPoint = Vector2.new(1, 0),
+		TextSize = 13,
 	})
 	Theme.addStroke(zoomDoc, Theme.Colors.PrimaryDark, 2)
 	zoomDoc.Visible = false
@@ -620,32 +858,91 @@ function View.enter(index:number, stand:()->(), serve:()->()):boolean
 		View.phase("pc")
 	end)
 
-	-- Pita ucapan warga untuk mode lisan (memudar setelah ~7.5 dtk) + tombol Minta Sebut Ulang
+	-- Kartu dikte nomor lisan besar & kontras tinggi di area bawah (menutupi keyboard 3D), tetap tampil selama mengetik.
 	local sBar = Instance.new("Frame")
 	sBar.Name = "UcapanWargaBar"
-	sBar.Size = UDim2.fromOffset(486, 48)
-	sBar.Position = UDim2.new(0.5, -16, 0, 5)
-	sBar.AnchorPoint = Vector2.new(0.5, 0)
-	sBar.BackgroundColor3 = Color3.fromHex("FFFDF2")
+	sBar.Size = UDim2.fromOffset(720, 114)
+	sBar.Position = UDim2.new(0.5, 0, 1, -8)
+	sBar.AnchorPoint = Vector2.new(0.5, 1)
+	sBar.BackgroundColor3 = Theme.Colors.ReceiptPaper
 	sBar.BorderSizePixel = 0
+	sBar.ClipsDescendants = true
+	sBar.Active = true
+	sBar.ZIndex = 20
 	sBar.Visible = false
 	sBar.Parent = gui
-	Theme.addCorner(sBar, 12)
-	Theme.addStroke(sBar, Theme.Colors.PrimaryDark, 2)
+	Theme.addCorner(sBar, 14)
+	Theme.addStroke(sBar, Theme.Colors.PrimaryDark, 2.5)
 	spokenBar = sBar
+
+	local sHeader = Instance.new("TextLabel")
+	sHeader.Name = "UcapanHeader"
+	sHeader.Position = UDim2.fromOffset(16, 6)
+	sHeader.Size = UDim2.new(1, -290, 0, 22)
+	sHeader.BackgroundTransparency = 1
+	sHeader.AutoLocalize = false
+	sHeader.Font = Theme.Fonts.Heading
+	sHeader.TextSize = 15
+	sHeader.TextXAlignment = Enum.TextXAlignment.Left
+	sHeader.TextTruncate = Enum.TextTruncate.AtEnd
+	sHeader.TextColor3 = Theme.Colors.PrimaryDark
+	sHeader.Text = ""
+	sHeader.ZIndex = 21
+	sHeader.Parent = sBar
+	spokenHeaderLbl = sHeader
+
+	local sBadge = Instance.new("TextLabel")
+	sBadge.Name = "AudioStatusBadge"
+	sBadge.Position = UDim2.new(1, -166, 0, 7)
+	sBadge.AnchorPoint = Vector2.new(1, 0)
+	sBadge.Size = UDim2.fromOffset(102, 20)
+	sBadge.BackgroundColor3 = Theme.Colors.Gold
+	sBadge.BorderSizePixel = 0
+	sBadge.AutoLocalize = false
+	sBadge.Font = Theme.Fonts.Heading
+	sBadge.TextSize = 12
+	sBadge.TextColor3 = Theme.Colors.TextMain
+	sBadge.Text = "SUARA DIKTE"
+	sBadge.ZIndex = 21
+	sBadge.Parent = sBar
+	Theme.addCorner(sBadge, 6)
+	spokenAudioBadge = sBadge
+
+	local sDigits = Instance.new("TextLabel")
+	sDigits.Name = "UcapanNomorBesar"
+	sDigits.Position = UDim2.fromOffset(16, 28)
+	sDigits.Size = UDim2.new(1, -178, 0, 52)
+	sDigits.BackgroundTransparency = 1
+	sDigits.AutoLocalize = false
+	sDigits.Font = Enum.Font.GothamBlack
+	sDigits.TextSize = 38
+	sDigits.TextScaled = true
+	sDigits.TextXAlignment = Enum.TextXAlignment.Left
+	sDigits.TextYAlignment = Enum.TextYAlignment.Center
+	sDigits.TextColor3 = Theme.Colors.TextMain
+	sDigits.Text = ""
+	sDigits.ZIndex = 21
+	sDigits.Parent = sBar
+	local dLim = Instance.new("UITextSizeConstraint")
+	dLim.MinTextSize = 22
+	dLim.MaxTextSize = 40
+	dLim.Parent = sDigits
+	spokenDigitsConstraint = dLim
+	spokenDigitsLbl = sDigits
 
 	local sTxt = Instance.new("TextLabel")
 	sTxt.Name = "UcapanText"
-	sTxt.Position = UDim2.fromOffset(12, 3)
-	sTxt.Size = UDim2.new(1, -132, 1, -6)
+	sTxt.Position = UDim2.fromOffset(16, 80)
+	sTxt.Size = UDim2.new(1, -178, 0, 26)
 	sTxt.BackgroundTransparency = 1
 	sTxt.AutoLocalize = false
 	sTxt.Font = Theme.Fonts.SemiBold
 	sTxt.TextSize = 14
-	sTxt.TextWrapped = true
+	sTxt.TextTruncate = Enum.TextTruncate.AtEnd
 	sTxt.TextXAlignment = Enum.TextXAlignment.Left
-	sTxt.TextColor3 = Theme.Colors.TextMain
+	sTxt.TextColor3 = Theme.Colors.TextMuted
 	sTxt.Text = ""
+	sTxt.ZIndex = 21
 	sTxt.Parent = sBar
 	spokenTextLbl = sTxt
 
@@ -655,19 +952,86 @@ function View.enter(index:number, stand:()->(), serve:()->()):boolean
 		Parent = sBar,
 		BgColor = Theme.Colors.Gold,
 		TextColor = Theme.Colors.TextMain,
-		Size = UDim2.fromOffset(114, 44),
-		Position = UDim2.new(1, -2, 0.5, 0),
+		Size = UDim2.fromOffset(146, 52),
+		Position = UDim2.new(1, -12, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
-		TextSize = 14,
+		TextSize = 16,
+		Radius = 10,
 	})
+	repeatBtn.ZIndex = 22
+	Theme.addStroke(repeatBtn, Theme.Colors.PrimaryDark, 2)
 	spokenAskBtn = repeatBtn
 	repeatBtn.Activated:Connect(function()
 		if not desk then return end
-		Berkas.askCustomerClarify(activeCounterIdx)
+		local isLisan, custId, speakerName, _svc, rawDigits = Berkas.getSpokenInfo()
+		if isLisan then
+			Berkas.askCustomerClarify(activeCounterIdx)
+			if rawDigits ~= "" then
+				VoiceDict.playDictation(custId, speakerName, rawDigits, true)
+			end
+		elseif rawDigits ~= "" then
+			VoiceDict.playDictation(custId, speakerName, rawDigits, true)
+		end
 	end)
 
+	local closeSpokenBtn = Theme.createButton({
+		Name = "TutupUcapanBtn",
+		Text = "Tutup",
+		Parent = sBar,
+		BgColor = Theme.Colors.SurfaceWhite,
+		TextColor = Theme.Colors.PrimaryDark,
+		Size = UDim2.fromOffset(72, 46),
+		Position = UDim2.new(1, -10, 0.5, 0),
+		AnchorPoint = Vector2.new(1, 0.5),
+		TextSize = 14,
+		Radius = 10,
+	})
+	closeSpokenBtn.ZIndex = 22
+	closeSpokenBtn.Visible = false
+	Theme.addStroke(closeSpokenBtn, Theme.Colors.PrimaryDark, 2)
+	spokenCloseBtn = closeSpokenBtn
+	closeSpokenBtn.Activated:Connect(function()
+		VoiceDict.stop()
+		Berkas.dismissClarifyBanner()
+	end)
+
+	-- Klik / ketuk langsung area PC (saat melihat berkas) untuk kembali ke PC, atau klik kertas (saat di PC) untuk membuka berkas.
 	table.insert(conns, Input.InputBegan:Connect(function(inp, processed)
 		if processed or Input:GetFocusedTextBox() ~= nil or Gui.MenuIsOpen or not desk or Tangan.isBusyHandover() then
+			return
+		end
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			if os.clock() - lastPhaseSwitchAt < 0.18 then
+				return
+			end
+			local camNow = workspace.CurrentCamera
+			if camNow and equipment then
+				local pos = inp.Position
+				local ray = camNow:ScreenPointToRay(pos.X, pos.Y)
+				local rParams = RaycastParams.new()
+				rParams.FilterType = Enum.RaycastFilterType.Include
+				rParams.FilterDescendantsInstances = { equipment }
+				local hit = workspace:Raycast(ray.Origin, ray.Direction * 18, rParams)
+				if hit and hit.Instance then
+					if phase == "berkas" then
+						local term = equipment:FindFirstChild("TerminalLoket")
+						if term and hit.Instance:IsDescendantOf(term) then
+							local pcAny: any = PC
+							if not PC.isVisible() and typeof(pcAny.openStandalone) == "function" then
+								pcall(pcAny.openStandalone, activeCounterIdx)
+							end
+							View.phase("pc")
+							return
+						end
+					elseif (phase == "pc" or phase == "duduk") and Berkas.hasPhysicalDocument() then
+						local docModel = equipment:FindFirstChild("BerkasPelangganMeja")
+						if docModel and hit.Instance:IsDescendantOf(docModel) then
+							View.phase("berkas")
+							return
+						end
+					end
+				end
+			end
 			return
 		end
 		if inp.KeyCode == Enum.KeyCode.Tab then
@@ -719,6 +1083,9 @@ Printer.setViewBridge({
 
 Berkas.onDocumentClicked(function()
 	if not desk or Tangan.isBusyHandover() then
+		return
+	end
+	if os.clock() - lastPhaseSwitchAt < 0.18 then
 		return
 	end
 	if phase == "berkas" then

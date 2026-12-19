@@ -21,7 +21,7 @@ local bank: { [string]: Cue } = {
 		},
 	},
 	Ayam = {
-		volume = 0.135,
+		volume = 0.24,
 		looped = false,
 		clips = {
 			{ id = "rbxassetid://118653062220935", seconds = 3.84, creator = "awolfem", name = "rooster_crowing" },

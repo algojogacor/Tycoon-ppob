@@ -15,6 +15,7 @@ local RunService = game:GetService("RunService")
 
 local CustomersConfig = require(ReplicatedStorage.Shared.Config.CustomersConfig)
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
+local IdpelFormat = require(ReplicatedStorage.Shared.IdpelFormat)
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
 local TransactionsConfig = require(ReplicatedStorage.Shared.Config.TransactionsConfig)
 local Audio = require(script.Parent.Parent.AudioController)
@@ -32,8 +33,9 @@ local ang = CFrame.Angles
 local hex = Color3.fromHex
 local localPlayer = Players.LocalPlayer
 
-local LISAN_FRESH_DURATION = 7.5
-local LISAN_CLARIFIED_DURATION = 14.0
+local LISAN_PERSISTENT = true -- Dikte lisan tetap tampil selama menunggu input pemain (tidak memudar/hilang sendiri)
+local LISAN_FRESH_DURATION = 18
+local LISAN_CLARIFIED_DURATION = 99999
 
 local NATURAL_PRODUCT_FALLBACK: { [string]: string } = {
 	pln_prepaid = "Token Listrik",
@@ -41,19 +43,19 @@ local NATURAL_PRODUCT_FALLBACK: { [string]: string } = {
 	pln_token = "Token Listrik",
 	pln_postpaid = "Tagihan Listrik",
 	tagihan_pln = "Tagihan Listrik",
-	pdam_kota = "Air PDAM Kota",
-	pdam = "Air PDAM Kota",
-	pdam_kab = "Air PDAM Kabupaten",
+	pdam_kota = "Air PDAM Surabaya",
+	pdam = "Air PDAM Surabaya",
+	pdam_kab = "Air PDAM Kab. Malang",
 	bpjs = "Iuran BPJS Kesehatan",
-	wifi = "Internet WiFi Rumah",
+	wifi = "WiFi IndiRumah",
 	pulsa = "Pulsa HP",
-	topup_ewallet = "Pulsa HP",
-	ewallet = "Pulsa HP",
+	topup_ewallet = "Isi Dompet Digital",
+	ewallet = "Isi Dompet Digital",
 	transfer_bank = "Transfer Bank",
 	paket_cod = "Transfer Bank",
 	kolektif = "Tagihan Kolektif RT",
 	cicilan = "Angsuran Motor",
-	pbb = "Pajak PBB Rumah",
+	pbb = "Pajak PBB Kab. Malang",
 }
 
 type MountedDeskItems = {
@@ -82,8 +84,9 @@ local mounted: MountedDeskItems? = nil
 local seatedMode = false
 local currentCustomer: ClientState.ClientCustomer? = nil
 local currentMediaType: MediaType = "kertas_rapi"
-local clarifiedOverrideByCustomer: { [string]: { clarified: boolean, clarifyLine: string?, cleanIdpel: string? } } = {}
+local clarifiedOverrideByCustomer: { [string]: { clarified: boolean, clarifyLine: string?, cleanIdpel: string?, seq: number, dismissed: boolean } } = {}
 local lisanSpokenAtByCustomer: { [string]: { startAt: number, duration: number } } = {}
+local clarifySeqCounter = 0
 local lastRenderSignature = ""
 
 local onDocClickedCallback: (() -> ())? = nil
@@ -136,19 +139,11 @@ local function groupDigits(raw: string): { string }
 	return chars
 end
 
-local function formatSpacedIdpel(raw: string): string
-	local clean = string.gsub(raw, "%D", "")
-	if clean == "" then
-		return "-"
+local function formatSpacedIdpel(raw: string, productId: string?): string
+	if typeof(productId) == "string" and productId ~= "" then
+		return IdpelFormat.formatForDisplay(productId, raw)
 	end
-	local parts: { string } = {}
-	local i = 1
-	while i <= #clean do
-		local j = math.min(#clean, i + 3)
-		table.insert(parts, string.sub(clean, i, j))
-		i = j + 1
-	end
-	return table.concat(parts, " ")
+	return IdpelFormat.formatForDisplay(nil, raw)
 end
 
 local function extractMeta(c: ClientState.ClientCustomer): { [string]: any }
@@ -180,11 +175,11 @@ local function extractMeta(c: ClientState.ClientCustomer): { [string]: any }
 	local clarifyLine = if ov and typeof(ov.clarifyLine) == "string" and ov.clarifyLine ~= ""
 		then ov.clarifyLine
 		elseif typeof(meta.clarifyLine) == "string" and meta.clarifyLine ~= "" then meta.clarifyLine
-		else string.format("Nomor saya %s ya, untuk %s.", formatSpacedIdpel(idpel), naturalLabel)
+		else string.format("Nomor saya %s ya, untuk %s.", formatSpacedIdpel(idpel, svcId), naturalLabel)
 
 	local spokenIntro = if typeof(meta.spokenIntro) == "string" and meta.spokenIntro ~= ""
 		then meta.spokenIntro
-		else string.format("Tolong %s ke nomor %s ya.", string.lower(naturalLabel), formatSpacedIdpel(idpel))
+		else string.format("Tolong %s ke nomor %s ya.", string.lower(naturalLabel), formatSpacedIdpel(idpel, svcId))
 
 	local writtenName: string? = nil
 	if typeof(meta.writtenName) == "string" and meta.writtenName ~= "" then
@@ -212,6 +207,11 @@ local function extractMeta(c: ClientState.ClientCustomer): { [string]: any }
 		transferNote = if typeof(meta.transferNote) == "string" then meta.transferNote else nil,
 		transferAmount = if typeof(meta.transferAmount) == "number" then meta.transferAmount else nil,
 		paperSeed = tonumber(meta.paperSeed) or 107,
+		bpjsVaNumber = if typeof(meta.bpjsVaNumber) == "string" then meta.bpjsVaNumber else nil,
+		prefersVa = meta.prefersVa == true,
+		operatorName = if typeof(meta.operatorName) == "string" then meta.operatorName else nil,
+		spokenOperatorName = if typeof(meta.spokenOperatorName) == "string" then meta.spokenOperatorName else nil,
+		operatorMismatch = meta.operatorMismatch == true,
 	}
 end
 
@@ -283,14 +283,35 @@ local function drawAmbiguousGlyph(parent: Instance, trueDigit: string, pairDigit
 	box.BackgroundTransparency = 1
 	box.Parent = parent
 
-	local function strokeSeg(cx: number, cy: number, w: number, h: number, rotDeg: number)
+	-- Noda tinta / coretan samar supaya langsung kelihatan beda dan perlu ditanyakan ke pelanggan
+	local smudge = Instance.new("Frame")
+	smudge.AnchorPoint = Vector2.new(0.5, 0.5)
+	smudge.Position = UDim2.fromScale(0.50, 0.52)
+	smudge.Size = UDim2.fromScale(0.94, 0.78)
+	smudge.BackgroundColor3 = hex("C9AE82")
+	smudge.BackgroundTransparency = 0.22
+	smudge.BorderSizePixel = 0
+	smudge.ZIndex = 1
+	smudge.Parent = box
+	local sc = Instance.new("UICorner")
+	sc.CornerRadius = UDim.new(1, 0)
+	sc.Parent = smudge
+	local ss = Instance.new("UIStroke")
+	ss.Color = hex("8A6236")
+	ss.Thickness = 1.5
+	ss.Transparency = 0.35
+	ss.Parent = smudge
+
+	local function strokeSeg(cx: number, cy: number, w: number, h: number, rotDeg: number, tr: number?)
 		local seg = Instance.new("Frame")
 		seg.AnchorPoint = Vector2.new(0.5, 0.5)
 		seg.Position = UDim2.fromScale(cx, cy)
 		seg.Size = UDim2.new(w, 0, h, 0)
 		seg.Rotation = rotDeg
 		seg.BackgroundColor3 = inkCol
+		seg.BackgroundTransparency = tr or 0.1
 		seg.BorderSizePixel = 0
+		seg.ZIndex = 2
 		seg.Parent = box
 		local cr = Instance.new("UICorner")
 		cr.CornerRadius = UDim.new(0.5, 0)
@@ -299,10 +320,11 @@ local function drawAmbiguousGlyph(parent: Instance, trueDigit: string, pairDigit
 
 	local pair = tostring(pairDigit or "")
 	if (trueDigit == "1" or trueDigit == "7") and (pair == "7" or pair == "1" or pair == "") then
-		-- Bendera atas agak panjang miring + batang miring + coretan tengah tipis (mirip 1 sekaligus 7)
-		strokeSeg(0.42, 0.22, 0.54, 0.10, -11)
-		strokeSeg(0.56, 0.54, 0.13, 0.68, 12)
-		strokeSeg(0.48, 0.54, 0.28, 0.07, -6)
+		-- Tumpukan batang tegak '1' + garis atas miring samar + coretan silang agar tidak terbaca sebagai '7' rapi
+		strokeSeg(0.50, 0.52, 0.15, 0.66, 6, 0.08)
+		strokeSeg(0.42, 0.23, 0.46, 0.09, -15, 0.32)
+		strokeSeg(0.52, 0.46, 0.52, 0.08, -28, 0.36)
+		strokeSeg(0.48, 0.60, 0.44, 0.07, 19, 0.40)
 	elseif (trueDigit == "0" or trueDigit == "6") and (pair == "6" or pair == "0" or pair == "") then
 		-- Lingkaran bawah dengan ekor atas setengah terbuka (mirip 0 sekaligus 6)
 		strokeSeg(0.30, 0.50, 0.12, 0.56, 10)
@@ -319,6 +341,20 @@ local function drawAmbiguousGlyph(parent: Instance, trueDigit: string, pairDigit
 		strokeSeg(0.68, 0.64, 0.12, 0.32, -8)
 		strokeSeg(0.32, 0.52, 0.10, 0.44, 14)
 	end
+
+	-- Tanda tanya merah kecil agar pemain langsung sadar angka ini samar dan bisa ditanyakan
+	local qLbl = Instance.new("TextLabel")
+	qLbl.Name = "AmbiguousMark"
+	qLbl.Position = UDim2.fromScale(0.52, -0.10)
+	qLbl.Size = UDim2.fromScale(0.55, 0.36)
+	qLbl.BackgroundTransparency = 1
+	qLbl.AutoLocalize = false
+	qLbl.Font = Enum.Font.GothamBlack
+	qLbl.TextScaled = true
+	qLbl.TextColor3 = hex("B91C1C")
+	qLbl.Text = "?"
+	qLbl.ZIndex = 4
+	qLbl.Parent = box
 end
 
 local function renderDigitsRow(
@@ -330,10 +366,22 @@ local function renderDigitsRow(
 	ambiguousPair: string?,
 	clarified: boolean,
 	inkCol: Color3,
-	font: Enum.Font
+	font: Enum.Font,
+	productId: string?
 )
-	local chars = groupDigits(idpel)
-	local count = #chars
+	local formatted = IdpelFormat.formatForDisplay(productId, idpel)
+	local tokens: { { ch: string, digitIdx: number? } } = {}
+	local digitCursor = 0
+	for i = 1, #formatted do
+		local ch = string.sub(formatted, i, i)
+		if string.match(ch, "%d") then
+			digitCursor += 1
+			table.insert(tokens, { ch = ch, digitIdx = digitCursor })
+		else
+			table.insert(tokens, { ch = ch, digitIdx = nil })
+		end
+	end
+	local count = #tokens
 	if count == 0 then
 		return
 	end
@@ -345,41 +393,60 @@ local function renderDigitsRow(
 	row.BackgroundTransparency = 1
 	row.Parent = parent
 
-	local extraGaps = math.floor((count - 1) / 4)
-	local availW = 360 - extraGaps * 10
-	local cellW = math.clamp(math.floor(availW / math.max(1, count)), 20, 34)
-	local totalW = count * cellW + extraGaps * 10
+	local sepCount = 0
+	for _, tk in ipairs(tokens) do
+		if tk.digitIdx == nil then
+			sepCount += 1
+		end
+	end
+	local digitCount = count - sepCount
+	local sepW = 10
+	local availW = 360 - sepCount * sepW
+	local cellW = math.clamp(math.floor(availW / math.max(1, digitCount)), 20, 38)
+	local totalW = digitCount * cellW + sepCount * sepW
 	local curX = math.max(0, math.floor((364 - totalW) * 0.5))
 
-	for idx, ch in ipairs(chars) do
-		local cell = Instance.new("Frame")
-		cell.Position = UDim2.fromOffset(curX, 0)
-		cell.Size = UDim2.fromOffset(cellW, heightPx)
-		cell.BackgroundTransparency = 1
-		cell.Parent = row
-
-		if ambiguousIdx == idx and not clarified then
-			drawAmbiguousGlyph(cell, ch, ambiguousPair, inkCol)
-		else
-			local lbl = Instance.new("TextLabel")
-			lbl.Size = UDim2.fromScale(1, 1)
-			lbl.BackgroundTransparency = 1
-			lbl.AutoLocalize = false
-			lbl.Font = font
-			lbl.TextScaled = true
-			lbl.TextColor3 = if ambiguousIdx == idx and clarified then hex("0F4C81") else inkCol
-			lbl.Text = ch
-			lbl.Parent = cell
-
-			if ambiguousIdx == idx and clarified then
-				-- Lingkaran oval pulpen biru ganda tidak simetris sesudah pemain bertanya ke pelanggan
-				drawHandOval(cell, -3, 2, cellW + 6, heightPx - 4, hex("1B5E9E"))
+	for _, tk in ipairs(tokens) do
+		if tk.digitIdx == nil then
+			if tk.ch == "-" then
+				local dash = Instance.new("TextLabel")
+				dash.Position = UDim2.fromOffset(curX, 0)
+				dash.Size = UDim2.fromOffset(sepW, heightPx)
+				dash.BackgroundTransparency = 1
+				dash.AutoLocalize = false
+				dash.Font = font
+				dash.TextScaled = true
+				dash.TextColor3 = inkCol
+				dash.Text = "-"
+				dash.Parent = row
 			end
-		end
+			curX += sepW
+		else
+			local dIdx = tk.digitIdx :: number
+			local cell = Instance.new("Frame")
+			cell.Position = UDim2.fromOffset(curX, 0)
+			cell.Size = UDim2.fromOffset(cellW, heightPx)
+			cell.BackgroundTransparency = 1
+			cell.Parent = row
 
-		curX += cellW
-		if idx % 4 == 0 and idx < count then
-			curX += 10
+			if ambiguousIdx == dIdx and not clarified then
+				drawAmbiguousGlyph(cell, tk.ch, ambiguousPair, inkCol)
+			else
+				local lbl = Instance.new("TextLabel")
+				lbl.Size = UDim2.fromScale(1, 1)
+				lbl.BackgroundTransparency = 1
+				lbl.AutoLocalize = false
+				lbl.Font = font
+				lbl.TextScaled = true
+				lbl.TextColor3 = if ambiguousIdx == dIdx and clarified then hex("0F4C81") else inkCol
+				lbl.Text = tk.ch
+				lbl.Parent = cell
+
+				if ambiguousIdx == dIdx and clarified then
+					drawHandOval(cell, -3, 2, cellW + 6, heightPx - 4, hex("1B5E9E"))
+				end
+			end
+			curX += cellW
 		end
 	end
 end
@@ -392,6 +459,7 @@ local function paintDocumentSurface(m: MountedDeskItems, meta: { [string]: any }
 	local media = meta.mediaType :: MediaType
 	local seed = tonumber(meta.paperSeed) or 107
 	local yawDeg = ((seed % 11) - 5) * 1.4
+	local flatYawDeg = ((seed % 7) - 3) * 0.8
 	local docBase = m.base * cf(0.16, 0.016, -0.82) * ang(0, math.rad(yawDeg), 0)
 
 	m.creaseLeft.Transparency = 1
@@ -400,9 +468,10 @@ local function paintDocumentSurface(m: MountedDeskItems, meta: { [string]: any }
 
 	if media == "kartu_resmi" then
 		-- Kartu pelanggan resmi berlaminasi (lanskap tebal)
+		local cardBase = m.base * cf(0.16, 0.016, -0.82) * ang(0, math.rad(flatYawDeg), 0)
 		m.docSheet.Size = v(0.76, 0.022, 1.18)
 		m.docSheet.Color = hex("F4F8F7")
-		m.docSheet.CFrame = docBase * ang(0, -math.pi * 0.5, 0)
+		m.docSheet.CFrame = cardBase * ang(0, -math.pi * 0.5, 0)
 		m.docSurfaceGui.CanvasSize = Vector2.new(420, 270)
 		m.docRoot.BackgroundColor3 = hex("F4F8F7")
 
@@ -413,9 +482,11 @@ local function paintDocumentSurface(m: MountedDeskItems, meta: { [string]: any }
 			elseif string.find(pid, "pdam", 1, true) then hex("1762A6")
 			else hex("1D5B4F")
 		local cardTitle = if string.find(pid, "pln", 1, true)
-			then "KARTU PELANGGAN LISTRIK"
-			elseif string.find(pid, "bpjs", 1, true) then "KARTU KESEHATAN WARGA"
-			elseif string.find(pid, "pdam", 1, true) then "KARTU PELANGGAN AIR"
+			then "KARTU PELANGGAN PLN"
+			elseif string.find(pid, "bpjs", 1, true) then "KARTU BPJS KESEHATAN"
+			elseif pid == "pdam_kota" then "PDAM KOTA SURABAYA"
+			elseif pid == "pdam_kab" then "PDAM KAB. MALANG"
+			elseif pid == "wifi" then "PELANGGAN INDIRUMAH"
 			else "KARTU PELANGGAN RESMI"
 
 		local border = Instance.new("UIStroke")
@@ -474,23 +545,36 @@ local function paintDocumentSurface(m: MountedDeskItems, meta: { [string]: any }
 		numLbl.Size = UDim2.fromOffset(360, 60)
 		numLbl.BackgroundTransparency = 1
 		numLbl.AutoLocalize = false
-		numLbl.Font = Enum.Font.RobotoMono
+		numLbl.Font = Enum.Font.GothamBlack
 		numLbl.TextScaled = true
 		numLbl.TextColor3 = hex("10262A")
-		numLbl.Text = formatSpacedIdpel(tostring(meta.idpel))
+		numLbl.Text = formatSpacedIdpel(tostring(meta.idpel), tostring(meta.productId))
 		numLbl.Parent = numBox
 
 		local ownerLbl = Instance.new("TextLabel")
-		ownerLbl.Position = UDim2.fromOffset(22, 198)
-		ownerLbl.Size = UDim2.fromOffset(376, 50)
+		ownerLbl.Position = UDim2.fromOffset(22, if meta.prefersVa and meta.bpjsVaNumber then 188 else 198)
+		ownerLbl.Size = UDim2.fromOffset(376, if meta.prefersVa and meta.bpjsVaNumber then 34 else 50)
 		ownerLbl.BackgroundTransparency = 1
 		ownerLbl.AutoLocalize = false
 		ownerLbl.Font = Enum.Font.GothamBlack
-		ownerLbl.TextSize = 24
+		ownerLbl.TextSize = if meta.prefersVa and meta.bpjsVaNumber then 21 else 24
 		ownerLbl.TextXAlignment = Enum.TextXAlignment.Left
 		ownerLbl.TextColor3 = hex("152D30")
 		ownerLbl.Text = "NAMA: " .. string.upper(tostring(meta.writtenName or "WARGA"))
 		ownerLbl.Parent = m.docRoot
+		if meta.prefersVa and typeof(meta.bpjsVaNumber) == "string" and meta.bpjsVaNumber ~= "" then
+			local vaLbl = Instance.new("TextLabel")
+			vaLbl.Position = UDim2.fromOffset(22, 224)
+			vaLbl.Size = UDim2.fromOffset(376, 30)
+			vaLbl.BackgroundTransparency = 1
+			vaLbl.AutoLocalize = false
+			vaLbl.Font = Enum.Font.GothamBold
+			vaLbl.TextScaled = true
+			vaLbl.TextXAlignment = Enum.TextXAlignment.Left
+			vaLbl.TextColor3 = hex("0F5E43")
+			vaLbl.Text = "VA: " .. IdpelFormat.formatForDisplay("bpjs", meta.bpjsVaNumber)
+			vaLbl.Parent = m.docRoot
+		end
 		return
 	end
 
@@ -498,58 +582,185 @@ local function paintDocumentSurface(m: MountedDeskItems, meta: { [string]: any }
 	m.docSurfaceGui.CanvasSize = Vector2.new(400, 480)
 
 	if media == "struk_lecek" then
-		m.docSheet.Size = v(1.14, 0.011, 0.84)
-		m.docSheet.Color = hex("E7E4D5")
-		m.docSheet.CFrame = docBase * ang(0, -math.pi * 0.5, 0)
-		m.docRoot.BackgroundColor3 = hex("E7E4D5")
+		-- Struk bulan lalu horisontal 1/3 A4 resolusi tinggi & tipografi tebal agar tajam di PC maupun HP
+		local slipW, slipH = 960, 516
+		local slipBase = m.base * cf(0.20, 0.016, -0.68) * ang(0, math.rad(flatYawDeg), 0)
+		m.docSheet.Size = v(0.62, 0.011, 1.16)
+		m.docSheet.Color = hex("FDFCF6")
+		m.docSheet.CFrame = slipBase * ang(0, -math.pi * 0.5, 0)
+		m.docSurfaceGui.CanvasSize = Vector2.new(slipW, slipH)
+		m.docRoot.BackgroundColor3 = hex("FDFCF6")
 
-		-- Dua bidang lipatan halus di tepi agar tampak lecek 3D
-		m.creaseLeft.Size = v(0.18, 0.010, 0.83)
-		m.creaseLeft.Color = hex("DCD8C7")
-		m.creaseLeft.CFrame = docBase * cf(0, 0.008, -0.49) * ang(math.rad(-5), -math.pi * 0.5, 0)
-		m.creaseLeft.Transparency = 0
+		local dateAttr = workspace:GetAttribute("KampungDate")
+		local rMeta = IdpelFormat.buildReceiptMeta({
+			productId = tostring(meta.productId),
+			idpel = tostring(meta.idpel),
+			customerName = tostring(meta.writtenName or "WARGA"),
+			dateKey = if typeof(dateAttr) == "string" and dateAttr ~= "" then dateAttr else "2026-12-19",
+			loketName = "LOKET BERKAH",
+			isPrevMonth = true,
+			refSeed = tostring(seed),
+			operatorName = meta.operatorName,
+		})
 
-		m.creaseRight.Size = v(0.18, 0.010, 0.83)
-		m.creaseRight.Color = hex("DFDBC9")
-		m.creaseRight.CFrame = docBase * cf(0, 0.007, 0.49) * ang(math.rad(5), -math.pi * 0.5, 0)
-		m.creaseRight.Transparency = 0
+		-- Bingkai tegas ala struk PPOB komputer asli dengan kontras tinggi
+		local frameBox = Instance.new("Frame")
+		frameBox.Position = UDim2.fromOffset(14, 14)
+		frameBox.Size = UDim2.fromOffset(slipW - 28, slipH - 28)
+		frameBox.BackgroundColor3 = hex("FDFCF6")
+		frameBox.BorderSizePixel = 0
+		frameBox.Parent = m.docRoot
+		local frameStroke = Instance.new("UIStroke")
+		frameStroke.Color = hex("222B2D")
+		frameStroke.Thickness = 3
+		frameStroke.Parent = frameBox
 
-		-- Garis lipatan kertas pudar
-		for _, gy in { 148, 312 } do
-			local fold = Instance.new("Frame")
-			fold.Position = UDim2.fromOffset(8, gy)
-			fold.Size = UDim2.fromOffset(384, 3)
-			fold.BackgroundColor3 = hex("C9C4B0")
-			fold.BorderSizePixel = 0
-			fold.Rotation = if gy < 200 then -1.5 else 1.8
-			fold.Parent = m.docRoot
-		end
-
-		local oldInk = hex("4A5658")
-		local function monoLine(yPos: number, hPx: number, txt: string, darkTint: boolean?)
+		local inkDark = hex("0E1719")
+		local inkMuted = hex("364245")
+		local function addTxt(
+			x: number,
+			y: number,
+			w: number,
+			h: number,
+			txt: string,
+			col: Color3,
+			font: Enum.Font,
+			maxSz: number,
+			align: Enum.TextXAlignment?,
+			parentInst: Instance?
+		): TextLabel
 			local l = Instance.new("TextLabel")
-			l.Position = UDim2.fromOffset(22, yPos)
-			l.Size = UDim2.fromOffset(356, hPx)
+			l.Position = UDim2.fromOffset(x, y)
+			l.Size = UDim2.fromOffset(w, h)
 			l.BackgroundTransparency = 1
 			l.AutoLocalize = false
-			l.Font = Enum.Font.Code
+			l.Font = font
 			l.TextScaled = true
-			l.TextXAlignment = Enum.TextXAlignment.Left
-			l.TextColor3 = if darkTint then hex("2E3A3C") else oldInk
-			l.TextTransparency = if darkTint then 0.06 else 0.18
+			l.TextWrapped = true
+			l.TextXAlignment = align or Enum.TextXAlignment.Left
+			l.TextColor3 = col
 			l.Text = txt
-			l.Parent = m.docRoot
+			local c = Instance.new("UITextSizeConstraint")
+			c.MaxTextSize = maxSz
+			c.Parent = l
+			l.Parent = parentInst or frameBox
+			return l
 		end
 
-		monoLine(18, 36, "BUKTI BAYAR BULAN LALU", true)
-		monoLine(58, 28, "--------------------------------", false)
-		monoLine(92, 42, "NAMA : " .. string.upper(tostring(meta.writtenName or "WARGA")), true)
-		monoLine(144, 38, "JENIS: " .. tostring(meta.productNaturalLabel), false)
-		monoLine(196, 32, "NOMOR PELANGGAN:", false)
-		renderDigitsRow(m.docRoot, 234, 62, tostring(meta.idpel), nil, nil, true, hex("323F42"), Enum.Font.Code)
-		monoLine(318, 28, "--------------------------------", false)
-		monoLine(354, 36, "TAGIHAN BLN LALU : SUDAH LUNAS", false)
-		monoLine(398, 42, "(Cek tagihan bulan ini di loket)", false)
+		-- Header atas: tag portal kiri + stempel STRUK BULAN LALU kanan
+		addTxt(18, 8, 540, 26, rMeta.portalTag, inkMuted, Enum.Font.GothamBold, 18, Enum.TextXAlignment.Left)
+		local stampPill = Instance.new("Frame")
+		stampPill.Position = UDim2.fromOffset(656, 6)
+		stampPill.Size = UDim2.fromOffset(258, 30)
+		stampPill.BackgroundColor3 = hex("FEF3C7")
+		stampPill.BorderSizePixel = 0
+		stampPill.Parent = frameBox
+		local stStroke = Instance.new("UIStroke")
+		stStroke.Color = hex("B45309")
+		stStroke.Thickness = 2
+		stStroke.Parent = stampPill
+		addTxt(6, 2, 246, 26, "STRUK BULAN LALU", hex("92400E"), Enum.Font.GothamBlack, 17, Enum.TextXAlignment.Center, stampPill)
+
+		-- Judul tengah tebal (contoh: STRUK PEMBAYARAN TAGIHAN LISTRIK / STRUK BAYAR PDAM KOTA SURABAYA)
+		addTxt(18, 38, 896, 36, rMeta.title, inkDark, Enum.Font.GothamBlack, 28, Enum.TextXAlignment.Center)
+		local ruleTop = Instance.new("Frame")
+		ruleTop.Position = UDim2.fromOffset(18, 77)
+		ruleTop.Size = UDim2.fromOffset(896, 3)
+		ruleTop.BackgroundColor3 = hex("222B2D")
+		ruleTop.BorderSizePixel = 0
+		ruleTop.Parent = frameBox
+
+		-- Pita highlight IDPEL / NOPEL ekstra besar & tebal supaya langsung terbaca jelas di layar HP
+		local idBand = Instance.new("Frame")
+		idBand.Position = UDim2.fromOffset(18, 86)
+		idBand.Size = UDim2.fromOffset(638, 76)
+		idBand.BackgroundColor3 = hex("E2F0E8")
+		idBand.BorderSizePixel = 0
+		idBand.Parent = frameBox
+		Theme.addCorner(idBand, 8)
+		local idStroke = Instance.new("UIStroke")
+		idStroke.Color = hex("1E5245")
+		idStroke.Thickness = 2.5
+		idStroke.Parent = idBand
+
+		addTxt(10, 8, 156, 60, rMeta.idLabel .. ":", hex("163830"), Enum.Font.GothamBold, 24, Enum.TextXAlignment.Left, idBand)
+		local idValStr = if rMeta.isPdam
+			then string.format("%s / %s", rMeta.formattedIdpel, rMeta.tarifPdam)
+			else rMeta.formattedIdpel
+		addTxt(168, 4, 460, 68, idValStr, hex("091315"), Enum.Font.GothamBlack, 46, Enum.TextXAlignment.Left, idBand)
+
+		local blBox = Instance.new("Frame")
+		blBox.Position = UDim2.fromOffset(666, 86)
+		blBox.Size = UDim2.fromOffset(248, 76)
+		blBox.BackgroundColor3 = hex("F1EFE2")
+		blBox.BorderSizePixel = 0
+		blBox.Parent = frameBox
+		Theme.addCorner(blBox, 8)
+		local blStroke = Instance.new("UIStroke")
+		blStroke.Color = hex("7A8276")
+		blStroke.Thickness = 2
+		blStroke.Parent = blBox
+		addTxt(12, 6, 224, 22, "BL/TH", inkMuted, Enum.Font.GothamBold, 16, Enum.TextXAlignment.Left, blBox)
+		addTxt(12, 28, 224, 42, rMeta.blTh, inkDark, Enum.Font.GothamBlack, 30, Enum.TextXAlignment.Left, blBox)
+
+		-- Kolom kiri (NAMA, TARIF/ALAMAT, TAGIHAN BLN LALU, ADMIN, TOTAL BAYAR)
+		local ownerUpper = string.upper(tostring(meta.writtenName or "WARGA"))
+		addTxt(22, 174, 576, 34, "NAMA       : " .. ownerUpper, inkDark, Enum.Font.GothamBold, 24)
+		if rMeta.isPdam then
+			addTxt(22, 210, 576, 34, "ALAMAT     : " .. rMeta.alamat, inkDark, Enum.Font.GothamBold, 22)
+			addTxt(22, 246, 576, 34, "TAGIHAN    : " .. FormatUtil.formatRupiah(rMeta.tagihanBlnIni), inkDark, Enum.Font.GothamBold, 22)
+			addTxt(22, 282, 576, 32, "SUB TOTAL  : " .. FormatUtil.formatRupiah(rMeta.subTotal), inkDark, Enum.Font.GothamBold, 21)
+			addTxt(22, 316, 576, 32, "ADMIN      : " .. FormatUtil.formatRupiah(rMeta.loketAdmin), inkMuted, Enum.Font.GothamBold, 21)
+			addTxt(22, 350, 576, 38, "TOTAL BAYAR: " .. FormatUtil.formatRupiah(rMeta.totalBayar), inkDark, Enum.Font.GothamBlack, 25)
+		else
+			local thirdLine = if rMeta.isPlnPost or rMeta.isPlnPre
+				then ("TARIF/DAYA : " .. rMeta.tarifDaya)
+				else ("LAYANAN    : " .. tostring(meta.productNaturalLabel))
+			addTxt(22, 210, 576, 34, thirdLine, inkDark, Enum.Font.GothamBold, 22)
+			addTxt(22, 246, 576, 34, "BLN LALU   : " .. FormatUtil.formatRupiah(rMeta.tagihanBlnIni), inkDark, Enum.Font.GothamBold, 22)
+			addTxt(22, 282, 576, 32, "REF        : " .. string.sub(rMeta.refCode, 1, 14), inkMuted, Enum.Font.GothamBold, 21)
+			addTxt(22, 316, 576, 32, "ADMIN      : " .. FormatUtil.formatRupiah(rMeta.loketAdmin), inkMuted, Enum.Font.GothamBold, 21)
+			addTxt(22, 350, 576, 38, "TOTAL BAYAR: " .. FormatUtil.formatRupiah(rMeta.totalBayar), inkDark, Enum.Font.GothamBlack, 25)
+		end
+
+		-- Kolom kanan (STAND METER, JATUH TEMPO / RET KEBERSIHAN / VA BPJS)
+		if rMeta.isPdam then
+			addTxt(620, 174, 294, 28, "JATUH TEMPO:", inkMuted, Enum.Font.GothamBold, 20)
+			addTxt(620, 204, 294, 32, rMeta.tglJatuhTempo, inkDark, Enum.Font.GothamBold, 21)
+			addTxt(620, 242, 294, 28, "STAND METER:", inkMuted, Enum.Font.GothamBold, 20)
+			addTxt(620, 272, 294, 32, rMeta.standMeterPdam, inkDark, Enum.Font.GothamBold, 20)
+			addTxt(620, 312, 294, 32, "RET KEBERS.: " .. FormatUtil.formatRupiah(rMeta.retKebersihan), inkMuted, Enum.Font.GothamBold, 20)
+			addTxt(620, 350, 294, 36, "STATUS: LUNAS BLN LALU", hex("0F5E43"), Enum.Font.GothamBlack, 20)
+		elseif meta.prefersVa and typeof(meta.bpjsVaNumber) == "string" and meta.bpjsVaNumber ~= "" then
+			addTxt(620, 174, 294, 28, "METODE VA:", inkMuted, Enum.Font.GothamBold, 20)
+			addTxt(620, 208, 294, 44, IdpelFormat.formatForDisplay("bpjs", meta.bpjsVaNumber), hex("0F5E43"), Enum.Font.GothamBold, 22)
+			addTxt(620, 350, 294, 36, "STATUS: LUNAS BLN LALU", hex("0F5E43"), Enum.Font.GothamBlack, 20)
+		else
+			addTxt(620, 174, 294, 28, "STAND METER:", inkMuted, Enum.Font.GothamBold, 20)
+			addTxt(620, 204, 294, 36, rMeta.standMeterPln, inkDark, Enum.Font.GothamBold, 23)
+			addTxt(620, 252, 294, 28, "REF:", inkMuted, Enum.Font.GothamBold, 20)
+			addTxt(620, 282, 294, 30, string.sub(rMeta.refCode, 1, 14), inkMuted, Enum.Font.GothamBold, 20)
+			addTxt(620, 350, 294, 36, "STATUS: LUNAS BLN LALU", hex("0F5E43"), Enum.Font.GothamBlack, 20)
+		end
+
+		-- Garis tipis bawah + TERBILANG + VALIDASI + catatan diegetik
+		local ruleBot = Instance.new("Frame")
+		ruleBot.Position = UDim2.fromOffset(18, 398)
+		ruleBot.Size = UDim2.fromOffset(896, 2)
+		ruleBot.BackgroundColor3 = hex("788078")
+		ruleBot.BorderSizePixel = 0
+		ruleBot.Parent = frameBox
+		addTxt(22, 404, 890, 36, "TERBILANG : " .. rMeta.terbilang, inkMuted, Enum.Font.GothamMedium, 18)
+		addTxt(22, 444, 536, 32, "VALIDASI  : " .. rMeta.validationLine, inkMuted, Enum.Font.GothamMedium, 17)
+		addTxt(560, 444, 352, 32, "(Cek tagihan bulan ini di PC)", hex("92400E"), Enum.Font.GothamBold, 19, Enum.TextXAlignment.Right)
+
+		-- Garis lipatan kertas pudar vertikal halus di tengah
+		local foldV = Instance.new("Frame")
+		foldV.Position = UDim2.fromOffset(608, 172)
+		foldV.Size = UDim2.fromOffset(2, 218)
+		foldV.BackgroundColor3 = hex("CCC8B4")
+		foldV.BorderSizePixel = 0
+		foldV.Parent = frameBox
 		return
 	end
 
@@ -624,7 +835,9 @@ local function paintDocumentSurface(m: MountedDeskItems, meta: { [string]: any }
 		prod.TextScaled = true
 		prod.TextXAlignment = Enum.TextXAlignment.Left
 		prod.TextColor3 = hex("24201B")
-		prod.Text = tostring(meta.productNaturalLabel)
+		prod.Text = if tostring(meta.productId) == "pulsa" and (meta.spokenOperatorName or meta.operatorName)
+			then ("Pulsa " .. tostring(meta.spokenOperatorName or meta.operatorName))
+			else tostring(meta.productNaturalLabel)
 		prod.Rotation = -1.6
 		prod.Parent = m.docRoot
 		drawHandOval(m.docRoot, 18, 66, 260, 56, hex("4A3E31"))
@@ -639,7 +852,8 @@ local function paintDocumentSurface(m: MountedDeskItems, meta: { [string]: any }
 			meta.ambiguousPair,
 			meta.clarified == true,
 			hex("1E1B18"),
-			Enum.Font.IndieFlower
+			Enum.Font.IndieFlower,
+			tostring(meta.productId)
 		)
 
 		drawDoublePenUnderline(m.docRoot, 26, 248, 344, hex("3B332A"))
@@ -718,14 +932,30 @@ local function paintDocumentSurface(m: MountedDeskItems, meta: { [string]: any }
 	prodLbl.TextScaled = true
 	prodLbl.TextXAlignment = Enum.TextXAlignment.Left
 	prodLbl.TextColor3 = penBlue
-	prodLbl.Text = tostring(meta.productNaturalLabel)
+	prodLbl.Text = if tostring(meta.productId) == "pulsa" and (meta.spokenOperatorName or meta.operatorName)
+		then ("Pulsa " .. tostring(meta.spokenOperatorName or meta.operatorName))
+		else tostring(meta.productNaturalLabel)
 	prodLbl.Parent = m.docRoot
 	drawDoublePenUnderline(m.docRoot, 48, 114, 240, penBlue)
 	drawHandArrow(m.docRoot, 8, 166, 30, 0, hex("B5332A"))
 
-	renderDigitsRow(m.docRoot, 138, 76, tostring(meta.idpel), nil, nil, true, penBlue, Enum.Font.PatrickHand)
+	renderDigitsRow(m.docRoot, 138, 76, tostring(meta.idpel), nil, nil, true, penBlue, Enum.Font.PatrickHand, tostring(meta.productId))
 
 	local curY = 232
+	if meta.prefersVa and typeof(meta.bpjsVaNumber) == "string" and meta.bpjsVaNumber ~= "" then
+		local vaLbl = Instance.new("TextLabel")
+		vaLbl.Position = UDim2.fromOffset(48, curY)
+		vaLbl.Size = UDim2.fromOffset(332, 40)
+		vaLbl.BackgroundTransparency = 1
+		vaLbl.AutoLocalize = false
+		vaLbl.Font = Enum.Font.PatrickHand
+		vaLbl.TextScaled = true
+		vaLbl.TextXAlignment = Enum.TextXAlignment.Left
+		vaLbl.TextColor3 = hex("0F5E43")
+		vaLbl.Text = "VA BPJS: " .. IdpelFormat.formatForDisplay("bpjs", meta.bpjsVaNumber)
+		vaLbl.Parent = m.docRoot
+		curY += 46
+	end
 	if typeof(meta.writtenName) == "string" and meta.writtenName ~= "" then
 		local nm = Instance.new("TextLabel")
 		nm.Position = UDim2.fromOffset(48, curY)
@@ -978,7 +1208,7 @@ function BerkasMeja.mount(base: CFrame, folder: Folder, counterIndex: number)
 	bookPrompt.ActionText = "Baca Panduan"
 	bookPrompt.KeyboardKeyCode = Enum.KeyCode.G
 	bookPrompt.GamepadKeyCode = Enum.KeyCode.ButtonY
-	bookPrompt.ClickablePrompt = true
+	bookPrompt.ClickablePrompt = false
 	bookPrompt.HoldDuration = 0
 	bookPrompt.MaxActivationDistance = 10
 	bookPrompt.RequiresLineOfSight = false
@@ -1055,7 +1285,7 @@ function BerkasMeja.mount(base: CFrame, folder: Folder, counterIndex: number)
 	docSurfaceGui.Face = Enum.NormalId.Top
 	docSurfaceGui.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
 	docSurfaceGui.CanvasSize = Vector2.new(400, 480)
-	docSurfaceGui.LightInfluence = 0.12
+	docSurfaceGui.LightInfluence = 0
 	docSurfaceGui.Active = false
 	docSurfaceGui.Enabled = false
 	docSurfaceGui.Parent = docSheet
@@ -1215,6 +1445,32 @@ function BerkasMeja.getCurrentMediaType(): MediaType?
 end
 
 -- Mengembalikan status ucapan warga untuk mode `lisan` maupun balasan konfirmasi setelah ditanya.
+function BerkasMeja.formatSpokenGroups(raw: string, productId: string?): string
+	return IdpelFormat.formatForDisplay(productId, raw)
+end
+
+function BerkasMeja.getSpokenInfo(): (boolean, string, string, string, string, string)
+	local c = currentCustomer
+	if not c or c.state ~= "WAITING_INPUT" then
+		return false, "", "", "", "", ""
+	end
+	local meta = extractMeta(c)
+	if meta.mediaType == "lisan" then
+		local rawDigits = string.gsub(tostring(meta.idpel or ""), "%D", "")
+		local grouped = BerkasMeja.formatSpokenGroups(rawDigits, tostring(meta.productId))
+		local serviceLbl = tostring(meta.productNaturalLabel or "")
+		local line = if meta.clarified then tostring(meta.clarifyLine) else tostring(meta.spokenIntro)
+		return true, c.id, c.displayName, serviceLbl, rawDigits, grouped .. "|" .. line
+	end
+	local ov = clarifiedOverrideByCustomer[c.id]
+	if meta.clarified and ov and not ov.dismissed then
+		local rawDigits = string.gsub(tostring(meta.idpel or ""), "%D", "")
+		local grouped = BerkasMeja.formatSpokenGroups(rawDigits, tostring(meta.productId))
+		return false, c.id, c.displayName, tostring(meta.productNaturalLabel or ""), rawDigits, grouped .. "|" .. tostring(meta.clarifyLine)
+	end
+	return false, "", "", "", "", ""
+end
+
 function BerkasMeja.getSpokenBannerState(): (boolean, string, string, number)
 	local c = currentCustomer
 	if not c or c.state ~= "WAITING_INPUT" then
@@ -1222,26 +1478,43 @@ function BerkasMeja.getSpokenBannerState(): (boolean, string, string, number)
 	end
 	local meta = extractMeta(c)
 	if meta.mediaType == "lisan" then
-		local entry = lisanSpokenAtByCustomer[c.id]
-		if not entry then
-			entry = { startAt = os.clock(), duration = LISAN_FRESH_DURATION }
-			lisanSpokenAtByCustomer[c.id] = entry
-		end
-		local elapsed = os.clock() - entry.startAt
-		local remainFrac = math.clamp(1 - (elapsed / math.max(1, entry.duration)), 0, 1)
-		if remainFrac <= 0 then
-			return true, c.displayName, "(Nomor yang disebut tadi mulai lupa...)", 0
-		end
+		-- Tetap tampil penuh (remainFrac = 1) selama pemain mengetik, tidak pernah memudar/hilang sendiri.
 		local line = if meta.clarified then tostring(meta.clarifyLine) else tostring(meta.spokenIntro)
-		return true, c.displayName, "\"" .. line .. "\"", remainFrac
+		return true, c.displayName, line, 1
 	end
 
-	-- Untuk berkas fisik: tampilkan ucapan warga sebentar bila pemain baru saja bertanya memastikan tulisan
+	-- Untuk berkas fisik: tampilkan ucapan warga bila pemain baru saja bertanya memastikan tulisan
 	local ov = clarifiedOverrideByCustomer[c.id]
-	if meta.clarified and ov then
+	if meta.clarified and ov and not ov.dismissed then
 		return true, c.displayName, "\"" .. tostring(meta.clarifyLine) .. "\"", 1
 	end
 	return false, "", "", 0
+end
+
+function BerkasMeja.getClarifySeq(): number
+	local c = currentCustomer
+	if not c or c.state ~= "WAITING_INPUT" then
+		return 0
+	end
+	local ov = clarifiedOverrideByCustomer[c.id]
+	if ov and not ov.dismissed then
+		return ov.seq or 0
+	end
+	return 0
+end
+
+function BerkasMeja.dismissClarifyBanner()
+	local c = currentCustomer
+	if not c then
+		return
+	end
+	local ov = clarifiedOverrideByCustomer[c.id]
+	if ov then
+		ov.dismissed = true
+		if onStateUpdatedCallback then
+			onStateUpdatedCallback()
+		end
+	end
 end
 
 function BerkasMeja.askCustomerClarify(counterIndex: number)
@@ -1267,11 +1540,27 @@ function BerkasMeja.askCustomerClarify(counterIndex: number)
 end
 
 function BerkasMeja.view(base: CFrame, cam: Camera?): (CFrame, number, Vector3)
+	local docX, docZ, needW, needH = 0.16, -0.82, 0.86, 1.12
+	if currentMediaType == "struk_lecek" then
+		docX, docZ, needW, needH = 0.20, -0.68, 1.16, 0.62
+	elseif currentMediaType == "kartu_resmi" then
+		docX, docZ, needW, needH = 0.16, -0.82, 1.18, 0.76
+	elseif currentMediaType == "kertas_coretan" then
+		docX, docZ, needW, needH = 0.16, -0.82, 0.90, 1.04
+	end
 	local vp = if cam then cam.ViewportSize else Vector2.new(1280, 720)
 	local aspect = math.max(0.5, vp.X / math.max(1, vp.Y))
-	local aim = base:PointToWorldSpace(v(0.16, 0.02, -0.84))
-	local eye = base:PointToWorldSpace(v(0.16, 1.88, 0.28))
-	local fov = if aspect < 1.65 then 46 else 42
+	local isPortrait = aspect < 1.2
+	local isCompact = vp.Y < 500 or vp.X < 900
+	local fillH = if isPortrait then 0.64 else 0.70
+	local fillW = if isPortrait then 0.86 else 0.64
+	local visibleH = math.max(needH / fillH, needW / (aspect * fillW))
+	local dist = 1.46
+	local fov = math.clamp(math.deg(2 * math.atan(visibleH / (2 * dist))), 26, 72)
+	local aimX = docX + (if isPortrait then 0 else 0.03)
+	local aimZ = docZ + (if isPortrait then 0.04 elseif isCompact then 0.02 else 0.03)
+	local aim = base:PointToWorldSpace(v(aimX, 0.016, aimZ))
+	local eye = base:PointToWorldSpace(v(aimX, 1.436, aimZ + 0.35))
 	return CFrame.lookAt(eye, aim), fov, aim
 end
 
@@ -1301,27 +1590,28 @@ function BerkasMeja.init()
 			local payload = if typeof(packet.payload) == "table" then packet.payload else {}
 			local cid = tostring(payload.customerId or (currentCustomer and currentCustomer.id) or "")
 			if cid ~= "" then
+				clarifySeqCounter += 1
 				clarifiedOverrideByCustomer[cid] = {
 					clarified = true,
 					clarifyLine = if typeof(payload.clarifyLine) == "string" then payload.clarifyLine else nil,
 					cleanIdpel = if typeof(payload.cleanIdpel) == "string" then payload.cleanIdpel else nil,
+					seq = clarifySeqCounter,
+					dismissed = false,
 				}
 				lisanSpokenAtByCustomer[cid] = {
 					startAt = os.clock(),
-					duration = LISAN_CLARIFIED_DURATION,
+					duration = 99999,
 				}
 				lastRenderSignature = ""
 				refreshMountedDocument()
+				if onStateUpdatedCallback then
+					onStateUpdatedCallback()
+				end
 			end
 		end
 	end)
 
-	-- Perbarui status pudar ucapan lisan secara ringan
-	RunService.Heartbeat:Connect(function()
-		if seatedMode and currentCustomer and currentMediaType == "lisan" and onStateUpdatedCallback then
-			onStateUpdatedCallback()
-		end
-	end)
+	local _ = LISAN_PERSISTENT
 end
 
 return BerkasMeja

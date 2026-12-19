@@ -99,6 +99,9 @@ export type TransactionOrder = {
 	isFraud: boolean?,
 	permenFallbackUsed: boolean?,
 	permenCount: number?,
+	tokenCode: string?,
+	nominalPokok: number?,
+	loketAdmin: number?,
 }
 
 export type CustomerRecord = {
@@ -343,6 +346,7 @@ export type PPOBInquiryData = {
 	kolektifItems: { PPOBKolektifRow }?,
 	kolektifGroupId: string?,
 	kolektifGroupName: string?,
+	tokenCode: string?,
 	createdAt: number,
 }
 
@@ -358,6 +362,23 @@ export type DepositEventPayload = {
 	newDepositBalance: number?,
 	newKasSetor: number?,
 	newCash: number?,
+}
+
+export type MonetizationSaveData = {
+	ownedPassesBackup: { [string]: boolean },
+	starterBundleClaimed: boolean,
+	coffeeBuffExpiresAt: number,
+	boostMultiplier: number,
+	kopiInventory: number,
+	bankSkipCoupons: number,
+	vipInviteTokens: number,
+	equippedRollingColor: string,
+	equippedUniform: string,
+	equippedSignTheme: string,
+	totalDonatedRobux: number,
+	donationCount: number,
+	subscriptionDailyClaimDayKey: string,
+	purchaseHistory: { string },
 }
 
 export type PlayerData = {
@@ -398,9 +419,11 @@ export type PlayerData = {
 	kasSetor: number?,
 	adminFeeSettings: { [string]: number }?,
 	dailyRecap: DailyRecapData?,
+	wargaIdpels: { [string]: { [string]: string } }?,
 	hasPhoneWA: boolean?,
 	nightState: NightStateData?,
 	learningState: LearningStateData?,
+	monetization: MonetizationSaveData?,
 }
 
 export type SyncedState = {
@@ -454,9 +477,11 @@ export type SyncedState = {
 	maxDepositable: number?,
 	adminFeeSettings: { [string]: number }?,
 	dailyRecap: DailyRecapData?,
+	wargaIdpels: { [string]: { [string]: string } }?,
 	hasPhoneWA: boolean?,
 	nightState: NightStateData?,
 	learningState: LearningStateData?,
+	monetization: MonetizationSaveData?,
 }
 
 return nil

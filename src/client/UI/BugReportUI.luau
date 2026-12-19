@@ -20,6 +20,7 @@ local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
 local RemotesContract = require(ReplicatedStorage.Shared.RemotesContract)
 
 local AudioController = require(script.Parent.Parent.AudioController)
+local HUDController = require(script.Parent.HUDController)
 local Theme = require(script.Parent.Theme)
 
 local BugReportUI = {}
@@ -64,6 +65,7 @@ local cachedStorageMode = "datastore"
 local cachedMaxReports = BugReportConfig.MaxReports
 local pendingDeleteConfirmId: string? = nil
 local pendingDeleteConfirmAt = 0
+local recoverStoryCallback: (() -> ())? = nil
 
 local clientLogBuffer: { BugReportConfig.LogEntry } = {}
 
@@ -219,13 +221,61 @@ local function updateCharCounter()
 	end
 end
 
+local function isCompactDockScreen(): boolean
+	local gui = screenGui
+	if not gui then
+		return false
+	end
+	local s = gui.AbsoluteSize
+	if s.X <= 0 or s.Y <= 0 then
+		return false
+	end
+	return s.X <= 760 or s.Y <= 420
+end
+
+local function isMainHudCenterModalOpen(): boolean
+	local pg = player:FindFirstChild("PlayerGui")
+	local mainHud = if pg then pg:FindFirstChild("PPOB_MainHUD") else nil
+	local root = if mainHud then mainHud:FindFirstChild("HUDRoot") else nil
+	if not root then
+		return false
+	end
+	local shade = root:FindFirstChild("LatarMenu")
+	if shade and shade:IsA("GuiObject") and shade.Visible then
+		return true
+	end
+	local journalBackdrop = root:FindFirstChild("StoryJournalBackdrop")
+	if journalBackdrop and journalBackdrop:IsA("GuiObject") and journalBackdrop.Visible then
+		return true
+	end
+	for _, modalName in ipairs({
+		"ShopModal",
+		"ExchangeModal",
+		"DepositBankModal",
+		"LoketNameModal",
+		"QuestModal",
+		"RebirthModal",
+		"Pengaturan",
+		"StoryJournalModal",
+		"BukuManualModal",
+	}) do
+		local m = root:FindFirstChild(modalName)
+		if m and m:IsA("GuiObject") and m.Visible then
+			return true
+		end
+	end
+	return false
+end
+
 local function refreshCornerDockVisibility()
 	local dock = cornerDock
 	if not dock then
 		return
 	end
 	local cinematic = player:GetAttribute("StoryCinematicActive") == true
-	dock.Visible = (not cinematic) and (activeModal == "none")
+	local inCashier = player:GetAttribute("KasirTahap") ~= nil
+	local compactModal = isCompactDockScreen() and (isMainHudCenterModalOpen() or HUDController.isAnyModalOpen())
+	dock.Visible = (not cinematic) and (not inCashier) and (not compactModal) and (activeModal == "none")
 end
 
 local function updateResponsiveLayout()
@@ -262,17 +312,59 @@ local function updateResponsiveLayout()
 	local dockW = laporW + (if isCreatorClient and inboxBtn then inboxW + 6 else 0)
 	dock.Size = UDim2.fromOffset(dockW, btnH)
 	if compact then
-		local safeY = math.clamp(158, 114, math.max(114, h - 148))
-		dock.AnchorPoint = Vector2.new(1, 0)
-		dock.Position = UDim2.new(1, -4, 0, safeY)
+		local minY = 114
+		local pg = player:FindFirstChild("PlayerGui")
+		local mainHud = if pg then pg:FindFirstChild("PPOB_MainHUD") else nil
+		local hudRoot = if mainHud then mainHud:FindFirstChild("HUDRoot") else nil
+		if w < 500 and hudRoot then
+			local maxHudBottom = 0
+			local papan = hudRoot:FindFirstChild("PapanLoket")
+			local guiTopY = gui.AbsolutePosition.Y
+			for _, targetName in ipairs({
+				"ObjectivePill",
+				"SeasonalEventText",
+				"FixDisruptionBtn",
+				"CollectTrayBtn",
+				"WargaChatBtn",
+				"StoryTrackerBtn",
+			}) do
+				local node = hudRoot:FindFirstChild(targetName)
+					or (if papan then papan:FindFirstChild(targetName) else nil)
+				if node and node:IsA("GuiObject") and node.Visible and node.AbsoluteSize.Y > 0 and node.AbsoluteSize.X > 0 then
+					local botY = node.AbsolutePosition.Y + node.AbsoluteSize.Y - guiTopY
+					if botY > maxHudBottom then
+						maxHudBottom = botY
+					end
+				end
+			end
+			if maxHudBottom > 0 then
+				minY = math.max(minY, math.ceil(maxHudBottom) + 8)
+			end
+			local safeY = math.clamp(minY, minY, math.max(minY, h - 170))
+			dock.AnchorPoint = Vector2.new(1, 0)
+			dock.Position = UDim2.new(1, -4, 0, safeY)
+		else
+			local wargaBtn = if hudRoot then hudRoot:FindFirstChild("WargaChatBtn") else nil
+			if wargaBtn and wargaBtn:IsA("GuiObject") and wargaBtn.Visible and wargaBtn.AbsoluteSize.Y > 0 then
+				local wTop = wargaBtn.AbsolutePosition.Y - gui.AbsolutePosition.Y
+				local wBot = wTop + wargaBtn.AbsoluteSize.Y
+				if wTop >= 90 then
+					minY = math.max(minY, math.ceil(wBot) + 4)
+				end
+			end
+			local safeY = math.clamp(158, minY, math.max(minY, h - 148))
+			dock.AnchorPoint = Vector2.new(1, 0)
+			dock.Position = UDim2.new(1, -4, 0, safeY)
+		end
 	else
 		dock.AnchorPoint = Vector2.new(1, 1)
 		dock.Position = UDim2.new(1, -14, 1, -14)
 	end
 
 	if reportCard then
-		local cardW = math.clamp(w - 20, 300, if compact then 460 else 500)
-		local cardH = math.clamp(h - 14, 260, if compact then 320 else 388)
+		local cardW = math.clamp(w - 20, 300, if compact then 500 else 540)
+		local maxReportH = if compact then 326 elseif h >= 620 then 536 else 472
+		local cardH = math.clamp(h - 14, 260, maxReportH)
 		reportCard.Size = UDim2.fromOffset(cardW, cardH)
 	end
 
@@ -281,6 +373,7 @@ local function updateResponsiveLayout()
 		local cardH = math.clamp(h - 10, 268, if compact then 328 else 530)
 		inboxCard.Size = UDim2.fromOffset(cardW, cardH)
 	end
+	refreshCornerDockVisibility()
 end
 
 local function refreshInboxFilterButtons()
@@ -422,7 +515,7 @@ local function renderInboxCards()
 				-- Baris atas: Kategori + Pelapor + Waktu + Tombol Hapus
 				local topRow = Instance.new("Frame")
 				topRow.Name = "TopRow"
-				topRow.Size = UDim2.new(1, 0, 0, 42)
+				topRow.Size = UDim2.new(1, 0, 0, 46)
 				topRow.BackgroundTransparency = 1
 				topRow.LayoutOrder = 1
 				topRow.Parent = card
@@ -452,7 +545,7 @@ local function renderInboxCards()
 				local delBtn = Theme.createButton({
 					Name = "DeleteBtn",
 					Text = "Hapus",
-					Size = UDim2.fromOffset(78, 40),
+					Size = UDim2.fromOffset(78, 44),
 					Position = UDim2.new(1, 0, 0, 0),
 					AnchorPoint = Vector2.new(1, 0),
 					BgColor = C.DangerSoft,
@@ -533,7 +626,29 @@ local function renderInboxCards()
 						tostring(snap.countersSummary or snap.counter1State or "Kosong"),
 						tostring(snap.npcStatesSummary or "-")
 					),
+					string.format(
+						"Jam: %s | Posisi: (%s)",
+						tostring(snap.clockLabel or "-"),
+						tostring(snap.playerPos or "-")
+					),
 				}
+				if typeof(snap.story) == "table" then
+					local st = snap.story
+					table.insert(
+						stateLines,
+						string.format(
+							"Cerita: Bab %s | Misi: %s | Langkah #%s (%s/%s) | NPC: %s | Selesai: %s | Prolog: %s",
+							tostring(st.chapter or "?"),
+							tostring(if st.activeMissionId and st.activeMissionId ~= "" then (tostring(st.activeMissionTitle or st.activeMissionId) .. " [" .. st.activeMissionId .. "]") else "Tidak ada"),
+							tostring(st.activeStepIndex or 0),
+							tostring(st.stepProgress or 0),
+							tostring(st.targetCount or 0),
+							tostring(st.targetNpcId or "-"),
+							tostring(st.completedCount or 0),
+							if st.prologueDone then "Ya" else "Belum"
+						)
+					)
+				end
 				addSectionBlock(
 					card,
 					"ServerSnapshotBox",
@@ -642,6 +757,12 @@ local function setActiveModal(mode: "none" | "report" | "inbox")
 	activeModal = mode
 	local open = (mode ~= "none")
 
+	if open then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		UserInputService.MouseIconEnabled = true
+		HUDController.closeConflictingModals("bug_report")
+	end
+
 	if backdropBtn then
 		backdropBtn.Visible = open
 		backdropBtn.Modal = open
@@ -652,6 +773,8 @@ local function setActiveModal(mode: "none" | "report" | "inbox")
 	if inboxCard then
 		inboxCard.Visible = (mode == "inbox")
 	end
+
+	HUDController.setBugReportModalOpen(open)
 
 	if mode == "report" then
 		refreshCategoryChips()
@@ -760,7 +883,7 @@ local function buildReportModal(parent: Instance)
 	card.Name = "ReportBugModal"
 	card.AnchorPoint = Vector2.new(0.5, 0.5)
 	card.Position = UDim2.fromScale(0.5, 0.5)
-	card.Size = UDim2.fromOffset(480, 368)
+	card.Size = UDim2.fromOffset(540, 468)
 	card.BackgroundColor3 = C.Surface
 	card.BorderSizePixel = 0
 	card.Visible = false
@@ -817,11 +940,11 @@ local function buildReportModal(parent: Instance)
 	body.ScrollBarImageColor3 = C.Primary
 	body.ZIndex = 21
 	body.Parent = card
-	Theme.addPadding(body, 10, 12, 14, 14)
+	Theme.addPadding(body, 6, 10, 14, 14)
 
 	local bodyLayout = Instance.new("UIListLayout")
 	bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	bodyLayout.Padding = UDim.new(0, 8)
+	bodyLayout.Padding = UDim.new(0, 6)
 	bodyLayout.Parent = body
 
 	local catLabel = makeTextLabel(body, "CatLabel", "Pilih Kategori", F.Heading, 14, C.TextMain)
@@ -852,7 +975,7 @@ local function buildReportModal(parent: Instance)
 		chip.AutoLocalize = false
 		chip.RichText = false
 		chip.AutomaticSize = Enum.AutomaticSize.X
-		chip.Size = UDim2.fromOffset(0, 38)
+		chip.Size = UDim2.fromOffset(0, 44)
 		chip.BackgroundColor3 = C.SurfaceWhite
 		chip.TextColor3 = C.TextMain
 		chip.BorderSizePixel = 0
@@ -879,7 +1002,7 @@ local function buildReportModal(parent: Instance)
 	local descLbl = makeTextLabel(inputHeader, "DescLabel", "Ceritakan kendala atau saranmu", F.Heading, 14, C.TextMain)
 	descLbl.Size = UDim2.new(1, -76, 1, 0)
 
-	local countLbl = makeTextLabel(inputHeader, "CharCount", "0 / 200", F.SemiBold, 13, C.TextMuted)
+	local countLbl = makeTextLabel(inputHeader, "CharCount", string.format("0 / %d", BugReportConfig.MaxMessageLength), F.SemiBold, 13, C.TextMuted)
 	countLbl.Size = UDim2.fromOffset(72, 18)
 	countLbl.Position = UDim2.new(1, 0, 0, 0)
 	countLbl.AnchorPoint = Vector2.new(1, 0)
@@ -888,7 +1011,7 @@ local function buildReportModal(parent: Instance)
 
 	local boxWrap = Instance.new("Frame")
 	boxWrap.Name = "InputWrap"
-	boxWrap.Size = UDim2.new(1, 0, 0, 88)
+	boxWrap.Size = UDim2.new(1, 0, 0, 82)
 	boxWrap.BackgroundColor3 = C.SurfaceWhite
 	boxWrap.BorderSizePixel = 0
 	boxWrap.LayoutOrder = 4
@@ -904,7 +1027,7 @@ local function buildReportModal(parent: Instance)
 	box.Font = F.Body
 	box.TextSize = 15
 	box.TextColor3 = C.TextMain
-	box.PlaceholderText = "Contoh: Pelanggan macet di pintu, atau printer tidak mau cetak..."
+	box.PlaceholderText = "Contoh: Misi cerita macet, NPC tidak muncul, kursor terkunci, atau saran fitur..."
 	box.PlaceholderColor3 = C.TextMuted
 	box.Text = ""
 	box.MultiLine = true
@@ -921,7 +1044,7 @@ local function buildReportModal(parent: Instance)
 	local autoNote = makeTextLabel(
 		body,
 		"AutoSnapshotNote",
-		"Info perangkat, kondisi loket, jejak aksi terakhir, dan log error otomatis dilampirkan.",
+		"Info perangkat, posisi, jam game, progres cerita, kondisi loket, jejak aksi terakhir, dan log error otomatis dilampirkan.",
 		F.Regular,
 		13,
 		C.TextMuted
@@ -931,11 +1054,35 @@ local function buildReportModal(parent: Instance)
 	autoNote.TextWrapped = true
 	autoNote.LayoutOrder = 5
 
+	local recoverRow = Theme.createButton({
+		Name = "RecoverStuckQuestBtn",
+		Text = "Misi Nyangkut? Ulang Langkah Ini",
+		Size = UDim2.new(1, 0, 0, 44),
+		BgColor = C.GoldSoft,
+		TextColor = C.TextMain,
+		Font = F.Heading,
+		TextSize = 14,
+		Radius = 9,
+		LayoutOrder = 6,
+		Parent = body,
+	})
+	recoverRow.AutoLocalize = false
+	Theme.addStroke(recoverRow, C.GoldPressed, 1.5)
+	recoverRow.Activated:Connect(function()
+		AudioController.play("sfx_ui_click")
+		if recoverStoryCallback then
+			BugReportUI.close()
+			recoverStoryCallback()
+		else
+			setStatus(statusLbl, "Pemulihan misi belum siap. Coba sebentar lagi.", "warn")
+		end
+	end)
+
 	local stLbl = makeTextLabel(body, "StatusText", "", F.SemiBold, 14, C.TextMuted)
 	stLbl.Size = UDim2.new(1, 0, 0, 0)
 	stLbl.AutomaticSize = Enum.AutomaticSize.Y
 	stLbl.TextWrapped = true
-	stLbl.LayoutOrder = 6
+	stLbl.LayoutOrder = 7
 	statusLbl = stLbl
 
 	local sendBtn = Theme.createButton({
@@ -947,7 +1094,7 @@ local function buildReportModal(parent: Instance)
 		Font = F.Heading,
 		TextSize = 16,
 		Radius = 10,
-		LayoutOrder = 7,
+		LayoutOrder = 8,
 		Parent = body,
 	})
 	sendBtn.AutoLocalize = false
@@ -1004,7 +1151,7 @@ local function buildInboxModal(parent: Instance)
 	local refreshBtn = Theme.createButton({
 		Name = "RefreshInboxBtn",
 		Text = "Refresh",
-		Size = UDim2.fromOffset(80, 40),
+		Size = UDim2.fromOffset(80, 44),
 		Position = UDim2.new(1, -54, 0.5, 0),
 		AnchorPoint = Vector2.new(1, 0.5),
 		BgColor = C.Gold,
@@ -1044,7 +1191,7 @@ local function buildInboxModal(parent: Instance)
 	local filterBar = Instance.new("ScrollingFrame")
 	filterBar.Name = "FilterBar"
 	filterBar.Position = UDim2.fromOffset(10, 54)
-	filterBar.Size = UDim2.new(1, -20, 0, 36)
+	filterBar.Size = UDim2.new(1, -20, 0, 48)
 	filterBar.BackgroundTransparency = 1
 	filterBar.BorderSizePixel = 0
 	filterBar.CanvasSize = UDim2.fromOffset(0, 0)
@@ -1074,7 +1221,7 @@ local function buildInboxModal(parent: Instance)
 		fBtn.AutoLocalize = false
 		fBtn.RichText = false
 		fBtn.AutomaticSize = Enum.AutomaticSize.X
-		fBtn.Size = UDim2.fromOffset(0, 32)
+		fBtn.Size = UDim2.fromOffset(0, 44)
 		fBtn.BackgroundColor3 = C.SurfaceWhite
 		fBtn.TextColor3 = C.TextMain
 		fBtn.BorderSizePixel = 0
@@ -1093,15 +1240,15 @@ local function buildInboxModal(parent: Instance)
 	end
 
 	local stLbl = makeTextLabel(card, "InboxStatus", "", F.Body, 13, C.TextMuted)
-	stLbl.Position = UDim2.fromOffset(12, 92)
+	stLbl.Position = UDim2.fromOffset(12, 104)
 	stLbl.Size = UDim2.new(1, -24, 0, 18)
 	stLbl.ZIndex = 21
 	inboxStatusLbl = stLbl
 
 	local list = Instance.new("ScrollingFrame")
 	list.Name = "ReportsScroll"
-	list.Position = UDim2.fromOffset(10, 112)
-	list.Size = UDim2.new(1, -20, 1, -120)
+	list.Position = UDim2.fromOffset(10, 124)
+	list.Size = UDim2.new(1, -20, 1, -132)
 	list.BackgroundTransparency = 1
 	list.BorderSizePixel = 0
 	list.CanvasSize = UDim2.fromOffset(0, 0)
@@ -1117,6 +1264,10 @@ local function buildInboxModal(parent: Instance)
 	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	listLayout.Padding = UDim.new(0, 8)
 	listLayout.Parent = list
+end
+
+function BugReportUI.setRecoverStoryCallback(cb: () -> ())
+	recoverStoryCallback = cb
 end
 
 function BugReportUI.isOpen(): boolean
@@ -1256,8 +1407,90 @@ function BugReportUI.init()
 		buildInboxModal(gui)
 	end
 
+	HUDController.registerExternalModal("bug_report", BugReportUI.isOpen, BugReportUI.close)
+
 	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateResponsiveLayout)
 	player:GetAttributeChangedSignal("StoryCinematicActive"):Connect(refreshCornerDockVisibility)
+	player:GetAttributeChangedSignal("KasirTahap"):Connect(refreshCornerDockVisibility)
+
+	local watchedHudNodes: { [Instance]: boolean } = {}
+	local function watchMainHudChild(child: Instance)
+		if watchedHudNodes[child] then
+			return
+		end
+		if child:IsA("GuiObject") and (
+			child.Name == "ObjectivePill"
+			or child.Name == "SeasonalEventText"
+			or child.Name == "FixDisruptionBtn"
+			or child.Name == "CollectTrayBtn"
+			or child.Name == "WargaChatBtn"
+			or child.Name == "StoryTrackerBtn"
+		) then
+			watchedHudNodes[child] = true
+			child:GetPropertyChangedSignal("Visible"):Connect(updateResponsiveLayout)
+			child:GetPropertyChangedSignal("AbsolutePosition"):Connect(updateResponsiveLayout)
+			child:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateResponsiveLayout)
+		elseif child:IsA("GuiObject") and (
+			child.Name == "LatarMenu"
+			or child.Name == "StoryJournalBackdrop"
+			or child.Name == "StoryJournalModal"
+			or child.Name == "ShopModal"
+			or child.Name == "ExchangeModal"
+			or child.Name == "DepositBankModal"
+			or child.Name == "LoketNameModal"
+			or child.Name == "QuestModal"
+			or child.Name == "RebirthModal"
+			or child.Name == "Pengaturan"
+			or child.Name == "BukuManualModal"
+		) then
+			watchedHudNodes[child] = true
+			child:GetPropertyChangedSignal("Visible"):Connect(refreshCornerDockVisibility)
+		end
+	end
+	local function bindSurfaceWatchers(surface: Instance)
+		if watchedHudNodes[surface] then
+			return
+		end
+		watchedHudNodes[surface] = true
+		for _, ch in ipairs(surface:GetChildren()) do
+			watchMainHudChild(ch)
+		end
+		surface.ChildAdded:Connect(watchMainHudChild)
+	end
+	local function bindMainHudWatchers(mainHud: Instance?)
+		if not mainHud then
+			return
+		end
+		local root = mainHud:FindFirstChild("HUDRoot")
+		if not root then
+			return
+		end
+		for _, ch in ipairs(root:GetChildren()) do
+			if ch.Name == "PapanLoket" then
+				bindSurfaceWatchers(ch)
+			else
+				watchMainHudChild(ch)
+			end
+		end
+		root.ChildAdded:Connect(function(ch: Instance)
+			if ch.Name == "PapanLoket" then
+				bindSurfaceWatchers(ch)
+				updateResponsiveLayout()
+			else
+				watchMainHudChild(ch)
+			end
+		end)
+	end
+	bindMainHudWatchers(playerGui:FindFirstChild("PPOB_MainHUD"))
+	playerGui.ChildAdded:Connect(function(ch: Instance)
+		if ch.Name == "PPOB_MainHUD" then
+			task.defer(function()
+				bindMainHudWatchers(ch)
+				updateResponsiveLayout()
+			end)
+		end
+	end)
+
 	updateResponsiveLayout()
 	refreshCornerDockVisibility()
 

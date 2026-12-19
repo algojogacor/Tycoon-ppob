@@ -11,6 +11,8 @@ local Workspace = game:GetService("Workspace")
 local ClientState = require(script.ClientState)
 local AudioController = require(script.AudioController)
 local CustomerVisualController = require(script.CustomerVisualController)
+local CursorGuard = require(script.CursorGuard)
+local VoiceDict = require(script.VoiceDictationController)
 local PrinterFXController = require(script.PrinterFXController)
 local InteractionController = require(script.InteractionController)
 local CashierView = require(script.CashierView)
@@ -19,7 +21,9 @@ local PhoneOrderController = require(script.PhoneOrderController)
 local NightSecurityController = require(script.NightSecurityController)
 local PanduanDuniaController = require(script.PanduanDuniaController)
 
+local MonetizationController = require(script.MonetizationController)
 local HUDController = require(script.UI.HUDController)
+local KatalogMitraModal = require(script.UI.KatalogMitraModal)
 local BerkasMeja = require(script.UI.BerkasMeja)
 local BukuManualUI = require(script.UI.BukuManualUI)
 local CounterPCModal = require(script.UI.CounterPCModal)
@@ -32,6 +36,9 @@ local LoketNameModal = require(script.UI.LoketNameModal)
 local QuestModal = require(script.UI.QuestModal)
 local RebirthModal = require(script.UI.RebirthModal)
 local BugReportUI = require(script.UI.BugReportUI)
+local PhoneChatUI = require(script.UI.PhoneChatUI)
+local StoryUI = require(script.UI.StoryUI)
+local SapaWarga = require(script.UI.SapaWarga)
 
 -- Framing kamera awal di Bundaran Tengah menghadap lurus ke Loket pemain di seberang Zebra Cross
 local function frameSpawnCamera(character: Model)
@@ -50,7 +57,14 @@ local function frameSpawnCamera(character: Model)
 	player.CameraMinZoomDistance = 4.5
 	player.CameraMaxZoomDistance = 32
 	local cam = Workspace.CurrentCamera
-	if cam then
+	if cam and not StoryController.isCameraOwned() and not CashierView.isSeated() then
+		local hum = character:FindFirstChildOfClass("Humanoid")
+		if hum then
+			cam.CameraSubject = hum
+		end
+		if cam.CameraType == Enum.CameraType.Fixed or cam.CameraType == Enum.CameraType.Scriptable then
+			cam.CameraType = Enum.CameraType.Custom
+		end
 		local pos = hrp.Position
 		local target = player:GetAttribute("OpeningTarget")
 		local look = if typeof(target) == "Vector3" then target-pos else hrp.CFrame.LookVector
@@ -74,6 +88,8 @@ AudioController.init()
 
 -- 2. Bangun UI utama, seluruh drawer transaksi (<=38%), ShopModal, ExchangeModal, LoketNameModal, QuestModal & RebirthModal
 local mainGui = HUDController.init()
+MonetizationController.init()
+KatalogMitraModal.init(mainGui)
 CounterPCModal.init(mainGui)
 PaymentModal.init(mainGui)
 ReceiptModal.init(mainGui)
@@ -106,6 +122,9 @@ local function closeNonM3Modals()
 	end
 	if LoketNameModal.isVisible() then
 		LoketNameModal.close()
+	end
+	if KatalogMitraModal.isVisible() then
+		KatalogMitraModal.close()
 	end
 end
 
@@ -168,6 +187,13 @@ end)
 CustomerVisualController.init()
 require(script.OpeningController).init()
 StoryController.init(mainGui)
+StoryController.setOnIntroFinished(function()
+	local st = ClientState.getState()
+	local hasName = typeof(st.loketName) == "string" and string.match(st.loketName, "%S") ~= nil
+	if not hasName and not LoketNameModal.isVisible() then
+		LoketNameModal.open()
+	end
+end)
 PhoneOrderController.init(mainGui)
 NightSecurityController.init(mainGui)
 PanduanDuniaController.init(mainGui)
@@ -183,6 +209,27 @@ end)
 InteractionController.init()
 require(script.NeighbourController).init()
 require(script.BangkuController).init()
+
+-- Aktifkan pengaman kursor & kamera terpusat + tombol pemulihan misi nyangkut
+BugReportUI.setRecoverStoryCallback(StoryController.recoverStuckStep)
+CursorGuard.setToastCallback(function(msg: string)
+	HUDController.showToast("info", msg)
+end)
+CursorGuard.setForceReleaseCameraCallback(StoryController.forceReleaseCamera)
+CursorGuard.registerUiChecker("cashier", CashierView.isSeated)
+CursorGuard.registerUiChecker("hud_modals", HUDController.isAnyModalOpen)
+CursorGuard.registerUiChecker("deposit", DepositBankModal.isVisible)
+CursorGuard.registerUiChecker("exchange", ExchangeModal.isVisible)
+CursorGuard.registerUiChecker("bug_report", BugReportUI.isOpen)
+CursorGuard.registerUiChecker("manual_book", BukuManualUI.isOpen)
+CursorGuard.registerUiChecker("phone_chat", PhoneChatUI.isPhoneOpen)
+CursorGuard.registerUiChecker("night_modals", NightSecurityController.isModalOpen)
+CursorGuard.registerUiChecker("story_ui", StoryUI.isAnyOpen)
+CursorGuard.registerUiChecker("sapa_warga", SapaWarga.isVisible)
+CursorGuard.registerUiChecker("katalog_mitra", KatalogMitraModal.isVisible)
+CursorGuard.registerCameraOwner("cashier", CashierView.isSeated)
+CursorGuard.registerCameraOwner("story", StoryController.isCameraOwned)
+CursorGuard.init()
 
 -- 4. Framing kamera nyaman saat spawn/respawn di Bundaran Tengah
 local localPlayer = Players.LocalPlayer
@@ -444,6 +491,35 @@ if RunService:IsStudio() then
 				clientCustTotalBill = if cust and cust.order then cust.order.totalBill else nil,
 				clientCustPaidAmount = if cust and cust.order then cust.order.paidAmount else nil,
 			}, nil
+		elseif action == "cursorDiag" then
+			return CursorGuard.getDiagnostics(), nil
+		elseif action == "recoverCursor" then
+			CursorGuard.forceRecover(true)
+			return CursorGuard.getDiagnostics(), nil
+		elseif action == "voiceDiag" then
+			local sample = {}
+			for _, pair in ipairs({
+				{ "c1", "Pak Darto" },
+				{ "c2", "Pak RT" },
+				{ "c3", "Bu Sari" },
+				{ "c4", "Bu Ratna Posyandu" },
+				{ "c5", "Mas Rafi" },
+				{ "c6", "Bang Joni" },
+				{ "c7", "Mbak Rani" },
+				{ "c8", "Mbak Sinta" },
+			}) do
+				table.insert(sample, {
+					name = pair[2],
+					archetype = VoiceDict.pickArchetype(pair[2]),
+					voiceKey = VoiceDict.pickVoiceKey(pair[1], pair[2]),
+				})
+			end
+			return {
+				voiceCount = VoiceDict.getVoiceCount(),
+				voiceAvailable = VoiceDict.isVoiceAvailable(),
+				isSpeaking = VoiceDict.isSpeaking(),
+				samples = sample,
+			}, nil
 		elseif action == "closeAllModals" then
 			ShopModal.close()
 			HUDController.setShopModalOpen(false)
@@ -457,6 +533,12 @@ if RunService:IsStudio() then
 			RebirthModal.close()
 			HUDController.setRebirthModalOpen(false)
 			BukuManualUI.close()
+			if BugReportUI.isOpen() then
+				pcall(BugReportUI.close)
+			end
+			if SapaWarga.isVisible() then
+				pcall(SapaWarga.close)
+			end
 			StoryController.closeAll()
 			PhoneOrderController.closePhone()
 			NightSecurityController.closeAll()

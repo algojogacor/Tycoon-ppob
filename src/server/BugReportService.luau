@@ -13,6 +13,7 @@
 
 local DataStoreService = game:GetService("DataStoreService")
 local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
 local LogService = game:GetService("LogService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -87,6 +88,10 @@ local PPOB_ACTION_LABELS: { [string]: string } = {
 
 local function isRealPlayer(p: any): boolean
 	return typeof(p) == "Instance" and p:IsA("Player")
+end
+
+local function isFiniteNumber(v: any): boolean
+	return typeof(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
 
 local function isCreatorAuthorized(player: Player): boolean
@@ -222,7 +227,7 @@ local function ensureDataStore(): DataStore?
 		if RunService:IsStudio() then
 			print("[BUGREPORT] DataStore Studio fallback aktif (memori lokal).")
 		else
-			warn("[BUGREPORT] Gagal inisialisasi DataStore")
+			warn("[BUGREPORT] Gagal inisialisasi DataStore: " .. tostring(storeOrErr))
 		end
 	end
 	return bugDataStore
@@ -253,7 +258,8 @@ local function summarizeDrawerStock(drawerStock: any): (number, number, string)
 	if typeof(drawerStock) == "table" then
 		for _, info in ipairs(DENOM_SHORT_ORDER) do
 			local raw = drawerStock[info.key] or drawerStock[info.value]
-			local cnt = math.max(0, math.floor(tonumber(raw) or 0))
+			local rawNum = tonumber(raw)
+			local cnt = if isFiniteNumber(rawNum) then math.max(0, math.floor(rawNum :: number)) else 0
 			totalValue += info.value * cnt
 			totalNotes += cnt
 			table.insert(parts, string.format("%s:%d", info.tag, cnt))
@@ -269,7 +275,8 @@ local function summarizeUpgrades(upgrades: any): string
 	end
 	local parts: { string } = {}
 	for _, info in ipairs(UPGRADE_SHORT_NAMES) do
-		local lv = math.floor(tonumber(upgrades[info.key]) or 0)
+		local rawLv = tonumber(upgrades[info.key])
+		local lv = if isFiniteNumber(rawLv) then math.floor(rawLv :: number) else 0
 		if lv > 0 then
 			table.insert(parts, string.format("%s:%d", info.tag, lv))
 		end
@@ -287,9 +294,10 @@ local function buildAuthoritativeSnapshot(
 	local data = EconomyService.getPlayerData(player)
 	local diag = TransactionService.getDiagnosticSnapshot(player)
 
-	local cash = if data and typeof(data.cash) == "number" then math.floor(data.cash) else 0
-	local deposit = EconomyService.getDepositBalance(player)
-	local reputation = if data and typeof(data.reputation) == "number" then math.floor(data.reputation) else 0
+	local cash = if data and isFiniteNumber(data.cash) then math.floor(data.cash) else 0
+	local rawDeposit = EconomyService.getDepositBalance(player)
+	local deposit = if isFiniteNumber(rawDeposit) then math.floor(rawDeposit) else 0
+	local reputation = if data and isFiniteNumber(data.reputation) then math.floor(data.reputation) else 0
 	local drawerTotal, drawerNotes, drawerDetail = summarizeDrawerStock(if data then data.drawerStock else nil)
 	local upgradesSummary = summarizeUpgrades(if data then data.upgrades else nil)
 	local restMode = if plotIndex then PlotService.isRestMode(plotIndex) else false
@@ -312,6 +320,33 @@ local function buildAuthoritativeSnapshot(
 
 	local breadcrumbs = BugReportConfig.extractRecentBreadcrumbs(playerBreadcrumbs[player] or {}, now)
 	local serverLogs = BugReportConfig.extractRecentLogs(serverLogBuffer, now)
+
+	-- Posisi pemain & jam in-game untuk reproduksi bug cerita/kamera
+	local posLabel = "-"
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hrp and hrp:IsA("BasePart") then
+		local p = hrp.Position
+		if isFiniteNumber(p.X) and isFiniteNumber(p.Y) and isFiniteNumber(p.Z) then
+			posLabel = string.format("%.1f, %.1f, %.1f", p.X, p.Y, p.Z)
+		end
+	end
+	local rawClock = if isFiniteNumber(Lighting.ClockTime) then Lighting.ClockTime else 0
+	local clockH = math.floor(rawClock) % 24
+	local clockM = math.floor((rawClock - math.floor(rawClock)) * 60 + 0.0001) % 60
+	local clockLabel = string.format("%02d:%02d WIB", clockH, clockM)
+
+	local storySnap: { [string]: any } = { chapter = 1, activeMissionId = "", activeStepIndex = 0, objectiveText = "-" }
+	local storyMod = script.Parent:FindFirstChild("StoryService")
+	if storyMod and storyMod:IsA("ModuleScript") then
+		local okSt, sSvc = pcall(require, storyMod)
+		if okSt and typeof(sSvc) == "table" and typeof(sSvc.getDebugSnapshot) == "function" then
+			local okSnap, resSnap = pcall(sSvc.getDebugSnapshot, player)
+			if okSnap and typeof(resSnap) == "table" then
+				storySnap = resSnap
+			end
+		end
+	end
 
 	return {
 		device = device,
@@ -338,6 +373,10 @@ local function buildAuthoritativeSnapshot(
 		activeCustomers = npcInfo.activeCount,
 		countersSummary = npcInfo.countersSummary,
 		npcStatesSummary = npcInfo.statesSummary,
+		playerPos = posLabel,
+		clockTime = math.floor(rawClock * 100) / 100,
+		clockLabel = clockLabel,
+		story = storySnap,
 		breadcrumbs = breadcrumbs,
 		clientLogs = clientLogs,
 		serverLogs = serverLogs,
@@ -357,7 +396,7 @@ local function filterPlayerText(player: Player, cleanText: string): (boolean, st
 		return true, cleanText
 	end
 
-	warn("[BUGREPORT] TextService filter gagal di server live")
+	warn("[BUGREPORT] TextService filter gagal di server live: " .. tostring(filteredOrErr))
 	return false, nil
 end
 
@@ -444,9 +483,10 @@ local function logReportToServerOutput(entry: { [string]: any }, storageMode: st
 	local crumbs = if typeof(snap.breadcrumbs) == "table" then snap.breadcrumbs else {}
 	local cLogs = if typeof(snap.clientLogs) == "table" then snap.clientLogs else {}
 	local sLogs = if typeof(snap.serverLogs) == "table" then snap.serverLogs else {}
+	local st = if typeof(snap.story) == "table" then snap.story else {}
 	print(
 		string.format(
-			"[BUG_REPORT][%s][%s] %s (@%s #%d) | Cat=%s | Dev=%s v%d | Plot=%d(%s) | Kas=%s Laci=%s[%s] Dep=%s | Upg=[%s] | PC=%s Prn=%s Gangguan=%s Inq=%s | NPC=%d/%d (%s | %s) | Msg=%q | Crumb(%d)=%s | ClientLog(%d)=%s | ServerLog(%d)=%s",
+			"[BUG_REPORT][%s][%s] %s (@%s #%d) | Cat=%s | Dev=%s v%d | Jam=%s Pos=(%s) | Story=Bab%s %s#%s(%s/%s npc=%s done=%s) | Plot=%d(%s) | Kas=%s Laci=%s[%s] Dep=%s | Upg=[%s] | PC=%s Prn=%s Gangguan=%s Inq=%s | NPC=%d/%d (%s | %s) | Msg=%q | Crumb(%d)=%s | ClientLog(%d)=%s | ServerLog(%d)=%s",
 			tostring(entry.id),
 			storageMode,
 			tostring(entry.reporterDisplayName),
@@ -455,6 +495,15 @@ local function logReportToServerOutput(entry: { [string]: any }, storageMode: st
 			tostring(entry.category),
 			tostring(snap.device or "?"),
 			tonumber(snap.placeVersion) or 0,
+			tostring(snap.clockLabel or "-"),
+			tostring(snap.playerPos or "-"),
+			tostring(st.chapter or "?"),
+			tostring(if st.activeMissionId and st.activeMissionId ~= "" then st.activeMissionId else "none"),
+			tostring(st.activeStepIndex or 0),
+			tostring(st.stepProgress or 0),
+			tostring(st.targetCount or 0),
+			tostring(st.targetNpcId or "-"),
+			tostring(st.completedCount or 0),
 			tonumber(snap.plotIndex) or 0,
 			if snap.restMode then "TUTUP" else "BUKA",
 			FormatUtil.formatRupiah(tonumber(snap.cash) or 0),
@@ -561,7 +610,7 @@ local function handleSubmit(player: Player, payload: { [string]: any })
 		})
 		EconomyService.sendToast(player, "info", "Laporan terkirim. Makasih bantuannya!")
 	else
-		warn("[BUGREPORT] UpdateAsync gagal menyimpan laporan ke DataStore")
+		warn("[BUGREPORT] UpdateAsync gagal menyimpan laporan ke DataStore: " .. tostring(saveErr or storageMode))
 		sendSync(player, {
 			action = "submit_result",
 			ok = true,
@@ -593,7 +642,7 @@ local function handleCreatorList(player: Player)
 
 	local ok, reports, storageMode, err = loadReportsFromStore()
 	if not ok then
-		warn("[BUGREPORT] Gagal memuat daftar laporan dari DataStore")
+		warn("[BUGREPORT] Gagal memuat daftar laporan dari DataStore: " .. tostring(err))
 	end
 	sendSync(player, {
 		action = "inbox_list",
@@ -635,7 +684,7 @@ local function handleCreatorDelete(player: Player, payload: { [string]: any })
 
 	local ok, removed, reports, storageMode, err = deleteReportFromStore(reportId)
 	if not ok then
-		warn("[BUGREPORT] Gagal menghapus laporan di DataStore")
+		warn("[BUGREPORT] Gagal menghapus laporan di DataStore: " .. tostring(err))
 	elseif removed then
 		print(string.format("[BUG_REPORT][DELETE] Creator %s menghapus laporan %s (%s)", player.Name, reportId, storageMode))
 	end

@@ -58,6 +58,8 @@ type MountedTerminal = {
 	pressStamp: number,
 	lastPressAt: number,
 	interactive: boolean,
+	requestedInteractive: boolean,
+	lastVisualAt: number,
 	conns: { RBXScriptConnection },
 	cleanup: () -> (),
 }
@@ -320,22 +322,24 @@ function MejaPC.mount(base: CFrame, folder: Folder): (Model, BasePart)
 
 	-- Alas monitor ramping + leher aluminium + engsel.
 	piece("Bantalan", v(1.56, 0.036, 0.62), cf(0, -1.362, -0.10), black)
-	piece("Alas", v(1.68, 0.056, 0.68), cf(0, -1.318, -0.10), ink, steel)
-	piece("Pelat", v(1.52, 0.022, 0.56), cf(0, -1.28, -0.11), edge, steel)
-	piece("Penyangga", v(0.32, 0.96, 0.18), cf(0, -0.80, -0.29), edge, steel)
+	piece("Alas", v(1.68, 0.056, 0.68), cf(0, -1.318, -0.10), ink, steel).CanQuery = true
+	piece("Pelat", v(1.52, 0.022, 0.56), cf(0, -1.28, -0.11), edge, steel).CanQuery = true
+	piece("Penyangga", v(0.32, 0.96, 0.18), cf(0, -0.80, -0.29), edge, steel).CanQuery = true
 	piece("Rel", v(0.20, 0.74, 0.030), cf(0, -0.88, -0.19), trim, steel)
 	piece("Engsel", v(0.62, 0.25, 0.25), cf(0, -0.34, -0.29), black, steel, true)
-	piece("Rumah", v(4.31, 2.24, 0.176), cf(0, -0.04, -0.18), ink).CastShadow = true
+	local rumah = piece("Rumah", v(4.31, 2.24, 0.176), cf(0, -0.04, -0.18), ink)
+	rumah.CastShadow = true
+	rumah.CanQuery = true
 	piece("TutupBelakang", v(2.40, 1.22, 0.118), cf(0, -0.115, -0.295), black)
-	piece("LisLuar", v(4.44, 2.355, 0.088), cf(0, -0.042, -0.062), edge, steel)
-	piece("Bingkai", v(4.412, 2.325, 0.044), cf(0, -0.042, -0.016), ink)
+	piece("LisLuar", v(4.44, 2.355, 0.088), cf(0, -0.042, -0.062), edge, steel).CanQuery = true
+	piece("Bingkai", v(4.412, 2.325, 0.044), cf(0, -0.042, -0.016), ink).CanQuery = true
 
 	local screen = piece("LayarKasir", v(4.25, 2.10, 0.026), CFrame.identity, black)
 	screen.CanQuery = true
 	model.PrimaryPart = screen
 
 	-- Bibir bawah monitor bersih elegan + Post-it kuning fisik tulisan tangan Paman Hendra di dagu kiri.
-	piece("BibirBawah", v(4.414, 0.172, 0.048), cf(0, -1.142, 0.006), black)
+	piece("BibirBawah", v(4.414, 0.172, 0.048), cf(0, -1.142, 0.006), black).CanQuery = true
 	piece("EmblemTengah", v(0.24, 0.018, 0.008), cf(0, -1.142, 0.032), edge, steel)
 
 	local postItCF = cf(-1.58, -1.186, 0.038) * ang(math.rad(-4), 0, math.rad(-3.5))
@@ -525,14 +529,16 @@ function MejaPC.mount(base: CFrame, folder: Folder): (Model, BasePart)
 
 	-- === Perangkat Meja Kerja Workstation (Alas Meja, Keyboard Chiclet + Numpad, Mousepad & Mouse) ===
 	-- Digeser sedikit ke kanan dalam area monitor agar sudut kiri-depan meja lapang untuk Buku Catatan Paman Hendra.
-	deskPiece("AlasMejaPC", v(4.06, 0.014, 1.48), cf(0.18, 0.007, -0.58), matCol, fabric)
+	deskPiece("AlasMejaPC", v(4.06, 0.014, 1.48), cf(0.18, 0.007, -0.58), matCol, fabric).CanQuery = true
 	deskPiece("LisAlasMeja", v(4.06, 0.016, 0.020), cf(0.18, 0.008, 0.155), ochre, steel)
 
 	-- Keyboard chiclet kasir miring ergonomis +6 derajat tepat di depan monitor.
 	-- Catatan orientasi SurfaceGui Enum.NormalId.Top di Roblox: rotasi lokal Y = -90 derajat + Size(0.80, 0.014, 2.50)
 	-- memetakan kanvas X (0..640) tepat kiri-ke-kanan (-X..+X meja) dan kanvas Y (0..205) belakang-ke-depan (-Z..+Z meja).
 	local kbTilt = cf(-0.14, 0.056, -0.28) * ang(math.rad(6), 0, 0)
-	deskPiece("BodyKeyboard", v(2.58, 0.068, 0.86), kbTilt, kbBody, matte).CastShadow = true
+	local kbBodyPart = deskPiece("BodyKeyboard", v(2.58, 0.068, 0.86), kbTilt, kbBody, matte)
+	kbBodyPart.CastShadow = true
+	kbBodyPart.CanQuery = true
 	deskPiece("LisKeyboard", v(2.60, 0.018, 0.88), kbTilt * cf(0, -0.022, 0), edge, steel)
 	local kbPlatePart = deskPiece(
 		"PelatKeyboard",
@@ -541,6 +547,7 @@ function MejaPC.mount(base: CFrame, folder: Folder): (Model, BasePart)
 		kbPlate,
 		matte
 	)
+	kbPlatePart.CanQuery = true
 	paintKeyboardDeck(kbPlatePart)
 	deskPiece("KabelKeyboard", v(0.032, 0.024, 0.42), cf(-0.14, 0.024, -0.88), black, matte)
 
@@ -601,11 +608,25 @@ function MejaPC.mount(base: CFrame, folder: Folder): (Model, BasePart)
 		pressStamp = -1,
 		lastPressAt = 0,
 		interactive = false,
+		requestedInteractive = false,
+		lastVisualAt = 0,
 		conns = conns,
 		cleanup = cleanup,
 	}
 	activeTerminal = term
 	applyPowerVisual(term, os.clock())
+
+	local function syncInteractiveForPhase()
+		local tahap = Players.LocalPlayer:GetAttribute("KasirTahap")
+		local blocked = (tahap == nil) or (tahap == "berkas") or (tahap == "struk") or (tahap == "laci")
+		local effective = term.requestedInteractive and not blocked
+		term.interactive = effective
+		term.powerHit.CanQuery = effective
+		term.powerGui.Active = effective
+		term.powerBtn.Active = effective
+	end
+
+	table.insert(conns, Players.LocalPlayer:GetAttributeChangedSignal("KasirTahap"):Connect(syncInteractiveForPhase))
 
 	table.insert(conns, model:GetAttributeChangedSignal("PowerState"):Connect(function()
 		local nextState = normalizePowerState(model:GetAttribute("PowerState"))
@@ -622,7 +643,8 @@ function MejaPC.mount(base: CFrame, folder: Folder): (Model, BasePart)
 		if cleaned or not term.interactive or GuiService.MenuIsOpen then
 			return
 		end
-		if Players.LocalPlayer:GetAttribute("KasirTahap") == nil then
+		local tahap = Players.LocalPlayer:GetAttribute("KasirTahap")
+		if tahap == nil or tahap == "berkas" or tahap == "struk" or tahap == "laci" then
 			return
 		end
 		local now = os.clock()
@@ -663,8 +685,12 @@ function MejaPC.mount(base: CFrame, folder: Folder): (Model, BasePart)
 				powerHit.CFrame = origin * term.powerHitRestLocal
 			end
 		end
-		if term.powerState ~= "ON" then
-			applyPowerVisual(term, now)
+		if term.powerState ~= "ON" and not isCalm() and (now - term.lastVisualAt) >= 0.08 then
+			local cam = workspace.CurrentCamera
+			if term.interactive or (cam ~= nil and (cam.CFrame.Position - origin.Position).Magnitude <= 24) then
+				term.lastVisualAt = now
+				applyPowerVisual(term, now)
+			end
 		end
 	end))
 
@@ -705,13 +731,17 @@ end
 function MejaPC.setPowerInteractive(enabled: boolean)
 	local term = activeTerminal
 	if term and term.model.Parent then
-		term.interactive = enabled
+		term.requestedInteractive = enabled
+		local tahap = Players.LocalPlayer:GetAttribute("KasirTahap")
+		local blocked = (tahap == nil) or (tahap == "berkas") or (tahap == "struk") or (tahap == "laci")
+		local effective = enabled and not blocked
+		term.interactive = effective
 		local hit = term.model:FindFirstChild("HitDayaPC")
 		if hit and hit:IsA("BasePart") then
-			hit.CanQuery = enabled
+			hit.CanQuery = effective
 		end
-		term.powerGui.Active = enabled
-		term.powerBtn.Active = enabled
+		term.powerGui.Active = effective
+		term.powerBtn.Active = effective
 	end
 end
 

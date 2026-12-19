@@ -386,15 +386,13 @@ function EconomyService.getActiveBoostMultiplier(player: any): (number, number)
 	local now = os.time()
 	local exp = if isFiniteNumber(data.boostExpiresAt) then math.floor(data.boostExpiresAt) else 0
 	if exp > now then
-		return 2.0, (exp - now)
+		return 1.5, (exp - now)
 	end
 	return 1.0, 0
 end
 
-function EconomyService.getPassCommissionMultiplier(player: any): number
-	if MonetizationService.hasPass(player, "x2_komisi") then
-		return 2.0
-	end
+function EconomyService.getPassCommissionMultiplier(_player: any): number
+	-- Anti-P2W: x2_komisi permanen telah diganti Sertifikat Mitra Resmi (tarif_premium).
 	return 1.0
 end
 
@@ -1139,6 +1137,14 @@ function EconomyService.syncState(player: any, plotIndex: number?, extraMeta: { 
 		ownedPasses = resolvedOwnedPasses,
 		boostRemainingSec = resolvedBoostRemSec,
 		activeEvent = resolvedActiveEvent,
+		coffeeBuffExpiresAt = if typeof((data :: any).monetization) == "table" then (tonumber((data :: any).monetization.coffeeBuffExpiresAt) or 0) else 0,
+		coffeeBuffRemainingSec = if typeof((data :: any).monetization) == "table"
+			then math.max(0, math.floor((tonumber((data :: any).monetization.coffeeBuffExpiresAt) or 0) - os.time()))
+			else 0,
+		bankSkipCoupons = if typeof((data :: any).monetization) == "table" then math.floor(tonumber((data :: any).monetization.bankSkipCoupons) or 0) else 0,
+		kopiInventory = if typeof((data :: any).monetization) == "table" then math.floor(tonumber((data :: any).monetization.kopiInventory) or 0) else 0,
+		vipInviteTokens = if typeof((data :: any).monetization) == "table" then math.floor(tonumber((data :: any).monetization.vipInviteTokens) or 0) else 0,
+		totalDonatedRobux = if typeof((data :: any).monetization) == "table" then math.floor(tonumber((data :: any).monetization.totalDonatedRobux) or 0) else 0,
 	})
 end
 
@@ -1855,6 +1861,23 @@ local function validatePlayerDistanceToExchangePoint(
 		end
 	end
 
+	-- Di Bank Kampung Harapan, izinkan juga berdiri di depan Teller 1 / Teller 2 di dalam gedung bank
+	if pointId == "pos_bank_lokal" then
+		local envFolder = mapFolder and mapFolder:FindFirstChild("Environment")
+		local hidupFolder = envFolder and envFolder:FindFirstChild("HidupkanBangunan")
+		local interiorBank = hidupFolder and hidupFolder:FindFirstChild("Interior_BankKampung")
+		if interiorBank then
+			for _, nodeName in ipairs({ "TopTeller_2", "MejaTeller_2", "TopTeller_1", "MejaTeller_1" }) do
+				local node = interiorBank:FindFirstChild(nodeName, true)
+				if node and node:IsA("BasePart") then
+					bestDist = math.min(bestDist, (hrpPos - node.Position).Magnitude)
+				elseif node and node:IsA("Model") then
+					bestDist = math.min(bestDist, (hrpPos - node:GetPivot().Position).Magnitude)
+				end
+			end
+		end
+	end
+
 	-- Fallback ke koordinat kontrak jika instance belum dimuat di mode tes terisolasi
 	if bestDist == math.huge then
 		bestDist = (hrpPos - pointCfg.position).Magnitude
@@ -2122,7 +2145,14 @@ function EconomyService.handleExchangeCash(
 	end
 
 	local receiveNotesCount = math.floor(actualTargetValue / desiredDenom)
-	if currentTargetStock + receiveNotesCount > maxCapForTarget then
+
+	-- Kembalian selisih pecahan besar (mis. pecah 1x 50k untuk 20k receh -> sisa 30k kembali sebagai 20k + 10k)
+	local overage = collectedValue - actualTargetValue
+	local maxRemainderDenom = if highestTakenDenom > 1000 then (highestTakenDenom - 1) else 1000
+	local remainderNotes = EconomyService.decomposeAmountToNotes(overage, maxRemainderDenom)
+	local remainderTargetNotes = remainderNotes[desiredKey] or 0
+
+	if currentTargetStock + receiveNotesCount + remainderTargetNotes > maxCapForTarget then
 		local roomLeft = math.max(0, maxCapForTarget - currentTargetStock)
 		if roomLeft <= 0 then
 			return false, string.format(
@@ -2140,11 +2170,6 @@ function EconomyService.handleExchangeCash(
 		), nil
 	end
 
-	-- Kembalian selisih pecahan besar (mis. pecah 1x 50k untuk 20k receh -> sisa 30k kembali sebagai 20k + 10k)
-	local overage = collectedValue - actualTargetValue
-	local maxRemainderDenom = if highestTakenDenom > 1000 then (highestTakenDenom - 1) else 1000
-	local remainderNotes = EconomyService.decomposeAmountToNotes(overage, maxRemainderDenom)
-
 	-- Verifikasi ketat konservasi 1:1 nilai fisik drawerStock sebelum commit!
 	local beforeTotal = sumDrawerValue(data.drawerStock)
 	local nextDrawer = cloneDrawerStock(data.drawerStock)
@@ -2154,6 +2179,16 @@ function EconomyService.handleExchangeCash(
 	nextDrawer[desiredKey] = (nextDrawer[desiredKey] or 0) + receiveNotesCount
 	for denomKey, qty in pairs(remainderNotes) do
 		nextDrawer[denomKey] = (nextDrawer[denomKey] or 0) + qty
+	end
+
+	if (nextDrawer[desiredKey] or 0) > maxCapForTarget then
+		local roomLeft = math.max(0, maxCapForTarget - currentTargetStock)
+		return false, string.format(
+			"Sekat pecahan %s hanya muat +%d lembar lagi (maks %d lembar).",
+			FormatUtil.formatRupiah(desiredDenom),
+			roomLeft,
+			maxCapForTarget
+		), nil
 	end
 
 	if sumDrawerValue(nextDrawer) ~= beforeTotal then
@@ -2572,11 +2607,51 @@ function EconomyService.deductFromLoketFunds(player: any, amount: number): numbe
 	return fromSetor + fromCash
 end
 
+function EconomyService.addDepositBalance(player: any, amount: number, reason: string?): (boolean, number)
+	local data = playerStore[player]
+	if not data or not isFiniteWholeNumber(amount) or amount <= 0 then
+		return false, 0
+	end
+	ensurePPOBStateOnData(data)
+	local addAmt = math.floor(amount)
+	local prev = math.max(0, math.floor(tonumber(data.depositBalance) or 0))
+	local nextBal = prev + addAmt
+	data.depositBalance = nextBal
+	EconomyService.refreshLeaderstats(player)
+	if isRealPlayer(player) then
+		AnalyticsService.logEconomy(
+			player :: Player,
+			"Source",
+			"Deposit",
+			addAmt,
+			nextBal,
+			tostring(reason or "DepositTopup"),
+			tostring(reason or "deposit_darurat")
+		)
+	end
+	return true, nextBal
+end
+
 function EconomyService.depositToNusaBayar(
 	player: any,
 	amount: number,
-	source: string?
-): (boolean, string?, { fromKasSetor: number, fromCash: number, newDepositBalance: number, newKasSetor: number, newCash: number }?)
+	source: string?,
+	channel: string?
+): (
+	boolean,
+	string?,
+	{
+		fromKasSetor: number,
+		fromCash: number,
+		amount: number,
+		adminFee: number,
+		netDeposit: number,
+		previousDepositBalance: number,
+		newDepositBalance: number,
+		newKasSetor: number,
+		newCash: number,
+	}?
+)
 	local data = playerStore[player]
 	if not data then
 		return false, "Data pemain tidak ditemukan.", nil
@@ -2586,11 +2661,21 @@ function EconomyService.depositToNusaBayar(
 		return false, "Nominal setor harus bilangan bulat.", nil
 	end
 	local cfg = PPOBConfig.Deposit
+	local resolvedChannel = if typeof(channel) == "string" and string.lower(channel) == "atm" then "atm" else "teller"
+	local adminFee = if resolvedChannel == "atm"
+		then (if MonetizationService.hasPass(player, "tarif_premium") then 0 else math.max(0, math.floor(tonumber(cfg.AtmAdminFee) or 6000)))
+		else math.max(0, math.floor(tonumber(cfg.TellerAdminFee) or 0))
 	if amount < cfg.MinAmount or amount > cfg.MaxAmount or amount % cfg.StepAmount ~= 0 then
 		return false, string.format(
 			"Nominal setor harus kelipatan Rp1.000 antara %s s/d %s.",
 			FormatUtil.formatRupiah(cfg.MinAmount),
 			FormatUtil.formatRupiah(cfg.MaxAmount)
+		), nil
+	end
+	if amount <= adminFee then
+		return false, string.format(
+			"Nominal setor harus lebih besar dari biaya admin bank (%s).",
+			FormatUtil.formatRupiah(adminFee)
 		), nil
 	end
 
@@ -2624,10 +2709,16 @@ function EconomyService.depositToNusaBayar(
 		fromCash = amount - fromSetor
 	end
 
-	-- Commit atomik 1:1 tanpa biaya admin (bank mitra loket)
+	-- Commit atomik konservatif: uang tunai berkurang penuh sebesar `amount`,
+	-- deposit hanya bertambah `netDeposit = amount - adminFee` (ATM dipotong admin bank Rp6.000, Teller Rp0).
+	local prevDeposit = math.max(0, math.floor(data.depositBalance :: number))
+	local netDeposit = amount - adminFee
+	assert(fromSetor + fromCash == amount, "deposit cash conservation invariant violated")
+	assert(netDeposit >= 0 and netDeposit <= amount, "deposit net credit invariant violated")
+
 	data.kasSetor = curSetor - fromSetor
 	data.cash = curCash - fromCash
-	data.depositBalance = (data.depositBalance :: number) + amount
+	data.depositBalance = prevDeposit + netDeposit
 	EconomyService.refreshLeaderstats(player)
 
 	if isRealPlayer(player) then
@@ -2635,16 +2726,31 @@ function EconomyService.depositToNusaBayar(
 			player :: Player,
 			"Source",
 			"Deposit",
-			amount,
+			netDeposit,
 			data.depositBalance :: number,
 			"BankDeposit",
-			srcMode
+			resolvedChannel .. ":" .. srcMode
 		)
+		if adminFee > 0 then
+			AnalyticsService.logEconomy(
+				player :: Player,
+				"Sink",
+				"Rupiah",
+				adminFee,
+				data.cash,
+				"BankDepositAdminFee",
+				resolvedChannel
+			)
+		end
 	end
 
 	return true, nil, {
 		fromKasSetor = fromSetor,
 		fromCash = fromCash,
+		amount = amount,
+		adminFee = adminFee,
+		netDeposit = netDeposit,
+		previousDepositBalance = prevDeposit,
 		newDepositBalance = data.depositBalance :: number,
 		newKasSetor = data.kasSetor :: number,
 		newCash = data.cash,
@@ -2671,7 +2777,8 @@ function EconomyService.getProductAdminFee(player: any, productId: string): (num
 			configured = PPOBConfig.clampAdminFee(prod.id, raw)
 		end
 	end
-	local evalInfo = PPOBConfig.evaluateAdminFee(prod.id, configured)
+	local bonusFair = if MonetizationService.hasPass(player, "tarif_premium") then 1000 else 0
+	local evalInfo = PPOBConfig.evaluateAdminFee(prod.id, configured, bonusFair)
 	return evalInfo.loketAdmin, prod.baseAdmin, evalInfo
 end
 
@@ -2695,7 +2802,8 @@ function EconomyService.setProductAdminFee(
 	local clamped = PPOBConfig.clampAdminFee(prod.id, rawFee :: number)
 	local fees = data.adminFeeSettings :: { [string]: number }
 	fees[prod.id] = clamped
-	local evalInfo = PPOBConfig.evaluateAdminFee(prod.id, clamped)
+	local bonusFair = if MonetizationService.hasPass(player, "tarif_premium") then 1000 else 0
+	local evalInfo = PPOBConfig.evaluateAdminFee(prod.id, clamped, bonusFair)
 	return true, string.format(
 		"Biaya admin %s dipasang %s (untung bersih %s per lembar).",
 		prod.shortLabel,

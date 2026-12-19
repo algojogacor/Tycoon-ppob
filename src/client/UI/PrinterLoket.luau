@@ -10,6 +10,7 @@ local Shared = game:GetService("ReplicatedStorage").Shared
 local Customers = require(Shared.Config.CustomersConfig)
 local Services = require(Shared.Config.TransactionsConfig)
 local Format = require(Shared.FormatUtil)
+local IdpelFormat = require(Shared.IdpelFormat)
 local ClientState = require(script.Parent.Parent.ClientState)
 local Tangan = require(script.Parent.Parent.TanganKasir)
 
@@ -35,7 +36,7 @@ export type Device = {
 
 local V, CF, A, rgb = Vector3.new, CFrame.new, CFrame.Angles, Color3.fromRGB
 local ink, jade, dark = rgb(24, 48, 46), rgb(7, 113, 77), rgb(16, 43, 41)
-local shell, paper, gold = rgb(232, 220, 185), rgb(255, 249, 224), rgb(255, 191, 42)
+local shell, paper, gold = rgb(232, 220, 185), rgb(252, 250, 244), rgb(255, 191, 42)
 local ledOnCol, ledOffCol, warnCol = rgb(71, 221, 157), rgb(217, 75, 67), rgb(235, 140, 48)
 local back, bold, mono = Enum.NormalId.Back, Enum.Font.GothamBlack, Enum.Font.RobotoMono
 
@@ -109,25 +110,85 @@ local function receipt(sheet: BasePart)
 		end
 	end
 
-	-- Mode 1: Struk transaksi biasa / Cetak Ulang / WargaChat
+	-- Mode 1: Struk transaksi otentik dot-matrix Surabaya (PLN / PDAM / Token 20 digit / WargaChat / Cetak Ulang)
 	local txLayer = rect(crop, 0, 0, 600, 640, paper)
 	txLayer.BackgroundTransparency = 1
-	for i = 0, 24 do
-		rect(txLayer, 36 + i * 21, 76, 12, 3, ink)
-		rect(txLayer, 36 + i * 21, 540, 12, 3, ink)
+	local outerBorder = rect(txLayer, 26, 10, 548, 620, rgb(254, 253, 248))
+	local obStroke = Instance.new("UIStroke")
+	obStroke.Color = rgb(44, 54, 56)
+	obStroke.Thickness = 2
+	obStroke.Parent = outerBorder
+
+	local function mLabel(
+		parent: Instance,
+		x: number,
+		y: number,
+		w: number,
+		h: number,
+		text: string,
+		color: Color3,
+		font: Enum.Font?,
+		maxSz: number?,
+		align: Enum.TextXAlignment?
+	): TextLabel
+		local l = label(parent, x, y, w, h, text, color, font or mono, align)
+		l.TextWrapped = true
+		local c = Instance.new("UITextSizeConstraint")
+		c.MaxTextSize = maxSz or 18
+		c.Parent = l
+		return l
 	end
-	local stamp = label(txLayer, 28, 4, 544, 26, "", rgb(156, 54, 24))
+
+	local portalTag = mLabel(outerBorder, 10, 6, 330, 22, "NUSABAYAR/PPOB", rgb(70, 82, 84), mono, 14, Enum.TextXAlignment.Left)
+	local stamp = mLabel(outerBorder, 344, 6, 194, 22, "", rgb(156, 54, 24), bold, 14, Enum.TextXAlignment.Right)
 	stamp.Visible = false
-	local store = label(txLayer, 28, 22, 544, 50, "", ink)
-	local client = label(txLayer, 36, 84, 528, 56, "", ink)
-	local service = label(txLayer, 36, 144, 528, 52, "", ink)
-	local number = label(txLayer, 28, 200, 544, 54, "", ink)
-	rect(txLayer, 32, 264, 536, 94, stripe)
-	local total = label(txLayer, 40, 270, 520, 58, "", ink)
-	local adminSub = label(txLayer, 40, 328, 520, 26, "", rgb(38, 78, 68), mono)
-	local pay = label(txLayer, 32, 374, 536, 56, "", ink)
-	local change = label(txLayer, 32, 444, 536, 56, "", ink)
-	local footer = label(txLayer, 28, 558, 544, 54, "Terima kasih!", ink)
+	local titleLbl = mLabel(outerBorder, 10, 28, 528, 36, "STRUK PEMBAYARAN", ink, bold, 24, Enum.TextXAlignment.Center)
+	rect(outerBorder, 10, 66, 528, 2, rgb(44, 54, 56))
+
+	-- Tabel detail 2 kolom monospace meniru layout struk asli PLN & PDAM Kota Surabaya
+	local rowL1 = mLabel(outerBorder, 12, 74, 332, 30, "", rgb(12, 24, 26), mono, 21, Enum.TextXAlignment.Left)
+	local rowL2 = mLabel(outerBorder, 12, 106, 332, 26, "", ink, mono, 17, Enum.TextXAlignment.Left)
+	local rowL3 = mLabel(outerBorder, 12, 134, 332, 26, "", ink, mono, 16, Enum.TextXAlignment.Left)
+	local rowL4 = mLabel(outerBorder, 12, 162, 332, 26, "", ink, mono, 16, Enum.TextXAlignment.Left)
+	local rowL5 = mLabel(outerBorder, 12, 190, 332, 26, "", rgb(54, 68, 70), mono, 15, Enum.TextXAlignment.Left)
+	local rowL6 = mLabel(outerBorder, 12, 218, 332, 26, "", ink, mono, 16, Enum.TextXAlignment.Left)
+
+	local rowR1 = mLabel(outerBorder, 350, 76, 188, 26, "", ink, mono, 16, Enum.TextXAlignment.Left)
+	local rowR2 = mLabel(outerBorder, 350, 106, 188, 24, "", rgb(70, 82, 84), mono, 14, Enum.TextXAlignment.Left)
+	local rowR3 = mLabel(outerBorder, 350, 130, 188, 26, "", ink, mono, 15, Enum.TextXAlignment.Left)
+	local rowR4 = mLabel(outerBorder, 350, 160, 188, 24, "", rgb(70, 82, 84), mono, 14, Enum.TextXAlignment.Left)
+	local rowR5 = mLabel(outerBorder, 350, 184, 188, 26, "", ink, mono, 14, Enum.TextXAlignment.Left)
+	local rowR6 = mLabel(outerBorder, 350, 216, 188, 26, "", rgb(15, 94, 67), mono, 14, Enum.TextXAlignment.Left)
+
+	local refLine = mLabel(outerBorder, 12, 246, 526, 22, "", rgb(68, 80, 82), mono, 14, Enum.TextXAlignment.Left)
+	local validNotice = mLabel(outerBorder, 12, 268, 526, 24, "", rgb(38, 54, 56), bold, 14, Enum.TextXAlignment.Center)
+
+	-- Pita ringkasan biaya (ADMIN + TOTAL BAYAR + TUNAI/QRIS + KEMBALI)
+	local sumBand = rect(outerBorder, 10, 296, 528, 76, stripe)
+	local adminSub = mLabel(sumBand, 10, 4, 266, 28, "", rgb(38, 78, 68), mono, 17, Enum.TextXAlignment.Left)
+	local totalLbl = mLabel(sumBand, 10, 32, 280, 38, "", rgb(12, 24, 26), bold, 26, Enum.TextXAlignment.Left)
+	local payLbl = mLabel(sumBand, 294, 8, 224, 28, "", ink, mono, 16, Enum.TextXAlignment.Right)
+	local changeLbl = mLabel(sumBand, 294, 38, 224, 28, "", ink, mono, 16, Enum.TextXAlignment.Right)
+
+	-- Kotak STROOM / TOKEN (20 DIGIT) khusus PLN Prabayar
+	local tokenBox = rect(outerBorder, 10, 380, 528, 76, rgb(255, 243, 199))
+	tokenBox.Visible = false
+	local tbStroke = Instance.new("UIStroke")
+	tbStroke.Color = rgb(217, 119, 6)
+	tbStroke.Thickness = 2
+	tbStroke.Parent = tokenBox
+	local _tokenTitle = mLabel(tokenBox, 8, 4, 512, 22, "STROOM / TOKEN (20 DIGIT)", rgb(120, 53, 15), bold, 16, Enum.TextXAlignment.Center)
+	local tokenVal = mLabel(tokenBox, 8, 26, 512, 42, "", rgb(15, 23, 42), mono, 28, Enum.TextXAlignment.Center)
+
+	-- Footer otentik: TERIMA KASIH, garis titik, TERBILANG, DICETAK DI, VALIDASI
+	local footWrap = rect(outerBorder, 0, 392, 548, 212, paper)
+	footWrap.BackgroundTransparency = 1
+	local footerThanks = mLabel(footWrap, 12, 4, 524, 26, "TERIMA KASIH", ink, bold, 19, Enum.TextXAlignment.Center)
+	local footSub = mLabel(footWrap, 12, 28, 524, 22, "Simpan struk ini sebagai arsip pembayaran resmi loket.", rgb(68, 80, 82), mono, 13, Enum.TextXAlignment.Center)
+	rect(footWrap, 16, 54, 516, 2, rgb(120, 128, 126))
+	local terbilangLbl = mLabel(footWrap, 12, 60, 524, 44, "", ink, mono, 13, Enum.TextXAlignment.Left)
+	local printedLbl = mLabel(footWrap, 12, 108, 524, 24, "", rgb(58, 70, 72), mono, 14, Enum.TextXAlignment.Left)
+	local validLbl = mLabel(footWrap, 12, 132, 524, 24, "", rgb(58, 70, 72), mono, 14, Enum.TextXAlignment.Left)
 
 	-- Mode 2: Lembaran REKAP HARIAN LOKET / REKAP KOLEKTIF (dot-matrix monospace ala video)
 	local recapLayer = rect(crop, 0, 0, 600, 640, paper)
@@ -158,34 +219,154 @@ local function receipt(sheet: BasePart)
 		return if name and name ~= "" then string.upper(name) else "LOKET PPOB KAMPUNG"
 	end
 
+	local function populateAuthenticSlip(opts: {
+		productId: string,
+		prodLabel: string,
+		idpel: string,
+		customerName: string,
+		billCount: number,
+		nominalPokok: number,
+		loketAdmin: number,
+		totalBayar: number,
+		tokenStr: string?,
+		payText: string,
+		changeText: string,
+		footThanks: string,
+		footNote: string,
+		stampText: string?,
+		stampColor: Color3?,
+		customLoket: string?,
+	})
+		local dateAttr = workspace:GetAttribute("KampungDate")
+		local timeAttr = tostring(workspace:GetAttribute("DayTimeLabel") or "")
+		local hhmm = string.match(timeAttr, "(%d%d:%d%d)") or "09:20"
+		local rMeta = IdpelFormat.buildReceiptMeta({
+			productId = opts.productId,
+			idpel = opts.idpel,
+			customerName = opts.customerName,
+			nominalPokok = opts.nominalPokok,
+			loketAdmin = opts.loketAdmin,
+			totalBayar = opts.totalBayar,
+			loketName = opts.customLoket or loketHeader(),
+			dateKey = if typeof(dateAttr) == "string" and dateAttr ~= "" then dateAttr else "2026-12-19",
+			timeLabel = hhmm,
+			isPrevMonth = false,
+		})
+
+		portalTag.Text = rMeta.portalTag
+		if opts.stampText and opts.stampText ~= "" then
+			stamp.Visible = true
+			stamp.Text = opts.stampText
+			stamp.TextColor3 = opts.stampColor or rgb(156, 54, 24)
+		else
+			stamp.Visible = false
+		end
+		titleLbl.Text = rMeta.title
+
+		if rMeta.isPdam then
+			rowL1.Text = string.format("%s : %s / %s", rMeta.idLabel, rMeta.formattedIdpel, rMeta.tarifPdam)
+			rowL2.Text = "NAMA      : " .. string.upper(opts.customerName)
+			rowL3.Text = "ALAMAT    : " .. rMeta.alamat
+			rowL4.Text = "TAGIHAN   : " .. Format.formatRupiah(rMeta.tagihanBlnIni)
+			rowL5.Text = "DENDA/ADM : Rp0 / Rp0"
+			rowL6.Text = "SUB TOTAL : " .. Format.formatRupiah(rMeta.subTotal)
+			rowR1.Text = "BLN/THN : " .. rMeta.blTh
+			rowR2.Text = "JATUH TEMPO:"
+			rowR3.Text = rMeta.tglJatuhTempo
+			rowR4.Text = "STAND METER:"
+			rowR5.Text = rMeta.standMeterPdam
+			rowR6.Text = "RET: " .. Format.formatRupiah(rMeta.retKebersihan)
+		elseif rMeta.isPlnPost or rMeta.isPlnPre then
+			rowL1.Text = string.format("%s : %s", rMeta.idLabel, rMeta.formattedIdpel)
+			rowL2.Text = "NAMA      : " .. string.upper(opts.customerName)
+			rowL3.Text = "TARIF/DAYA: " .. rMeta.tarifDaya
+			rowL4.Text = (if rMeta.isPlnPre then "RP TOKEN  : " else "RP TAG PLN: ") .. Format.formatRupiah(rMeta.tagihanBlnIni)
+			rowL5.Text = string.format("JUMLAH    : %d %s", math.max(1, opts.billCount), if rMeta.isPlnPre then "TOKEN" else "BULAN")
+			rowL6.Text = "SUB TOTAL : " .. Format.formatRupiah(rMeta.subTotal)
+			rowR1.Text = "BL/TH   : " .. rMeta.blTh
+			if rMeta.isPlnPre then
+				rowR2.Text = "JENIS:"
+				rowR3.Text = "PRABAYAR / STROOM"
+				rowR4.Text = "STATUS:"
+				rowR5.Text = "TOKEN TERBIT"
+			else
+				rowR2.Text = "STAND METER:"
+				rowR3.Text = rMeta.standMeterPln
+				rowR4.Text = "STATUS:"
+				rowR5.Text = "LUNAS"
+			end
+			rowR6.Text = "CEK: NUSABAYAR"
+		else
+			rowL1.Text = string.format("%s : %s", rMeta.idLabel, rMeta.formattedIdpel)
+			rowL2.Text = "NAMA      : " .. string.upper(opts.customerName)
+			rowL3.Text = "LAYANAN   : " .. string.upper(opts.prodLabel)
+			rowL4.Text = "TAGIHAN   : " .. Format.formatRupiah(rMeta.tagihanBlnIni)
+			rowL5.Text = string.format("JUMLAH    : %d ITEM", math.max(1, opts.billCount))
+			rowL6.Text = "SUB TOTAL : " .. Format.formatRupiah(rMeta.subTotal)
+			rowR1.Text = "BL/TH   : " .. rMeta.blTh
+			rowR2.Text = "PORTAL:"
+			rowR3.Text = "NUSABAYAR PPOB"
+			rowR4.Text = "STATUS:"
+			rowR5.Text = "BERHASIL"
+			rowR6.Text = "ASLI"
+		end
+
+		refLine.Text = "REF       : " .. rMeta.refCode
+		validNotice.Text = rMeta.validityNotice
+		adminSub.Text = "ADMIN  : " .. Format.formatRupiah(rMeta.loketAdmin)
+		totalLbl.Text = "TOTAL " .. Format.formatRupiah(rMeta.totalBayar)
+		payLbl.Text = opts.payText
+		changeLbl.Text = opts.changeText
+
+		if opts.tokenStr and opts.tokenStr ~= "" then
+			tokenBox.Visible = true
+			tokenVal.Text = opts.tokenStr
+			footWrap.Position = UDim2.fromOffset(0, 460)
+		else
+			tokenBox.Visible = false
+			footWrap.Position = UDim2.fromOffset(0, 396)
+		end
+
+		footerThanks.Text = opts.footThanks
+		footSub.Text = opts.footNote
+		terbilangLbl.Text = "TERBILANG : " .. rMeta.terbilang
+		printedLbl.Text = "DICETAK DI: " .. rMeta.printedAt
+		validLbl.Text = "VALIDASI  : " .. rMeta.validationLine
+	end
+
 	local function writeCustomer(c: Customer)
 		txLayer.Visible = true
 		recapLayer.Visible = false
-		stamp.Visible = false
-		store.Position = UDim2.fromOffset(28, 8)
-		store.Size = UDim2.fromOffset(544, 60)
 		local o = c.order :: any
 		local cfg = Services.Services[Customers.resolveServiceId(o.serviceId)] or Services.Services[o.serviceId]
-		store.Text = loketHeader()
-		client.Text = c.displayName
 		local prodLabel = if typeof(o.productName) == "string" and o.productName ~= ""
 			then o.productName
 			elseif cfg then cfg.shortLabel
 			else "PPOB"
-		service.Text = string.format("%s  ×  %d", prodLabel, math.max(1, tonumber(o.billCount) or 1))
-		number.Text = "ID " .. Format.maskIdpel(tostring(o.idpel or ""))
-		total.Text = Format.formatRupiah(tonumber(o.totalBill) or 0)
-		local adminVal = tonumber(o.loketAdmin)
-		if adminVal and adminVal > 0 then
-			adminSub.Visible = true
-			adminSub.Text = "Termasuk Admin Loket " .. Format.formatRupiah(adminVal)
-		else
-			adminSub.Visible = false
-		end
+		local canonProd = IdpelFormat.canonicalProductId(tostring(o.productId or o.serviceId or ""))
+		local totalVal = tonumber(o.totalBill) or 0
+		local adminVal = math.max(0, tonumber(o.loketAdmin) or 0)
+		local pokokVal = if typeof(o.nominalPokok) == "number" and o.nominalPokok > 0
+			then o.nominalPokok
+			else math.max(0, totalVal - adminVal)
+		local tokenStr = if typeof(o.tokenCode) == "string" and o.tokenCode ~= "" then o.tokenCode else nil
 		local qr = string.lower(tostring(o.paymentMethod or "")) == "qris"
-		pay.Text = if qr then "NON-TUNAI (QRIS)" else "Tunai   " .. Format.formatRupiah(tonumber(o.paidAmount) or 0)
-		change.Text = "Kembali   " .. Format.formatRupiah(if qr then 0 else (tonumber(o.expectedChange) or 0))
-		footer.Text = "Terima kasih!"
+		populateAuthenticSlip({
+			productId = canonProd,
+			prodLabel = prodLabel,
+			idpel = tostring(o.idpel or ""),
+			customerName = c.displayName,
+			billCount = math.max(1, tonumber(o.billCount) or 1),
+			nominalPokok = pokokVal,
+			loketAdmin = adminVal,
+			totalBayar = totalVal,
+			tokenStr = tokenStr,
+			payText = if qr then "NON-TUNAI (QRIS)" else ("TUNAI " .. Format.formatRupiah(tonumber(o.paidAmount) or 0)),
+			changeText = "KEMBALI " .. Format.formatRupiah(if qr then 0 else (tonumber(o.expectedChange) or 0)),
+			footThanks = "TERIMA KASIH",
+			footNote = "Simpan struk ini sebagai arsip pembayaran resmi loket.",
+			customLoket = loketHeader(),
+		})
 	end
 
 	local function writeSpecial(mode: SpecialMode, data: { [string]: any })
@@ -258,42 +439,34 @@ local function receipt(sheet: BasePart)
 		txLayer.Visible = true
 		recapLayer.Visible = false
 		local r = if typeof(data.receipt) == "table" then data.receipt else data
-		stamp.Visible = true
-		store.Position = UDim2.fromOffset(28, 30)
-		store.Size = UDim2.fromOffset(544, 42)
-		if mode == "reprint" then
-			stamp.Text = "** CETAK ULANG **"
-			stamp.TextColor3 = rgb(166, 76, 16)
-		else
-			stamp.Text = "BUKTI BAYAR PESANAN CHAT"
-			stamp.TextColor3 = jade
-		end
 		local customLoket = r.loketName or data.loketName
-		store.Text = if typeof(customLoket) == "string" and customLoket ~= "" then string.upper(customLoket) else loketHeader()
-		client.Text = tostring(r.customerName or r.senderName or r.displayName or "Pelanggan")
-		service.Text = tostring(r.productLabel or r.productName or r.serviceName or r.productId or "Layanan PPOB")
-		local idStr = tostring(r.idpel or r.accountNumber or "")
-		number.Text = if idStr ~= "" then ("ID " .. Format.maskIdpel(idStr)) else "ID TERVERIFIKASI"
+		local rCanonProd = IdpelFormat.canonicalProductId(tostring(r.productId or r.serviceId or ""))
 		local totVal = tonumber(r.totalTagihan or r.totalCustomerPay or r.totalBill or r.nominalPokok) or 0
-		total.Text = Format.formatRupiah(totVal)
-		local adm = tonumber(r.loketAdmin)
-		if adm and adm > 0 then
-			adminSub.Visible = true
-			adminSub.Text = "Admin Loket " .. Format.formatRupiah(adm)
-		else
-			adminSub.Visible = false
-		end
-		if mode == "phone_order" then
-			pay.Text = "Metode  Transfer WargaChat"
-			change.Text = "Status  Siap Foto & Kirim"
-			footer.Text = "Kirim foto struk di chat!"
-		else
-			local paidVal = tonumber(r.paidAmount or totVal) or totVal
-			local chgVal = tonumber(r.expectedChange or r.change) or 0
-			pay.Text = "Bayar   " .. Format.formatRupiah(paidVal)
-			change.Text = "Kembali " .. Format.formatRupiah(chgVal)
-			footer.Text = "Salinan resmi NusaBayar"
-		end
+		local admVal = math.max(0, tonumber(r.loketAdmin) or 0)
+		local pokokVal = if typeof(r.nominalPokok) == "number" and r.nominalPokok > 0
+			then r.nominalPokok
+			else math.max(0, totVal - admVal)
+		local rTokenStr = if typeof(r.tokenCode) == "string" and r.tokenCode ~= "" then r.tokenCode else nil
+		local paidVal = tonumber(r.paidAmount or totVal) or totVal
+		local chgVal = tonumber(r.expectedChange or r.change) or 0
+		populateAuthenticSlip({
+			productId = rCanonProd,
+			prodLabel = tostring(r.productLabel or r.productName or r.serviceName or r.productId or "Layanan PPOB"),
+			idpel = tostring(r.idpel or r.accountNumber or ""),
+			customerName = tostring(r.customerName or r.senderName or r.displayName or "Pelanggan"),
+			billCount = math.max(1, tonumber(r.billCount) or 1),
+			nominalPokok = pokokVal,
+			loketAdmin = admVal,
+			totalBayar = totVal,
+			tokenStr = rTokenStr,
+			payText = if mode == "phone_order" then "WARGACHAT" else ("BAYAR " .. Format.formatRupiah(paidVal)),
+			changeText = if mode == "phone_order" then "SIAP FOTO" else ("KEMBALI " .. Format.formatRupiah(chgVal)),
+			footThanks = "TERIMA KASIH",
+			footNote = if mode == "phone_order" then "Kirim foto bukti struk ini di WargaChat!" else "Salinan resmi NusaBayar PPOB.",
+			stampText = if mode == "reprint" then "CETAK ULANG" else "PESANAN CHAT",
+			stampColor = if mode == "reprint" then rgb(166, 76, 16) else jade,
+			customLoket = if typeof(customLoket) == "string" and customLoket ~= "" then customLoket else loketHeader(),
+		})
 	end
 
 	return ui, writeCustomer, writeSpecial, flashOverlay

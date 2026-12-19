@@ -11,8 +11,8 @@ BugReportConfig.DataStoreKey = "reports_ring_v1"
 
 BugReportConfig.MaxReports = 80 -- rentang aman 50-100 laporan terbaru (ring-buffer)
 BugReportConfig.MinMessageLength = 3
-BugReportConfig.MaxMessageLength = 200
-BugReportConfig.MaxRawMessageBytes = 800
+BugReportConfig.MaxMessageLength = 500
+BugReportConfig.MaxRawMessageBytes = 2000
 BugReportConfig.CooldownSec = 60 -- cooldown ketat 60 detik per pemain
 BugReportConfig.CreatorActionCooldownSec = 1.5
 
@@ -31,7 +31,12 @@ BugReportConfig.Categories = table.freeze({
 	"PC/IDPEL/Printer",
 	"Uang/Kembalian",
 	"Tampilan HP",
+	"Cerita/Quest",
+	"Progres/Simpan Data",
+	"Kontrol/Kamera",
+	"Suara",
 	"Saran/Ide",
+	"Lainnya",
 })
 
 local categoryLookup: { [string]: boolean } = {}
@@ -99,15 +104,18 @@ function BugReportConfig.truncateUtf8(text: string, maxChars: number): string
 	if maxChars <= 0 or text == "" then
 		return ""
 	end
-	local len = BugReportConfig.utf8LenSafe(text)
+	local okLen, len = pcall(utf8.len, text)
+	if not okLen or typeof(len) ~= "number" then
+		return ""
+	end
 	if len <= maxChars then
 		return text
 	end
-	local ok, bytePos = pcall(utf8.offset, text, maxChars + 1)
-	if ok and typeof(bytePos) == "number" and bytePos > 1 then
+	local okOff, bytePos = pcall(utf8.offset, text, maxChars + 1)
+	if okOff and typeof(bytePos) == "number" and bytePos > 1 then
 		return string.sub(text, 1, bytePos - 1)
 	end
-	return string.sub(text, 1, maxChars)
+	return ""
 end
 
 function BugReportConfig.sanitizeLine(raw: any, maxChars: number?): string?
@@ -116,10 +124,33 @@ function BugReportConfig.sanitizeLine(raw: any, maxChars: number?): string?
 	end
 	local limit = maxChars or BugReportConfig.MaxLogLineLength
 	if #raw > 2000 then
-		raw = string.sub(raw, 1, 2000)
+		local cut = 2000
+		local nextByte = string.byte(raw, cut + 1)
+		if nextByte and nextByte >= 128 and nextByte < 192 then
+			while cut > 0 do
+				local b = string.byte(raw, cut)
+				if b >= 128 and b < 192 then
+					cut -= 1
+				else
+					if b >= 192 then
+						cut -= 1
+					end
+					break
+				end
+			end
+		end
+		raw = string.sub(raw, 1, cut)
+	end
+	local okUtf8, charLen = pcall(utf8.len, raw)
+	if not okUtf8 or typeof(charLen) ~= "number" then
+		return nil
 	end
 	local clean = BugReportConfig.trimAndCollapse(raw)
 	if clean == "" then
+		return nil
+	end
+	local okClean, cleanLen = pcall(utf8.len, clean)
+	if not okClean or typeof(cleanLen) ~= "number" then
 		return nil
 	end
 	return BugReportConfig.truncateUtf8(clean, limit)
@@ -327,11 +358,18 @@ function BugReportConfig.validateSubmitPayload(payload: any): (boolean, string?,
 		return false, "Isi laporan harus berupa teks.", nil
 	end
 	if #rawMessage > BugReportConfig.MaxRawMessageBytes then
-		return false, "Laporan terlalu panjang (maksimal 200 karakter).", nil
+		return false, string.format("Laporan terlalu panjang (maksimal %d karakter).", BugReportConfig.MaxMessageLength), nil
+	end
+	local okRawUtf8, rawCharLen = pcall(utf8.len, rawMessage)
+	if not okRawUtf8 or typeof(rawCharLen) ~= "number" then
+		return false, "Teks laporan mengandung karakter tidak didukung.", nil
 	end
 
 	local cleanMsg = BugReportConfig.trimAndCollapse(rawMessage)
-	local charCount = BugReportConfig.utf8LenSafe(cleanMsg)
+	local okCleanUtf8, charCount = pcall(utf8.len, cleanMsg)
+	if not okCleanUtf8 or typeof(charCount) ~= "number" then
+		return false, "Teks laporan mengandung karakter tidak didukung.", nil
+	end
 	if charCount < BugReportConfig.MinMessageLength then
 		return false, "Tulis laporan minimal 3 karakter agar mudah dicek.", nil
 	end

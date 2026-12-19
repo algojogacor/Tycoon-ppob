@@ -4,14 +4,13 @@
 --   1. Peralatan (Komputer, Printer, Laci Kas, QRIS, Router, Stabilizer)
 --   2. Ruang Loket (Papan Nama, Pendingin, Kursi Tunggu, Perluasan Bangunan, Meja Tambahan)
 --   3. Pegawai (Rekrut Pegawai Kasir)
---   4. Paket Juragan (Contoh paket kemitraan dari MonetizationConfig dalam uji coba gratis tanpa prompt Robux)
+--   4. Katalog Mitra (dialihkan ke KatalogMitraModal yang diegetik & memakai harga regional live)
 -- Responsif HP kecil (568x320) hingga Desktop 1080p dengan ModalResponsiveScale, pure Frame ringan, cek syarat bertahap.
 
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local FormatUtil = require(ReplicatedStorage.Shared.FormatUtil)
-local MonetizationConfig = require(ReplicatedStorage.Shared.Config.MonetizationConfig)
 local UpgradesConfig = require(ReplicatedStorage.Shared.Config.UpgradesConfig)
 
 local ClientState = require(script.Parent.Parent.ClientState)
@@ -31,7 +30,7 @@ local TABS: { TabSpec } = {
 	{ id = "peralatan", label = "Peralatan" },
 	{ id = "kenyamanan", label = "Ruang Loket" },
 	{ id = "karyawan", label = "Pegawai" },
-	{ id = "vip", label = "Paket Juragan", isVip = true },
+	{ id = "vip", label = "Katalog Mitra", isVip = true },
 }
 
 local TAB_ALIASES: { [string]: TabId } = {
@@ -68,22 +67,6 @@ local TAB_ORDER_MAP: { [string]: { tab: TabId, order: number } } = {
 	hire_kasir = { tab = "karyawan", order = 1 },
 	employee_count = { tab = "karyawan", order = 1 },
 	employee_speed = { tab = "karyawan", order = 2 },
-}
-
-local GAMEPASS_ORDER = {
-	"x2_komisi",
-	"auto_collect",
-	"fast_process_2x",
-	"extra_employee",
-	"vip_loket",
-}
-
-local DEVPRODUCT_ORDER = {
-	"boost_komisi_30m",
-	"spawn_vip_customer",
-	"cash_pack_small",
-	"cash_pack_med",
-	"cash_pack_large",
 }
 
 local cardFrame: Frame? = nil
@@ -131,7 +114,6 @@ end
 local onOpenedCallback: (() -> ())? = nil
 local onClosedCallback: (() -> ())? = nil
 local onRenameCallback: (() -> ())? = nil
-local onDraftNoticeCallback: ((string) -> ())? = nil
 
 function ShopModal.onOpened(cb: () -> ())
 	onOpenedCallback = cb
@@ -145,8 +127,8 @@ function ShopModal.onRenameClicked(cb: () -> ())
 	onRenameCallback = cb
 end
 
-function ShopModal.onDraftNotice(cb: (string) -> ())
-	onDraftNoticeCallback = cb
+function ShopModal.onDraftNotice(_cb: (string) -> ())
+	-- Tidak lagi dipakai; alur penawaran pindah ke KatalogMitraModal.
 end
 
 function ShopModal.isVisible(): boolean
@@ -240,32 +222,6 @@ local DIEGETIC_TIER_DESCRIPTIONS: { [string]: { [number]: string } } = {
 	stabilizer_listrik = {
 		[1] = "Penjaga tegangan arus supaya sekring loket tidak mudah turun saat semua alat menyala.",
 	},
-}
-
-local DIEGETIC_VIP_TITLES: { [string]: string } = {
-	x2_komisi = "Setoran Mitra Ganda",
-	auto_collect = "Setoran Baki Otomatis",
-	vip_loket = "Ruko Mitra Utama",
-	extra_employee = "Pegawai Tambahan",
-	fast_process_2x = "Jalur Mitra Prioritas",
-	cash_pack_small = "Suntikan Modal Kecil",
-	cash_pack_med = "Suntikan Modal Sedang",
-	cash_pack_large = "Suntikan Modal Besar",
-	boost_komisi_30m = "Kabar Loket Ramai",
-	spawn_vip_customer = "Undangan Juragan Ruko",
-}
-
-local DIEGETIC_VIP_DESCRIPTIONS: { [string]: string } = {
-	x2_komisi = "Komisi jasa loket dari setiap pembayaran tagihan warga menjadi dua kali lipat.",
-	auto_collect = "Uang hasil pelayanan pegawai kasir langsung masuk ke pembukuan kasmu.",
-	vip_loket = "Dekorasi ruko kehormatan, laci kembalian lebih lapang, dan warga ruko besar lebih sering mampir.",
-	extra_employee = "Tambah satu kursi tugas untuk pegawai kasir bantu melayani warga.",
-	fast_process_2x = "Sambungan cek tagihan di komputer dan gerak mesin cetak struk jauh lebih gegas.",
-	cash_pack_small = "Tambahan modal tunai Rp75.000 untuk mengisi kas harian loket.",
-	cash_pack_med = "Tambahan modal tunai Rp200.000 untuk belanja perlengkapan ruko.",
-	cash_pack_large = "Tambahan modal tunai Rp500.000 untuk perluasan ruko besar.",
-	boost_komisi_30m = "Selama setengah jam komisi jasa pelayanan loket menjadi dua kali lipat.",
-	spawn_vip_customer = "Mengundang langganan pemilik ruko besar untuk datang bertransaksi di loketmu.",
 }
 
 local function humanizeShopCopy(raw: string): string
@@ -595,191 +551,16 @@ local function renderUpgradeCards(tabId: TabId, state: ClientState.SyncedState)
 	end
 end
 
-local function renderVipDraftCards(state: ClientState.SyncedState)
-	if not contentScroll then
-		return
-	end
-	local orderIdx = 0
-	local ownedPasses = state.ownedPasses or {}
-
-	local function buildDraftCard(kindLabel: string, isGamePass: boolean, itemKey: string, item: any, descText: string)
-		orderIdx += 1
-		local priceRobux = tonumber(item.draftPriceRobux) or 0
-		local title = DIEGETIC_VIP_TITLES[itemKey] or humanizeShopCopy(tostring(item.displayName or itemKey))
-		local isOwned = isGamePass and (ownedPasses[itemKey] == true or ClientState.hasPass(itemKey))
-
-		local card = Instance.new("Frame")
-		card.Name = "VipDraft_" .. itemKey
-		card.Size = UDim2.fromOffset(420, 148)
-		card.BackgroundColor3 = if isOwned then Theme.Colors.PrimarySoft else Theme.Colors.GoldSoft
-		card.BorderSizePixel = 0
-		card.LayoutOrder = orderIdx
-		card.Parent = contentScroll
-		Theme.addCorner(card, 12)
-		Theme.addStroke(card, if isOwned then Theme.Colors.Primary else Theme.Colors.Gold, if isOwned then 2.2 else 1.8)
-		Theme.addPadding(card, 10, 10, 12, 12)
-
-		local topRow = Instance.new("Frame")
-		topRow.Size = UDim2.new(1, 0, 0, 24)
-		topRow.BackgroundTransparency = 1
-		topRow.Parent = card
-
-		local titleLbl = Instance.new("TextLabel")
-		titleLbl.Size = UDim2.new(1, -142, 1, 0)
-		titleLbl.BackgroundTransparency = 1
-		titleLbl.AutoLocalize = false
-		titleLbl.RichText = false
-		titleLbl.Text = title
-		titleLbl.TextColor3 = Theme.Colors.TextMain
-		titleLbl.Font = Theme.Fonts.Heading
-		titleLbl.TextSize = 16
-		titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
-		titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-		titleLbl.Parent = topRow
-
-		local draftBadge = Instance.new("TextLabel")
-		draftBadge.Name = "DraftModeBadge"
-		draftBadge.Size = UDim2.fromOffset(136, 24)
-		draftBadge.Position = UDim2.new(1, 0, 0, 0)
-		draftBadge.AnchorPoint = Vector2.new(1, 0)
-		draftBadge.BackgroundColor3 = Theme.Colors.Gold
-		draftBadge.AutoLocalize = false
-		draftBadge.RichText = false
-		draftBadge.Text = "UJI COBA GRATIS"
-		draftBadge.TextColor3 = Theme.Colors.TextMain
-		draftBadge.Font = Theme.Fonts.Heading
-		draftBadge.TextSize = 12
-		draftBadge.Parent = topRow
-		Theme.addCorner(draftBadge, 6)
-
-		-- Baris tipe item & badge AKTIF untuk GamePass yang dimiliki di state.ownedPasses
-		local metaRow = Instance.new("Frame")
-		metaRow.Size = UDim2.new(1, 0, 0, 20)
-		metaRow.Position = UDim2.new(0, 0, 0, 26)
-		metaRow.BackgroundTransparency = 1
-		metaRow.Parent = card
-
-		local kindLbl = Instance.new("TextLabel")
-		kindLbl.Size = UDim2.new(1, if isOwned then -86 else 0, 1, 0)
-		kindLbl.BackgroundTransparency = 1
-		kindLbl.AutoLocalize = false
-		kindLbl.RichText = false
-		kindLbl.Text = string.format("%s  •  Rencana R$ %d", kindLabel, priceRobux)
-		kindLbl.TextColor3 = if isOwned then Theme.Colors.PrimaryDark else Theme.Colors.TextMuted
-		kindLbl.Font = Theme.Fonts.SemiBold
-		kindLbl.TextSize = 13
-		kindLbl.TextTruncate = Enum.TextTruncate.AtEnd
-		kindLbl.TextXAlignment = Enum.TextXAlignment.Left
-		kindLbl.Parent = metaRow
-
-		if isOwned then
-			local activeBadge = Instance.new("TextLabel")
-			activeBadge.Name = "OwnedPassBadge"
-			activeBadge.Size = UDim2.fromOffset(80, 20)
-			activeBadge.Position = UDim2.new(1, 0, 0, 0)
-			activeBadge.AnchorPoint = Vector2.new(1, 0)
-			activeBadge.BackgroundColor3 = Theme.Colors.Primary
-			activeBadge.AutoLocalize = false
-			activeBadge.RichText = false
-			activeBadge.Text = "AKTIF"
-			activeBadge.TextColor3 = Theme.Colors.TextInverse
-			activeBadge.Font = Theme.Fonts.Heading
-			activeBadge.TextSize = 12
-			activeBadge.Parent = metaRow
-			Theme.addCorner(activeBadge, 5)
-		end
-
-		local descLbl = Instance.new("TextLabel")
-		descLbl.Size = UDim2.new(1, 0, 0, 46)
-		descLbl.Position = UDim2.new(0, 0, 0, 48)
-		descLbl.BackgroundTransparency = 1
-		descLbl.ClipsDescendants = true
-		descLbl.AutoLocalize = false
-		descLbl.RichText = false
-		descLbl.Text = descText
-		descLbl.TextColor3 = if isOwned then Theme.Colors.PrimaryDark else Theme.Colors.GoldText
-		descLbl.Font = Theme.Fonts.Body
-		descLbl.TextSize = 14
-		descLbl.TextWrapped = true
-		descLbl.TextTruncate = Enum.TextTruncate.AtEnd
-		descLbl.TextXAlignment = Enum.TextXAlignment.Left
-		descLbl.TextYAlignment = Enum.TextYAlignment.Top
-		descLbl.Parent = card
-
-		local btnText = if isOwned
-			then string.format("TERPASANG  •  R$ %d (Uji Coba)", priceRobux)
-			else string.format("COBA PAKET  •  R$ %d", priceRobux)
-		local btn = Theme.createButton({
-			Name = "DraftBuy_" .. itemKey,
-			Text = btnText,
-			Size = UDim2.new(1, 0, 0, 44),
-			Position = UDim2.new(0, 0, 1, 0),
-			AnchorPoint = Vector2.new(0, 1),
-			BgColor = if isOwned then Theme.Colors.Primary else Theme.Colors.Gold,
-			TextColor = if isOwned then Theme.Colors.TextInverse else Theme.Colors.TextMain,
-			Font = Theme.Fonts.Heading,
-			TextSize = 14,
-			Radius = 9,
-			Parent = card,
-		})
-		btn.AutoLocalize = false
-		btn.RichText = false
-		btn.Activated:Connect(function()
-			-- Konvensi M4: kirim "draft:<itemKey>" ke server via RequestBuyUpgrade (tanpa prompt Robux sisi client)
-			ClientState.requestDraftItem(itemKey)
-		end)
-	end
-
-	-- 1. Paket Langganan Mitra (read-only dari MonetizationConfig)
-	local seenPass: { [string]: boolean } = {}
-	local function describePass(itemKey: string, item: any): string
-		if DIEGETIC_VIP_DESCRIPTIONS[itemKey] then
-			return DIEGETIC_VIP_DESCRIPTIONS[itemKey]
-		end
-		return humanizeShopCopy(tostring(item.description or "Kemudahan tetap untuk operasional loket."))
-	end
-	for _, key in ipairs(GAMEPASS_ORDER) do
-		local item = (MonetizationConfig.GamePasses :: any)[key]
-		if typeof(item) == "table" then
-			seenPass[key] = true
-			buildDraftCard("LANGGANAN MITRA", true, key, item, describePass(key, item))
-		end
-	end
-	for key, item in pairs(MonetizationConfig.GamePasses :: any) do
-		if not seenPass[key] and typeof(item) == "table" then
-			buildDraftCard("LANGGANAN MITRA", true, key, item, describePass(key, item))
-		end
-	end
-
-	-- 2. Paket Modal & Undangan (read-only dari MonetizationConfig)
-	local seenProd: { [string]: boolean } = {}
-	local function describeDevProduct(itemKey: string, item: any): string
-		if DIEGETIC_VIP_DESCRIPTIONS[itemKey] then
-			return DIEGETIC_VIP_DESCRIPTIONS[itemKey]
-		end
-		if typeof(item.description) == "string" and item.description ~= "" then
-			return humanizeShopCopy(item.description)
-		end
-		if typeof(item.baseCashReward) == "number" then
-			return "Tambahan modal usaha " .. FormatUtil.formatRupiah(item.baseCashReward) .. " untuk mengisi kas loket."
-		end
-		if typeof(item.durationSeconds) == "number" then
-			local mins = math.max(1, math.floor(item.durationSeconds / 60))
-			return string.format("Selama %d menit komisi jasa loket menjadi dua kali lipat.", mins)
-		end
-		return "Mengundang langganan pemilik ruko besar untuk bertransaksi di loketmu."
-	end
-
-	for _, key in ipairs(DEVPRODUCT_ORDER) do
-		local item = (MonetizationConfig.DeveloperProducts :: any)[key]
-		if typeof(item) == "table" then
-			seenProd[key] = true
-			buildDraftCard("PAKET USAHA", false, key, item, describeDevProduct(key, item))
-		end
-	end
-	for key, item in pairs(MonetizationConfig.DeveloperProducts :: any) do
-		if not seenProd[key] and typeof(item) == "table" then
-			buildDraftCard("PAKET USAHA", false, key, item, describeDevProduct(key, item))
+local function renderVipDraftCards(_state: ClientState.SyncedState)
+	-- Dialihkan ke KatalogMitraModal 100% diegetik (0 bahasa developer, 0 cash pack, harga regional live).
+	local mod = script.Parent:FindFirstChild("KatalogMitraModal")
+	if mod and mod:IsA("ModuleScript") then
+		local okMod, kat = pcall(require, mod)
+		if okMod and typeof(kat) == "table" and typeof(kat.open) == "function" then
+			task.defer(function()
+				ShopModal.close()
+				kat.open("mitra", "toko_peralatan")
+			end)
 		end
 	end
 end
@@ -841,7 +622,14 @@ function ShopModal.open(defaultTab: string?)
 	end
 	if typeof(defaultTab) == "string" and defaultTab ~= "" then
 		local mapped = TAB_ALIASES[string.lower(defaultTab)]
-		if mapped then
+		if mapped == "vip" then
+			local okMod, kat = pcall(require, script.Parent:FindFirstChild("KatalogMitraModal") :: any)
+			if okMod and typeof(kat) == "table" and typeof(kat.open) == "function" then
+				ShopModal.close()
+				kat.open("mitra", "toko_peralatan")
+				return
+			end
+		elseif mapped then
 			activeTab = mapped
 		end
 	end
@@ -1051,9 +839,9 @@ function ShopModal.init(parentGui: ScreenGui)
 		tabDots[spec.id] = dot
 	end
 
-	-- Pita informasi khusus tab Toko VIP [Draft]
+	-- Pita informasi singkat saat tab Katalog Mitra mengalihkan ke modal katalog
 	local vipBanner = Instance.new("Frame")
-	vipBanner.Name = "VipDraftBanner"
+	vipBanner.Name = "MitraRedirectBanner"
 	vipBanner.Size = UDim2.new(1, -28, 0, 36)
 	vipBanner.Position = UDim2.new(0, 14, 0, 110)
 	vipBanner.BackgroundColor3 = Theme.Colors.WarnSoft
@@ -1070,8 +858,7 @@ function ShopModal.init(parentGui: ScreenGui)
 	vipBannerText.BackgroundTransparency = 1
 	vipBannerText.AutoLocalize = false
 	vipBannerText.RichText = false
-	vipBannerText.Text =
-		"Halaman Paket Juragan masih tahap uji coba gratis dan belum memotong Robux."
+	vipBannerText.Text = "Membuka Katalog Mitra Loket..."
 	vipBannerText.TextColor3 = Theme.Colors.GoldText
 	vipBannerText.Font = Theme.Fonts.SemiBold
 	vipBannerText.TextSize = 13
@@ -1107,15 +894,6 @@ function ShopModal.init(parentGui: ScreenGui)
 		local sig = computeShopSignature(activeTab, st)
 		if isDirty or sig ~= lastShopSignature then
 			refreshView(false)
-		end
-	end)
-
-	ClientState.onMonetizationPrompt(function(packet)
-		local rawKey = tostring(packet.key or "")
-		local nameStr = DIEGETIC_VIP_TITLES[rawKey] or humanizeShopCopy(tostring(packet.displayName or rawKey or "Paket Mitra"))
-		local notice = string.format("Paket %s masih uji coba gratis dan belum memakai Robux.", nameStr)
-		if onDraftNoticeCallback then
-			onDraftNoticeCallback(notice)
 		end
 	end)
 end
